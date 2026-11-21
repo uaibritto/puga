@@ -1,5 +1,6 @@
 //! Estado sintático de um documento: árvore da linguagem principal e camadas de
-//! injeção (uma por linguagem injetada, com intervalos incluídos combinados).
+//! injeção (uma árvore por trecho injetado, como o `tree-sitter-highlight` faz
+//! quando a consulta não pede `injection.combined`).
 //!
 //! Vive inteiro na thread de segundo plano. A thread principal nunca toca numa
 //! árvore: só envia edições e snapshots e recebe spans prontos.
@@ -15,55 +16,57 @@ use crate::language::{LanguageId, Style, config};
 use crate::styles::StyleSpan;
 use crate::text::Snapshot;
 
-/// Uma árvore com seu parser. Para injeções, `ranges` são os intervalos do
-/// documento que o parser enxerga (`set_included_ranges`).
-struct Layer {
-    id: LanguageId,
-    parser: Parser,
-    tree: Option<Tree>,
-    ranges: Vec<tree_sitter::Range>,
+fn new_parser(id: LanguageId) -> Parser {
+    let mut parser = Parser::new();
+    parser.set_language(&config(id).language).expect("versão de ABI incompatível");
+    parser
 }
 
-impl Layer {
-    fn new(id: LanguageId) -> Self {
-        let mut parser = Parser::new();
-        parser.set_language(&config(id).language).expect("versão de ABI incompatível");
-        Self { id, parser, tree: None, ranges: Vec::new() }
+/// Reparse incremental lendo o snapshot em pedaços. `None` = cancelado.
+fn parse_tree(
+    parser: &mut Parser,
+    snapshot: &Snapshot,
+    old: Option<&Tree>,
+    cancel: &mut dyn FnMut() -> bool,
+) -> Option<Tree> {
+    let mut reader = snapshot.reader();
+    let mut progress = |_: &ParseState| {
+        if cancel() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+    };
+    let options = ParseOptions::new().progress_callback(&mut progress);
+    let tree =
+        parser.parse_with_options(&mut |offset, _| reader.read(offset), old, Some(options));
+    if tree.is_none() {
+        // Cancelado: o parser guardou estado parcial para retomar a mesma
+        // entrada, mas o texto vai mudar. Descarta; a árvore antiga (já
+        // editada) continua válida como base do próximo reparse.
+        parser.reset();
     }
+    tree
+}
 
-    /// Reparse incremental lendo o snapshot em pedaços. `None` = cancelado.
-    fn parse(&mut self, snapshot: &Snapshot, cancel: &mut dyn FnMut() -> bool) -> Option<()> {
-        let mut reader = snapshot.reader();
-        let mut progress = |_: &ParseState| {
-            if cancel() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
-        };
-        let options = ParseOptions::new().progress_callback(&mut progress);
-        let tree = self.parser.parse_with_options(
-            &mut |offset, _| reader.read(offset),
-            self.tree.as_ref(),
-            Some(options),
-        );
-        match tree {
-            Some(tree) => {
-                self.tree = Some(tree);
-                Some(())
-            }
-            None => {
-                // Cancelado: o parser guardou estado parcial para retomar a mesma
-                // entrada, mas o texto vai mudar. Descarta; a árvore antiga (já
-                // editada) continua válida como base do próximo reparse.
-                self.parser.reset();
-                None
-            }
-        }
-    }
+fn incremental_injection(id: LanguageId) -> bool {
+    id != LanguageId::MarkdownInline
+}
+
+/// Um trecho injetado (por exemplo, um bloco ```rust do Markdown) com a sua
+/// própria árvore, restrita ao intervalo do trecho (`set_included_ranges`).
+struct Injection {
+    id: LanguageId,
+    range: tree_sitter::Range,
+    tree: Tree,
+    /// Alguma edição tocou o trecho desde o último parse.
+    dirty: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParseStats {
     pub host: Duration,
     pub injections: Duration,
-    pub injection_ranges: usize,
+    /// Trechos injetados existentes depois do parse.
+    pub injection_layers: usize,
+    /// Trechos injetados que precisaram de (re)parse.
+    pub injection_reparsed: usize,
 }
 
 #[derive(Debug)]
@@ -73,34 +76,60 @@ pub enum ParseOutcome {
 }
 
 pub struct SyntaxState {
-    host: Layer,
-    injections: Vec<Layer>,
+    id: LanguageId,
+    parser: Parser,
+    tree: Option<Tree>,
+    injection_parsers: HashMap<LanguageId, Parser>,
+    /// Ordenadas pelo início, sem sobreposição.
+    injections: Vec<Injection>,
     cursor: QueryCursor,
 }
 
 impl SyntaxState {
     pub fn new(id: LanguageId) -> Self {
-        Self { host: Layer::new(id), injections: Vec::new(), cursor: QueryCursor::new() }
+        Self {
+            id,
+            parser: new_parser(id),
+            tree: None,
+            injection_parsers: HashMap::new(),
+            injections: Vec::new(),
+            cursor: QueryCursor::new(),
+        }
     }
 
     pub fn language(&self) -> LanguageId {
-        self.host.id
+        self.id
     }
 
     pub fn has_tree(&self) -> bool {
-        self.host.tree.is_some()
+        self.tree.is_some()
     }
 
     /// Aplica a edição a todas as árvores (O(log n) cada). Deve ser chamada para
     /// cada edição, na ordem, antes do reparse.
     pub fn edit(&mut self, edit: &InputEdit) {
-        if let Some(tree) = self.host.tree.as_mut() {
+        if let Some(tree) = self.tree.as_mut() {
             tree.edit(edit);
         }
-        for layer in &mut self.injections {
-            if let Some(tree) = layer.tree.as_mut() {
-                tree.edit(edit);
+        let map = |position: usize| {
+            if position >= edit.old_end_byte {
+                position - edit.old_end_byte + edit.new_end_byte
+            } else if position > edit.start_byte {
+                edit.new_end_byte
+            } else {
+                position
             }
+        };
+        for injection in &mut self.injections {
+            let range = &mut injection.range;
+            if edit.start_byte <= range.end_byte && edit.old_end_byte >= range.start_byte {
+                injection.dirty = true;
+            }
+            // Só os bytes importam: servem para reencontrar o trecho depois do
+            // reparse. Os pontos (linha/coluna) vêm do nó novo.
+            range.start_byte = map(range.start_byte);
+            range.end_byte = map(range.end_byte);
+            injection.tree.edit(edit);
         }
     }
 
@@ -120,42 +149,49 @@ impl SyntaxState {
         cancel: &mut dyn FnMut() -> bool,
     ) -> ParseOutcome {
         let start = Instant::now();
-        if self.host.parse(snapshot, cancel).is_none() {
-            return ParseOutcome::Cancelled;
+        match parse_tree(&mut self.parser, snapshot, self.tree.as_ref(), cancel) {
+            Some(tree) => self.tree = Some(tree),
+            None => return ParseOutcome::Cancelled,
         }
         let host = start.elapsed();
         let start = Instant::now();
-        let injection_ranges = match self.parse_injections(snapshot, cancel) {
-            Some(count) => count,
-            None => return ParseOutcome::Cancelled,
+        let Some(injection_reparsed) = self.parse_injections(snapshot, cancel) else {
+            return ParseOutcome::Cancelled;
         };
-        ParseOutcome::Done(ParseStats { host, injections: start.elapsed(), injection_ranges })
+        ParseOutcome::Done(ParseStats {
+            host,
+            injections: start.elapsed(),
+            injection_layers: self.injections.len(),
+            injection_reparsed,
+        })
     }
 
+    /// Recalcula a lista de trechos injetados com a consulta de injeção e
+    /// reparseia só os trechos novos ou tocados por edições. Os demais reutilizam
+    /// a árvore anterior (já deslocada por `Tree::edit`).
     fn parse_injections(
         &mut self,
         snapshot: &Snapshot,
         cancel: &mut dyn FnMut() -> bool,
     ) -> Option<usize> {
-        let host_config = config(self.host.id);
+        let host_config = config(self.id);
         let Some(injection) = host_config.injections.as_ref() else {
             return Some(0);
         };
-        let tree = self.host.tree.as_ref().expect("árvore principal");
-        // Intervalos por linguagem injetada, em ordem de documento.
-        let mut by_language: HashMap<LanguageId, Vec<tree_sitter::Range>> = HashMap::new();
+        let tree = self.tree.as_ref().expect("árvore principal");
+        let mut found: Vec<(LanguageId, tree_sitter::Range)> = Vec::new();
         let mut cursor = QueryCursor::new();
         let mut matches =
             cursor.matches(&injection.query, tree.root_node(), snapshot.text_provider());
-        while let Some(found) = matches.next() {
+        while let Some(found_match) = matches.next() {
             let mut language = None;
-            for property in injection.query.property_settings(found.pattern_index) {
+            for property in injection.query.property_settings(found_match.pattern_index) {
                 if &*property.key == "injection.language" {
                     language = property.value.as_deref().and_then(LanguageId::from_injection_name);
                 }
             }
             let mut content = None;
-            for capture in found.captures() {
+            for capture in found_match.captures() {
                 if Some(capture.index) == injection.language_capture {
                     let name = snapshot.slice_to_string(capture.node.byte_range());
                     language = LanguageId::from_injection_name(&name);
@@ -166,51 +202,66 @@ impl SyntaxState {
             if let (Some(language), Some(range)) = (language, content)
                 && range.start_byte < range.end_byte
             {
-                by_language.entry(language).or_default().push(range);
+                found.push((language, range));
             }
         }
-        let mut total = 0;
-        // Camadas sem intervalos ficam sem árvore (intervalos vazios fariam o
-        // parser ler o documento inteiro).
-        for layer in &mut self.injections {
-            if !by_language.contains_key(&layer.id) {
-                layer.tree = None;
-                layer.ranges.clear();
+        found.sort_by_key(|(_, range)| range.start_byte);
+        found.dedup_by(|b, a| b.1.start_byte < a.1.end_byte); // descarta sobreposições
+
+        let previous: HashMap<(LanguageId, usize), usize> = self
+            .injections
+            .iter()
+            .enumerate()
+            .map(|(index, injection)| ((injection.id, injection.range.start_byte), index))
+            .collect();
+        // Monta a lista nova à parte: se o parse for cancelado no meio, a lista
+        // antiga (com as marcas de sujeira) continua intacta.
+        let mut layers = Vec::with_capacity(found.len());
+        let mut reparsed = 0;
+        for (id, range) in found {
+            let old = previous.get(&(id, range.start_byte)).map(|&index| &self.injections[index]);
+            if let Some(old) = old
+                && !old.dirty
+                && old.range.end_byte == range.end_byte
+            {
+                layers.push(Injection { id, range, tree: old.tree.clone(), dirty: false });
+                continue;
             }
+            let parser = self.injection_parsers.entry(id).or_insert_with(|| new_parser(id));
+            parser.set_included_ranges(&[range]).expect("intervalo válido");
+            // A gramática inline do Markdown não é confiável no modo incremental
+            // (o scanner externo de delimitadores diverge do parse do zero; ver
+            // relatório). Os trechos inline são pequenos (um parágrafo), então
+            // são sempre parseados do zero.
+            // A árvore antiga só serve de base se o trecho é o mesmo (mesmo início
+            // e fim depois do deslocamento). Se a cerca do bloco mudou, o trecho
+            // é outro: parse do zero (o teste diferencial mostrou divergência ao
+            // reaproveitar uma árvore com intervalo incluído diferente).
+            let base = old
+                .filter(|old| incremental_injection(id) && old.range.end_byte == range.end_byte)
+                .map(|old| &old.tree);
+            let tree = parse_tree(parser, snapshot, base, cancel)?;
+            reparsed += 1;
+            layers.push(Injection { id, range, tree, dirty: false });
         }
-        let mut languages: Vec<_> = by_language.into_iter().collect();
-        languages.sort_by_key(|(id, _)| id.name());
-        for (id, mut ranges) in languages {
-            ranges.sort_by_key(|range| range.start_byte);
-            ranges.dedup_by(|b, a| b.start_byte < a.end_byte); // remove sobreposições
-            total += ranges.len();
-            let index = match self.injections.iter().position(|layer| layer.id == id) {
-                Some(index) => index,
-                None => {
-                    self.injections.push(Layer::new(id));
-                    self.injections.len() - 1
-                }
-            };
-            let layer = &mut self.injections[index];
-            if layer.ranges != ranges {
-                layer.parser.set_included_ranges(&ranges).expect("intervalos ordenados");
-                layer.ranges = ranges;
-            }
-            layer.parse(snapshot, cancel)?;
-        }
-        Some(total)
+        self.injections = layers;
+        Some(reparsed)
     }
 
     /// Spans de estilo do intervalo `range` (normalmente o viewport). A consulta
-    /// é limitada ao intervalo (`QueryCursor::set_byte_range`), então o custo
-    /// depende do tamanho do viewport, não do documento.
+    /// é limitada ao intervalo (`QueryCursor::set_byte_range`) e só os trechos
+    /// injetados que tocam o intervalo são consultados, então o custo depende do
+    /// tamanho do viewport, não do documento.
     pub fn highlight(&mut self, snapshot: &Snapshot, range: Range<usize>) -> Vec<StyleSpan> {
         let mut captures: Vec<Capture> = Vec::new();
-        let layers = std::iter::once((&self.host, 0u8))
-            .chain(self.injections.iter().map(|layer| (layer, 1u8)));
-        for (layer, depth) in layers {
-            let Some(tree) = layer.tree.as_ref() else { continue };
-            let language = config(layer.id);
+        let first = self.injections.partition_point(|layer| layer.range.end_byte <= range.start);
+        let visible = self.injections[first..]
+            .iter()
+            .take_while(|layer| layer.range.start_byte < range.end)
+            .map(|layer| (layer.id, &layer.tree, 1u8));
+        let trees = self.tree.as_ref().map(|tree| (self.id, tree, 0u8)).into_iter().chain(visible);
+        for (id, tree, depth) in trees {
+            let language = config(id);
             self.cursor.set_byte_range(range.clone());
             let mut found =
                 self.cursor.captures(&language.highlights, tree.root_node(), snapshot.text_provider());
@@ -238,32 +289,43 @@ impl SyntaxState {
     /// erro de cada nó. Mais estrito que a S-expression (que omite posições).
     pub fn dump(&self) -> String {
         let mut out = String::new();
-        dump_tree(&mut out, self.host.id, self.host.tree.as_ref());
-        let mut layers: Vec<&Layer> = self.injections.iter().filter(|l| l.tree.is_some()).collect();
-        layers.sort_by_key(|layer| layer.id.name());
-        for layer in layers {
-            dump_tree(&mut out, layer.id, layer.tree.as_ref());
+        dump_tree(&mut out, &format!("{}", self.id.name()), self.tree.as_ref());
+        for injection in &self.injections {
+            let label = format!(
+                "{} {}..{}",
+                injection.id.name(),
+                injection.range.start_byte,
+                injection.range.end_byte
+            );
+            dump_tree(&mut out, &label, Some(&injection.tree));
         }
         out
     }
 
     pub fn sexp(&self) -> String {
-        self.host.tree.as_ref().map(|tree| tree.root_node().to_sexp()).unwrap_or_default()
+        self.tree.as_ref().map(|tree| tree.root_node().to_sexp()).unwrap_or_default()
     }
 
     pub fn host_has_error(&self) -> bool {
-        self.host.tree.as_ref().is_some_and(|tree| tree.root_node().has_error())
+        self.tree.as_ref().is_some_and(|tree| tree.root_node().has_error())
+    }
+
+    /// Alguma árvore (principal ou injetada) contém ERROR ou MISSING.
+    pub fn any_error(&self) -> bool {
+        self.host_has_error()
+            || self.injections.iter().any(|injection| injection.tree.root_node().has_error())
     }
 
     pub fn injection_layer_count(&self) -> usize {
-        self.injections.iter().filter(|layer| layer.tree.is_some()).count()
+        self.injections.len()
     }
 }
 
-fn dump_tree(out: &mut String, id: LanguageId, tree: Option<&Tree>) {
+fn dump_tree(out: &mut String, label: &str, tree: Option<&Tree>) {
     use std::fmt::Write;
     let Some(tree) = tree else { return };
-    let _ = writeln!(out, "# {}", id.name());
+    let error = if tree.root_node().has_error() { " (com erro)" } else { "" };
+    let _ = writeln!(out, "# {label}{error}");
     let mut cursor = tree.walk();
     let mut depth = 0usize;
     loop {

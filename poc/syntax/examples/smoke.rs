@@ -11,7 +11,7 @@ fn main() {
         let mut s = SyntaxState::new(id);
         let st = s.parse(&snap);
         let spans = s.highlight(&snap, 0..text.len().min(3000));
-        println!("{:?} err={} layers={} ranges={} spans={} {:?}", id, s.host_has_error(), s.injection_layer_count(), st.injection_ranges, spans.len(), st);
+        println!("{:?} err={} layers={} ranges={} spans={} {:?}", id, s.host_has_error(), s.injection_layer_count(), st.injection_layers, spans.len(), st);
         if s.host_has_error() { let sx = s.sexp(); let i = sx.find("ERROR").or(sx.find("MISSING")).unwrap(); println!("  ...{}", &sx[i.saturating_sub(300)..(i+200).min(sx.len())]); }
         for sp in spans.iter().take(12) { print!("[{:?} {:?}] ", &text[sp.start..sp.end], sp.style); } println!();
     }
