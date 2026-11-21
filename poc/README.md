@@ -8,6 +8,7 @@ Cada PoC responde a uma pergunta e termina com um relatório em `docs/benchmarks
 | --- | --- | --- | --- |
 | `buffer/` | PoC-3 | Qual estrutura de armazenamento de texto usar no núcleo? | `docs/benchmarks/poc-3-buffer.md` |
 | `ffi/` | PoC-2 | Como o Swift conversa com o núcleo Rust? | `docs/benchmarks/poc-2-ffi.md` |
+| `render/` | PoC-1 | Core Text com viewport próprio ou TextKit 2? | `docs/benchmarks/poc-1-rendering.md` |
 
 ## Executar a PoC-3
 
@@ -22,4 +23,10 @@ ORKA_BENCH_SIZES_MIB=10 cargo bench
 
 ```bash
 poc/ffi/build-and-run.sh
+```
+
+## Executar a PoC-1
+
+```bash
+poc/render/build.sh --run    # abre janelas na tela durante as medições
 ```

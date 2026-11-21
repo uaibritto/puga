@@ -1,0 +1,60 @@
+# Estado do projeto
+
+Fotografia curta do que está decidido, do que está em andamento e do que bloqueia o próximo passo. Detalhes ficam nos documentos referenciados.
+
+- **Atualizado em:** 2026-11-21
+- **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
+- **Fase:** 0 — Descoberta. **Nenhum código de produção foi iniciado.** Todo o código em `poc/` é descartável.
+
+## Decisões aprovadas
+
+| Decisão | Registro |
+| --- | --- |
+| Armazenamento de texto: rope com `crop`, encapsulada (D4) | [ADR 0001](docs/decisions/0001-text-storage.md) |
+| Núcleo Rust no mesmo processo; fronteira UniFFI com dados empacotados; MPL-2.0 aceita só para o UniFFI sem modificações (D2, D6, D19) | [ADR 0002](docs/decisions/0002-rust-swift-boundary.md) |
+| Renderização: Core Text com viewport próprio, **com requisitos obrigatórios R1–R6 e critérios de conclusão** (D5) | [ADR 0003](docs/decisions/0003-rendering.md) |
+| Produto: diferencial e ordem de desempate (Privacidade > Desempenho > Nativo > Navegação), distribuição fora da Mac App Store, macOS 15+, escopo em marcos, servidores LSP só os já instalados, só licenças permissivas (D11–D15, D18) | [Avaliação de viabilidade, §5.1](docs/engineering/feasibility-review.md) |
+| Plano de PoCs (D20) | [Avaliação de viabilidade, §7](docs/engineering/feasibility-review.md) |
+
+Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/engineering/feasibility-review.md).
+
+## Provas de conceito
+
+| PoC | Pergunta | Estado |
+| --- | --- | --- |
+| PoC-3 | Estrutura de texto | Concluída → ADR 0001 |
+| PoC-2 | Fronteira Rust/Swift | Concluída → ADR 0002 |
+| PoC-1 | Renderização, método de entrada, acessibilidade | Concluída → ADR 0003 |
+| PoC-4 | Tree-sitter incremental sobre snapshots | **Não iniciada** |
+| PoC-5 | Cliente LSP mínimo e confiança de workspace | **Não iniciada** |
+
+## Requisitos obrigatórios em aberto (ADR 0003)
+
+Nenhum deles é implementado na fase de descoberta. Todos são condição para concluir a superfície de texto na implementação.
+
+| ID | Requisito | Critério |
+| --- | --- | --- |
+| R1 | Segmentação de linhas muito longas | Linha de 100 mil caracteres dentro do orçamento de R3 |
+| R2 | Rolagem horizontal ou quebra visual de linha | Cursor e janela de candidatos sempre junto ao cursor visível |
+| R3 | Renderização incremental | Tecla abaixo de 2 ms (p99) |
+| R4 | Destaque preservado durante a composição | Sem perda de cor nem "piscar" |
+| R5 | Segmentos e sublinhados do método de entrada | Conforme os atributos de `setMarkedText` |
+| R6 | Acessibilidade preservada e validada | Bateria automática passando a cada mudança |
+
+Critérios de conclusão adicionais: verificação no macOS 15, validação manual do VoiceOver, "pressione e segure" e conversão japonesa com teclado real.
+
+## Pendências que bloqueiam etapas seguintes
+
+| Pendência | Bloqueia | Responsável |
+| --- | --- | --- |
+| Base técnica consolidada (Passo 4 da primeira missão) | Qualquer código de produção | Engenheiro de Produto → aprovação do fundador |
+| PoC-4 (Tree-sitter) | Contrato de estilos entre núcleo e renderização (usado por R4) | Engenheiro de Linguagem |
+| PoC-5 (LSP) | Modelo de confiança de workspace (D8) | Engenheiro de Linguagem + Segurança |
+| `RENDERING.md` (desenho de R1–R5 e escolha de R2) | Implementação da superfície de texto | Engenheiro de Renderização → aprovação do fundador |
+| Revisão de segurança da fronteira e auditoria das dependências (ADRs 0001 e 0002) | Primeiro código de produção | Engenheiro de Segurança |
+| Ratificar os orçamentos de desempenho (D16) | Critérios de aceitação das fases | Engenheiro de Desempenho |
+| Repetir as medições das PoCs no macOS 15 | Conclusão do ADR 0003 | Engenheiro de Desempenho |
+
+## Próximo passo recomendado
+
+A base técnica consolidada (Passo 4) e as PoCs 4 e 5, que podem rodar em paralelo. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.

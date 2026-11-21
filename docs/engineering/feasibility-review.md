@@ -212,7 +212,7 @@ Agrupados por quem precisa decidir:
 | D2 | Núcleo no mesmo processo do app (não processo separado) | **Aprovada pelo fundador** (2026-11-21) — [ADR 0002](../decisions/0002-rust-swift-boundary.md) |
 | D3 | AppKit como base da UI, SwiftUI para telas periféricas | **Aprovada com modificações** |
 | D4 | Estrutura do buffer: rope com `crop`, encapsulada | **Aprovada pelo fundador** (2026-11-21) — [ADR 0001](../decisions/0001-text-storage.md) |
-| D5 | Renderização (hipótese: Core Text + viewport próprio) | **Requer PoC** |
+| D5 | Renderização: Core Text com viewport próprio | **Aprovada pelo fundador** (2026-11-21), com requisitos obrigatórios R1–R6 e critérios de conclusão — [ADR 0003](../decisions/0003-rendering.md) |
 | D6 | Mecanismo da fronteira Rust/Swift: UniFFI com dados empacotados | **Aprovada pelo fundador** (2026-11-21) — [ADR 0002](../decisions/0002-rust-swift-boundary.md) |
 | D7 | Tree-sitter com gramáticas embutidas e conjunto curado | **Aprovada com modificações** |
 | D8 | LSP com modelo de confiança de workspace | **Aprovada com modificações** |

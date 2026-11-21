@@ -1,0 +1,13 @@
+[package]
+name = "poc_render_core"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+crop = { version = "0.4.3", features = ["utf16-metric"] }
+# Sem as features padrão: testa a sugestão do ADR 0002 de reduzir o grafo de dependências.
+uniffi = { version = "0.32", default-features = false }
