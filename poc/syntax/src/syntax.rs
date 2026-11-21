@@ -289,7 +289,7 @@ impl SyntaxState {
     /// erro de cada nó. Mais estrito que a S-expression (que omite posições).
     pub fn dump(&self) -> String {
         let mut out = String::new();
-        dump_tree(&mut out, &format!("{}", self.id.name()), self.tree.as_ref());
+        dump_tree(&mut out, self.id.name(), self.tree.as_ref());
         for injection in &self.injections {
             let label = format!(
                 "{} {}..{}",

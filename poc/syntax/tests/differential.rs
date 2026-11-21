@@ -136,7 +136,7 @@ fn run(language: LanguageId, seed: u64, document_bytes: usize, edits: usize) -> 
             if !parsed {
                 state.parse(&snapshot);
             }
-            assert_eq!(snapshot.to_string(), mirror, "texto da rope diverge");
+            assert_eq!(snapshot.text(), mirror, "texto da rope diverge");
             match compare(language, &mut state, &snapshot, 0..snapshot.byte_len()) {
                 Ok(true) => {}
                 Ok(false) => outcome.divergent_with_errors += 1,
@@ -212,7 +212,7 @@ fn run_typing(language: LanguageId) -> Outcome {
             }
             outcome.checks += 1;
         }
-        assert_eq!(document.to_string(), mirror);
+        assert_eq!(document.text(), mirror);
         // Linha redigitada: o texto voltou ao original (válido). Exige convergência.
         let snapshot = document.snapshot();
         let mut fresh = SyntaxState::new(language);

@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -54,6 +54,35 @@ pub struct HighlightResult {
     pub timing: WorkerTiming,
 }
 
+/// Quando abandonar um reparse superado por uma edição mais nova.
+///
+/// Cancelar sempre provoca **inanição** quando as edições chegam mais rápido que
+/// um reparse (repetição de tecla, colagem em série, documento grande): nenhum
+/// resultado fica pronto e a tela mostra só estilos deslocados. A política
+/// padrão deixa os reparses curtos terminarem e limita cancelamentos seguidos.
+#[derive(Clone, Copy, Debug)]
+pub struct CancelPolicy {
+    /// Só cancela depois de o reparse rodar por pelo menos este tempo.
+    pub min_run: Duration,
+    /// Depois de tantos cancelamentos seguidos, o próximo reparse vai até o fim.
+    pub max_consecutive: u32,
+}
+
+impl CancelPolicy {
+    /// Cancela assim que surge uma revisão mais nova (sem proteção).
+    pub const ALWAYS: CancelPolicy = CancelPolicy { min_run: Duration::ZERO, max_consecutive: u32::MAX };
+    /// Padrão da PoC: deixa terminar o que cabe em ~1 quadro; no máximo 2
+    /// cancelamentos seguidos.
+    pub const ANTI_STARVATION: CancelPolicy =
+        CancelPolicy { min_run: Duration::from_millis(8), max_consecutive: 2 };
+}
+
+impl Default for CancelPolicy {
+    fn default() -> Self {
+        Self::ANTI_STARVATION
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WorkerStats {
     pub results: u64,
@@ -70,13 +99,17 @@ pub struct SyntaxWorker {
 
 impl SyntaxWorker {
     pub fn spawn(language: LanguageId) -> Self {
+        Self::spawn_with(language, CancelPolicy::default())
+    }
+
+    pub fn spawn_with(language: LanguageId, policy: CancelPolicy) -> Self {
         let (request_tx, request_rx) = channel::<Request>();
         let (result_tx, result_rx) = channel::<HighlightResult>();
         let latest_revision = Arc::new(AtomicU64::new(0));
         let latest = Arc::clone(&latest_revision);
         let thread = std::thread::Builder::new()
             .name(format!("orka-syntax-{}", language.name()))
-            .spawn(move || worker_loop(language, request_rx, result_tx, latest))
+            .spawn(move || worker_loop(language, policy, request_rx, result_tx, latest))
             .expect("criar thread do parser");
         Self { requests: Some(request_tx), results: result_rx, latest_revision, thread: Some(thread) }
     }
@@ -91,10 +124,8 @@ impl SyntaxWorker {
     }
 
     pub fn try_recv(&self) -> Option<HighlightResult> {
-        match self.results.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty | TryRecvError::Disconnected) => None,
-        }
+        // Vazio ou desconectado: nada a aplicar neste quadro.
+        self.results.try_recv().ok()
     }
 
     /// Espera bloqueante: só para testes e para o harness.
@@ -119,6 +150,7 @@ impl Drop for SyntaxWorker {
 
 fn worker_loop(
     language: LanguageId,
+    policy: CancelPolicy,
     requests: Receiver<Request>,
     results: Sender<HighlightResult>,
     latest_revision: Arc<AtomicU64>,
@@ -128,6 +160,7 @@ fn worker_loop(
     let mut current: Option<(Snapshot, Range<usize>)> = None;
     let mut needs_parse = true;
     let mut timing = WorkerTiming::default();
+    let mut consecutive_cancellations = 0u32;
     while let Ok(first) = requests.recv() {
         // Coalescência: tudo o que chegou enquanto estávamos ocupados vira um
         // único reparse, na revisão mais recente.
@@ -152,16 +185,24 @@ fn worker_loop(
         let Some((snapshot, viewport)) = current.as_ref() else { continue };
         let target = snapshot.revision();
         if needs_parse || !state.has_tree() {
-            let mut superseded = || latest_revision.load(Ordering::Acquire) > target;
+            let started = Instant::now();
+            let may_cancel = consecutive_cancellations < policy.max_consecutive;
+            let mut superseded = || {
+                may_cancel
+                    && latest_revision.load(Ordering::Acquire) > target
+                    && started.elapsed() >= policy.min_run
+            };
             match state.parse_cancellable(snapshot, &mut superseded) {
                 ParseOutcome::Done(parse) => {
                     timing.parse_host = parse.host;
                     timing.parse_injections = parse.injections;
                     needs_parse = false;
+                    consecutive_cancellations = 0;
                 }
                 ParseOutcome::Cancelled => {
                     // A edição seguinte já está (ou logo estará) no canal.
                     stats.cancelled_parses += 1;
+                    consecutive_cancellations += 1;
                     continue;
                 }
             }
@@ -260,7 +301,16 @@ pub struct SyntaxClient {
 
 impl SyntaxClient {
     pub fn open(language: LanguageId, snapshot: Snapshot, viewport: Range<usize>) -> Self {
-        let worker = SyntaxWorker::spawn(language);
+        Self::open_with(language, CancelPolicy::default(), snapshot, viewport)
+    }
+
+    pub fn open_with(
+        language: LanguageId,
+        policy: CancelPolicy,
+        snapshot: Snapshot,
+        viewport: Range<usize>,
+    ) -> Self {
+        let worker = SyntaxWorker::spawn_with(language, policy);
         let revision = snapshot.revision();
         worker.send(revision, Request::Viewport { snapshot, viewport });
         Self { worker, view: StyleView::new() }

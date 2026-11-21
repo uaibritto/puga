@@ -85,7 +85,7 @@ impl Document {
         self.rope.line_len()
     }
 
-    pub fn to_string(&self) -> String {
+    pub fn text(&self) -> String {
         self.rope.to_string()
     }
 }
@@ -118,7 +118,7 @@ impl Snapshot {
         self.rope.byte_slice(range).to_string()
     }
 
-    pub fn to_string(&self) -> String {
+    pub fn text(&self) -> String {
         self.rope.to_string()
     }
 
@@ -252,7 +252,7 @@ mod tests {
         assert_eq!(edit.start_position, Point { row: 1, column: 1 });
         assert_eq!(edit.old_end_position, Point { row: 1, column: 4 });
         assert_eq!(edit.new_end_position, Point { row: 2, column: 1 });
-        assert_eq!(document.to_string(), "ab\ncXY\nZ\nfg");
+        assert_eq!(document.text(), "ab\ncXY\nZ\nfg");
         assert_eq!(document.revision(), 1);
     }
 }
