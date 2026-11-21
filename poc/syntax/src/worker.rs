@@ -109,7 +109,10 @@ impl SyntaxWorker {
         let latest = Arc::clone(&latest_revision);
         let thread = std::thread::Builder::new()
             .name(format!("orka-syntax-{}", language.name()))
-            .spawn(move || worker_loop(language, policy, request_rx, result_tx, latest))
+            .spawn(move || {
+                set_current_thread_qos(QosClass::UserInitiated);
+                worker_loop(language, policy, request_rx, result_tx, latest)
+            })
             .expect("criar thread do parser");
         Self { requests: Some(request_tx), results: result_rx, latest_revision, thread: Some(thread) }
     }
@@ -146,6 +149,34 @@ impl Drop for SyntaxWorker {
             let _ = thread.join();
         }
     }
+}
+
+/// Classe de QoS do macOS para uma thread. A thread principal de um app AppKit
+/// roda como `UserInteractive`; o parser, como `UserInitiated` (resultado que o
+/// usuário espera ver logo, mas que não pode disputar com a tecla).
+#[derive(Clone, Copy, Debug)]
+pub enum QosClass {
+    UserInteractive,
+    UserInitiated,
+}
+
+/// Define a QoS da thread atual (no macOS; sem efeito em outros sistemas).
+pub fn set_current_thread_qos(class: QosClass) {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+        }
+        let value = match class {
+            QosClass::UserInteractive => 0x21,
+            QosClass::UserInitiated => 0x19,
+        };
+        // SAFETY: função do libSystem sem pré-condições além de um valor de QoS
+        // válido; age só sobre a thread que a chama.
+        let _ = unsafe { pthread_set_qos_class_self_np(value, 0) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = class;
 }
 
 fn worker_loop(
