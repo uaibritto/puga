@@ -729,3 +729,65 @@ A ferramenta de execução ou orquestrador deve respeitar essas autorizações. 
 8. O paralelismo deve ser limitado pela capacidade de integração e revisão.
 9. A quantidade de agentes simultâneos deve ser definida conforme a independência real das tarefas, não por uma meta fixa.
 10. A integridade do projeto prevalece sobre a velocidade de execução.
+
+## 23. Fluxo enxuto de desenvolvimento
+
+Aprovado pelo fundador em 2026-11-21. Vale para toda tarefa a partir desta data e prevalece sobre as seções anteriores quando elas exigirem planejamento, revisão ou aprovação adicionais. Os limites de segurança, propriedade de arquivos, ADRs e decisões reservadas ao fundador continuam em vigor.
+
+### 23.1. Fluxo de uma tarefa
+
+1. **Ficha da tarefa** (substitui o documento de planejamento): objetivo, arquivos do escopo, critérios de aceitação mensuráveis, orçamento de tempo e decisões reservadas ao fundador. O fundador aprova uma vez.
+2. **Execução autônoma.** O agente toma as decisões técnicas reversíveis dentro do escopo autorizado e registra cada uma em uma linha.
+3. **Autoverificação contra os critérios**, com cada problema classificado:
+   - **Bloqueador:** impede um critério ou cria risco de segurança, privacidade ou dados. Resolver antes de avançar.
+   - **Importante:** documentar com recomendação e encaminhar para decisão quando necessário.
+   - **Melhoria:** registrar numa lista, sem interromper o trabalho.
+4. **Revisão de risco**, só quando o risco existe (segurança, privacidade, desempenho crítico): uma rodada, contra os critérios. Só um bloqueador reabre o trabalho. Melhorias opcionais não geram nova revisão.
+5. **Relatório de até uma tela:** resultado por critério, evidência, itens importantes e as decisões que dependem do fundador, num lote único.
+
+Não se repetem testes que já têm evidência suficiente, e não se produzem documentos de planejamento quando uma decisão objetiva pode ser tomada diretamente.
+
+### 23.2. Quando pedir autorização
+
+Pedir somente quando houver:
+
+- mudança de objetivo ou de arquivos fora do escopo;
+- instalação de ferramenta, download ou dependência com licença não permissiva;
+- acesso à rede ou execução de código não confiável;
+- mudança de ADR, decisão arquitetural ou decisão cara de reverter;
+- integração em `main`;
+- gasto acima de 1,5 vez o orçamento;
+- qualquer decisão reservada ao fundador ou risco relevante.
+
+Não pedir para escolha de algoritmo, estrutura de testes, parâmetros de medição, correção de bugs dentro do escopo ou ajuste de plano que não mude os critérios. Na dúvida sobre uma decisão técnica reversível dentro do escopo: decidir, registrar e seguir.
+
+### 23.3. Quando encerrar
+
+- **Concluída:** todos os critérios atendidos com evidência, zero bloqueadores e relatório entregue. Parar: sem otimizar além do critério.
+- **Critério inviável:** parar ao detectar e reportar como bloqueador, com duas ou três opções.
+- **Orçamento estourado:** parar, informar o estado e pedir decisão.
+
+### 23.4. Execução paralela
+
+- Paralelizar só tarefas com arquivos disjuntos e sem medição concorrente; no máximo duas ou três sessões simultâneas.
+- A reserva de arquivos fica na ficha da tarefa e em `coordination/ownership.md`.
+- Benchmarks entram numa fila liberada pelo coordenador, sem pedido de aprovação.
+- Um único canal com o fundador: as sessões reportam ao coordenador, que agrupa as decisões numa mensagem. Se o fundador preferir falar direto com uma sessão, o coordenador deixa de intermediar aquela sessão.
+- Leitura, revisão e pesquisa rodam como subagentes dentro da tarefa, não como sessões novas.
+
+### 23.5. Orçamentos de referência
+
+Os valores são orçamentos de referência, não promessas de conclusão nem limites absolutos.
+
+| Atividade | Orçamento de referência |
+| --- | --- |
+| Ficha da tarefa | 5 min |
+| Plano separado (só acima de 3 h ou com risco alto) | 15 min, uma aprovação |
+| Spike ou PoC | 45–60 min |
+| Tarefa de implementação média | 60–90 min |
+| Revisão de risco | 15 min, uma rodada |
+| Benchmark final curto | ~15 min de execução (testes maiores podem exceder, com justificativa) |
+| Relatório | 10 min, uma tela |
+| Decisões do fundador | um lote por tarefa |
+
+Registrar este fluxo não autoriza a retomada nem a integração de nenhuma tarefa em andamento; as autorizações anteriores e as decisões reservadas ao fundador continuam valendo.
