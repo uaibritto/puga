@@ -101,16 +101,18 @@ impl Samples {
 
     fn row(mut self, language: &str, size: &str, scenario: &str) {
         if self.durations.is_empty() {
-            println!("| {language} | {size} | {scenario} | — | — | — | 0 |");
+            println!("| {language} | {size} | {scenario} | — | — | — | — | 0 |");
             return;
         }
         self.durations.sort();
         let p50 = Self::percentile(&self.durations, 0.50);
+        let p95 = Self::percentile(&self.durations, 0.95);
         let p99 = Self::percentile(&self.durations, 0.99);
         let max = *self.durations.last().unwrap();
         println!(
-            "| {language} | {size} | {scenario} | {} | {} | {} | {} |",
+            "| {language} | {size} | {scenario} | {} | {} | {} | {} | {} |",
             format_duration(p50),
+            format_duration(p95),
             format_duration(p99),
             format_duration(max),
             self.durations.len()
@@ -131,8 +133,8 @@ fn format_duration(duration: Duration) -> String {
 
 fn table_header(title: &str) {
     println!("\n### {title}\n");
-    println!("| Linguagem | Documento | Cenário | p50 | p99 | máx | amostras |");
-    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    println!("| Linguagem | Documento | Cenário | p50 | p95 | p99 | máx | amostras |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
 }
 
 fn mib(bytes: usize) -> String {
@@ -208,6 +210,36 @@ fn viewport_around(document: &Document, text_len: usize, cursor: usize, long_lin
 // ---------------------------------------------------------------------------
 // Seções.
 
+/// Pressão de memória do macOS, swap e RSS deste processo, impressos no início
+/// de cada seção (contexto para interpretar as medições).
+fn memory_state(label: &str) {
+    let sysctl = |name: &str| {
+        std::process::Command::new("sysctl")
+            .args(["-n", name])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let rss_kib: u64 = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(0);
+    let level = match sysctl("kern.memorystatus_vm_pressure_level").as_str() {
+        "1" => "1 (normal)".to_owned(),
+        "2" => "2 (aviso)".to_owned(),
+        "4" => "4 (crítica)".to_owned(),
+        other => other.to_owned(),
+    };
+    println!(
+        "\n> Memória — {label}: pressão {level}; swap {}; RSS do processo {:.0} MiB; árvores Tree-sitter vivas {:.0} MiB",
+        sysctl("vm.swapusage"),
+        rss_kib as f64 / 1024.0,
+        tree_sitter_live_bytes() as f64 / (1024.0 * 1024.0)
+    );
+}
+
 fn section_enabled(name: &str) -> bool {
     match std::env::var("ORKA_BENCH_ONLY") {
         Ok(filter) => filter.split(',').any(|f| name.contains(f.trim())),
@@ -244,9 +276,9 @@ fn bench_query_compilation() {
 fn bench_initial_parse(cases: &[&Case]) {
     println!("\n### C4.4 — Parse inicial (tempo e memória da árvore)\n");
     println!(
-        "| Linguagem | Documento | p50 | máx | amostras | memória da árvore | × o texto | trechos injetados |"
+        "| Linguagem | Documento | p50 | p95 | p99 | máx | amostras | memória da árvore | × o texto | trechos injetados |"
     );
-    println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    println!("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for case in cases {
         let document = Document::new(&case.text);
         let snapshot = document.snapshot();
@@ -271,10 +303,12 @@ fn bench_initial_parse(cases: &[&Case]) {
         let mut sorted = samples.durations.clone();
         sorted.sort();
         println!(
-            "| {} | {} | {} | {} | {} | {:.1} MiB | {:.1}× | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {:.1} MiB | {:.1}× | {} |",
             case.language.name(),
             case.label,
             format_duration(Samples::percentile(&sorted, 0.5)),
+            format_duration(Samples::percentile(&sorted, 0.95)),
+            format_duration(Samples::percentile(&sorted, 0.99)),
             format_duration(*sorted.last().unwrap()),
             sorted.len(),
             memory as f64 / (1024.0 * 1024.0),
@@ -684,6 +718,7 @@ fn main() {
     );
 
     if section_enabled("consultas") {
+        memory_state("início da seção consultas");
         bench_query_compilation();
     }
 
@@ -693,27 +728,34 @@ fn main() {
     let small: Vec<&Case> = one_mib.iter().chain(std::iter::once(&long_line)).collect();
 
     if section_enabled("parse") {
+        memory_state("início da seção parse");
         bench_initial_parse(&small);
     }
     if section_enabled("latencia") {
+        memory_state("início da seção latencia");
         bench_edit_latency(&small);
     }
     if section_enabled("piorcaso") {
+        memory_state("início da seção piorcaso");
         bench_worst_case_edits(&one_mib.iter().collect::<Vec<_>>());
     }
     if section_enabled("rolagem") {
+        memory_state("início da seção rolagem");
         bench_scroll(&small);
     }
     if section_enabled("formato") {
+        memory_state("início da seção formato");
         bench_packing(&small);
     }
     if section_enabled("ritmo") {
+        memory_state("início da seção ritmo");
         table_header("Digitação contínua em ritmo fixo — políticas de cancelamento");
         bench_typing_cadence(&one_mib[0], Duration::from_millis(2), 1000);
         bench_typing_cadence(&one_mib[0], Duration::from_millis(30), 200);
     }
 
     if section_enabled("grande") {
+        memory_state("início da seção grande");
         let large = case(LanguageId::Rust, large_mib * 1024 * 1024);
         bench_initial_parse(&[&large]);
         bench_edit_latency(&[&large]);
@@ -722,4 +764,5 @@ fn main() {
         table_header("Digitação contínua em ritmo fixo — documento grande");
         bench_typing_cadence(&large, Duration::from_millis(30), 150);
     }
+    memory_state("fim");
 }
