@@ -1,0 +1,4 @@
+T1 execução 3: rust
+T1 execução 3: typescript
+T1 execução 3: markdown
+T1 execução 3: swift

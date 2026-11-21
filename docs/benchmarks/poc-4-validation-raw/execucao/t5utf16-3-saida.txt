@@ -1,0 +1,4 @@
+T5-UTF16 execução 3: rust
+T5-UTF16 execução 3: typescript
+T5-UTF16 execução 3: markdown
+T5-UTF16 execução 3: swift

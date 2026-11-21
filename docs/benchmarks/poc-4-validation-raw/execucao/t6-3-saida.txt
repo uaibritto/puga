@@ -1,0 +1,5 @@
+T6 execução 3: rust sintetico-1MiB
+T6 execução 3: typescript sintetico-1MiB
+T6 execução 3: markdown sintetico-1MiB
+T6 execução 3: swift sintetico-1MiB
+T6 execução 3: rust sintetico-10MiB
