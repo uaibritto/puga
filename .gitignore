@@ -1,0 +1,6 @@
+.DS_Store
+target/
+poc/ffi/build/
+# Bindings gerados no build por poc/ffi/build-and-run.sh
+poc/ffi/swift/uniffi/generated/
+poc/ffi/swift/swift-bridge/generated/

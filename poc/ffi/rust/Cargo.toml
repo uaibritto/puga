@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["core", "c-abi", "uniffi", "swift-bridge", "uniffi-bindgen"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[profile.release]
+# Igual ao que um app de produção usaria: otimização total, sem símbolos de depuração.
+lto = "thin"
+codegen-units = 1
+panic = "abort"

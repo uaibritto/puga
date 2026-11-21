@@ -1,0 +1,15 @@
+[package]
+name = "poc_ffi_swift_bridge"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+poc_ffi_core = { path = "../core" }
+swift-bridge = "0.1.59"
+
+[build-dependencies]
+swift-bridge-build = "0.1.59"

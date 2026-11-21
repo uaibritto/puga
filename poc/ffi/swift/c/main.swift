@@ -1,0 +1,2 @@
+printTableHeader()
+runAllBenchmarks(CBinding.self)
