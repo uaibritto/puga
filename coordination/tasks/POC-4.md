@@ -1,13 +1,13 @@
 # POC-4 — Tree-sitter e parsing incremental
 
-- Status: ACTIVE — aguardando liberação para os benchmarks finais
+- Status: READY_FOR_INTEGRATION — medições e relatório concluídos; não é aprovação para produção
 - Owner: Engenheiro de Linguagem (Agente 4)
 - Branch: `claude/poc-4-syntax-3d46c8` (worktree próprio; o plano previa o nome `poc/4-syntax`)
 - Base: `cbf60a0`
 - Plano: `docs/engineering/plan-poc-4-5.md` v2, seção 2 (critérios C4.1–C4.9)
 - Escopo de escrita: `poc/syntax/`, `docs/benchmarks/poc-4-*`, este arquivo
 - Date: 2026-11-21
-- Last completed step: implementação, testes e medições exploratórias concluídos
+- Last completed step: benchmark final (commit medido `c813410`) e relatório
 
 ## Completed
 
@@ -21,21 +21,27 @@
 - Harness de benchmark (`cargo bench`) com C4.1–C4.4, pior caso, rolagem, formato de spans e ritmo de digitação.
 - Auditoria das gramáticas levantada (licença, código C, tamanho, `build.rs`).
 
+- Benchmark final com a PoC-5 parada, em três fases (1 MiB e linha longa; 10 MiB; 100 MiB) sob monitor de memória; nenhuma fase interrompida.
+- Relatório `docs/benchmarks/poc-4-syntax.md`, resultados brutos `poc-4-syntax-raw-results.md` + `poc-4-final-raw/`, exploratórios preservados em `poc-4-syntax-exploratory-results.md`.
+
 ## Pending
 
-- Benchmarks finais (com a PoC-5 parada), incluindo o documento de 100 MiB.
-- Relatório `docs/benchmarks/poc-4-syntax.md` e resultados brutos.
+- Revisão de metodologia e números pelo Engenheiro de Desempenho.
+- Achados de C4.8 para o Engenheiro de Segurança.
+- Decisões do fundador listadas no relatório, §7.
+- Integração (só com autorização do fundador).
 
 ## Modified files
 
 - `poc/syntax/**`
+- `docs/benchmarks/poc-4-syntax.md`, `poc-4-syntax-raw-results.md`, `poc-4-syntax-exploratory-results.md`, `poc-4-final-raw/`
 - `coordination/tasks/POC-4.md`
 
 ## Validation
 
 - `cargo test` (debug e release): PASS — 19 testes
 - `cargo clippy --all-targets` (debug e release): sem avisos
-- Benchmarks: exploratórios com documento grande de 10 MiB; finais NOT RUN
+- Benchmarks finais: RUN (1 MiB, linha de 100 mil caracteres, 10 MiB, 100 MiB). Pressão máxima 2 (aviso), nunca crítica; swap do sistema subiu ~1,4 GB na fase de 100 MiB
 
 ## Known issues
 
@@ -51,6 +57,10 @@
 - Trechos inline do Markdown sempre parseados do zero (scanner externo diverge no incremental).
 - Política de cancelamento padrão: só cancela após 8 ms de reparse e no máximo 2 vezes seguidas (cancelar sempre causa inanição).
 
+## Criteria
+
+C4.1 parcial · C4.2 parcial · C4.3 medido · C4.4 medido · C4.5 aprovado (ressalva: código com erro) · C4.6 aprovado · C4.7 aprovado · C4.8 concluído · C4.9 parcial. Detalhes no relatório, §3.
+
 ## Next action
 
-Aguardar a liberação do coordenador e rodar `cargo bench` (perfil release, documento grande de 100 MiB) com a PoC-5 parada; escrever o relatório.
+Revisão independente (Engenheiro de Desempenho) e decisões do fundador; integração só com autorização.

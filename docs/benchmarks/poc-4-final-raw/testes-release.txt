@@ -1,0 +1,38 @@
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+[C4.7] cancelamento: 1 reparses cancelados, revisões exibidas [2]
+[C4.7] rust: 2000 edições sem pausa; 8 resultados produzidos, 1980 requisições coalescidas, 13 reparses cancelados, 0 resultados antigos rejeitados; envio mais lento na thread principal: 3.875µs; quadros sem estilo: 0
+[C4.7] typescript: 2000 edições sem pausa; 5 resultados produzidos, 1990 requisições coalescidas, 6 reparses cancelados, 0 resultados antigos rejeitados; envio mais lento na thread principal: 5µs; quadros sem estilo: 0
+[C4.7] markdown: 2000 edições sem pausa; 4 resultados produzidos, 1992 requisições coalescidas, 5 reparses cancelados, 0 resultados antigos rejeitados; envio mais lento na thread principal: 4.291µs; quadros sem estilo: 0
+[C4.7] swift: 2000 edições sem pausa; 5 resultados produzidos, 1991 requisições coalescidas, 5 reparses cancelados, 0 resultados antigos rejeitados; envio mais lento na thread principal: 4.916µs; quadros sem estilo: 0
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.79s
+[C4.5] rust: semente 1: 1500 edições aleatórias, 150 comparações com parse do zero, 202 reparses cancelados no meio, 1110 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] rust: semente 2: 1500 edições aleatórias, 150 comparações com parse do zero, 161 reparses cancelados no meio, 1137 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] rust: semente 3: 1500 edições aleatórias, 150 comparações com parse do zero, 244 reparses cancelados no meio, 1142 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] markdown: semente 1: 1500 edições aleatórias, 150 comparações com parse do zero, 202 reparses cancelados no meio, 1104 reparses com ERROR na árvore, 26 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] swift: semente 1: 1500 edições aleatórias, 150 comparações com parse do zero, 202 reparses cancelados no meio, 1110 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] rust: digitação de 40 linhas, 1071 teclas comparadas com parse do zero, 829 com ERROR na árvore, 0 divergentes (todas com ERROR nas duas árvores), 37 linhas redigitadas com convergência verificada
+[C4.5] typescript: semente 1: 1500 edições aleatórias, 150 comparações com parse do zero, 202 reparses cancelados no meio, 1108 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] swift: semente 2: 1500 edições aleatórias, 150 comparações com parse do zero, 221 reparses cancelados no meio, 1138 reparses com ERROR na árvore, 6 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] typescript: digitação de 40 linhas, 1448 teclas comparadas com parse do zero, 957 com ERROR na árvore, 1 divergentes (todas com ERROR nas duas árvores), 34 linhas redigitadas com convergência verificada
+[C4.5] swift: semente 3: 1500 edições aleatórias, 150 comparações com parse do zero, 244 reparses cancelados no meio, 1142 reparses com ERROR na árvore, 1 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] typescript: semente 2: 1500 edições aleatórias, 150 comparações com parse do zero, 221 reparses cancelados no meio, 1135 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] markdown: semente 2: 1500 edições aleatórias, 150 comparações com parse do zero, 221 reparses cancelados no meio, 1138 reparses com ERROR na árvore, 1 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] markdown: digitação de 40 linhas, 689 teclas comparadas com parse do zero, 296 com ERROR na árvore, 0 divergentes (todas com ERROR nas duas árvores), 29 linhas redigitadas com convergência verificada
+[C4.5] markdown: semente 3: 1500 edições aleatórias, 150 comparações com parse do zero, 244 reparses cancelados no meio, 1142 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] typescript: semente 3: 1500 edições aleatórias, 150 comparações com parse do zero, 244 reparses cancelados no meio, 1142 reparses com ERROR na árvore, 0 comparações divergentes (todas com ERROR nas duas árvores)
+[C4.5] swift: digitação de 40 linhas, 1014 teclas comparadas com parse do zero, 518 com ERROR na árvore, 0 divergentes (todas com ERROR nas duas árvores), 35 linhas redigitadas com convergência verificada
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 88.11s
+[C4.6] rust: semente 1: 400 quadros, 0 sem estilos, até 12 edições pendentes, 157 resultados entregues (0 vazios por causa da gramática), 5.97% dos bytes do viewport corrigidos na entrega
+[C4.6] rust: semente 2: 400 quadros, 0 sem estilos, até 16 edições pendentes, 170 resultados entregues (42 vazios por causa da gramática), 4.86% dos bytes do viewport corrigidos na entrega
+[C4.6] rust: semente 3: 400 quadros, 0 sem estilos, até 9 edições pendentes, 188 resultados entregues (0 vazios por causa da gramática), 3.08% dos bytes do viewport corrigidos na entrega
+[C4.6] typescript: semente 1: 400 quadros, 0 sem estilos, até 12 edições pendentes, 157 resultados entregues (0 vazios por causa da gramática), 3.04% dos bytes do viewport corrigidos na entrega
+[C4.6] typescript: semente 2: 400 quadros, 0 sem estilos, até 16 edições pendentes, 170 resultados entregues (0 vazios por causa da gramática), 3.13% dos bytes do viewport corrigidos na entrega
+[C4.6] typescript: semente 3: 400 quadros, 0 sem estilos, até 9 edições pendentes, 188 resultados entregues (0 vazios por causa da gramática), 3.58% dos bytes do viewport corrigidos na entrega
+[C4.6] markdown: semente 1: 400 quadros, 0 sem estilos, até 12 edições pendentes, 157 resultados entregues (0 vazios por causa da gramática), 3.32% dos bytes do viewport corrigidos na entrega
+[C4.6] markdown: semente 2: 400 quadros, 0 sem estilos, até 16 edições pendentes, 170 resultados entregues (0 vazios por causa da gramática), 2.91% dos bytes do viewport corrigidos na entrega
+[C4.6] markdown: semente 3: 400 quadros, 0 sem estilos, até 9 edições pendentes, 188 resultados entregues (0 vazios por causa da gramática), 2.78% dos bytes do viewport corrigidos na entrega
+[C4.6] swift: semente 1: 400 quadros, 0 sem estilos, até 12 edições pendentes, 157 resultados entregues (0 vazios por causa da gramática), 4.27% dos bytes do viewport corrigidos na entrega
+[C4.6] swift: semente 2: 400 quadros, 0 sem estilos, até 16 edições pendentes, 170 resultados entregues (0 vazios por causa da gramática), 3.28% dos bytes do viewport corrigidos na entrega
+[C4.6] swift: semente 3: 400 quadros, 0 sem estilos, até 9 edições pendentes, 188 resultados entregues (0 vazios por causa da gramática), 2.77% dos bytes do viewport corrigidos na entrega
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.83s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
