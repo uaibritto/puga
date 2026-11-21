@@ -39,7 +39,6 @@ fn main() {
             let lo = edit.start_byte.saturating_sub(200); let lo = (0..=lo).rev().find(|&i| mirror.is_char_boundary(i)).unwrap();
             let hi = (edit.new_end_byte + 200).min(mirror.len()); let hi = (hi..=mirror.len()).find(|&i| mirror.is_char_boundary(i)).unwrap();
             println!("  texto: {:?}", &mirror[lo..hi]);
-            std::fs::write("/tmp/claude-501/div.txt", &mirror).ok();
             return;
         }
     }

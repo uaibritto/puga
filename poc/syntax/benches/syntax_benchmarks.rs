@@ -396,7 +396,7 @@ fn measure_edits(case: &Case, kind: EditKind, max_samples: usize) -> LatencySamp
                 (start..cursor, "")
             }
             EditKind::PasteAndUndo => {
-                if step % 2 == 0 {
+                if step.is_multiple_of(2) {
                     (case.paste_at..case.paste_at, block)
                 } else {
                     (case.paste_at..case.paste_at + block.len(), "")

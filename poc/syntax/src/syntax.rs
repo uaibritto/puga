@@ -230,7 +230,7 @@ impl SyntaxState {
         let regions = if self.injections_scanned {
             merge_regions(std::mem::take(&mut self.pending_regions))
         } else {
-            vec![0..snapshot.byte_len()]
+            std::iter::once(0..snapshot.byte_len()).collect()
         };
         if regions.is_empty() {
             return Some(0);

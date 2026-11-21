@@ -27,7 +27,7 @@ fn main() {
         let t = Instant::now(); state.parse(&snap); let e = t.elapsed();
         results.push((e, label, state.host_has_error()));
     }
-    let mut sorted = results.clone(); sorted.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut sorted = results.clone(); sorted.sort_by_key(|r| std::cmp::Reverse(r.0));
     println!("{} {}: mediana {:?}", language.name(), if backspace {"apagar"} else {"digitar"}, { let mut v: Vec<_> = results.iter().map(|r| r.0).collect(); v.sort(); v[v.len()/2] });
     for r in sorted.iter().take(8) { println!("  {:?} {} erro={}", r.0, r.1, r.2); }
 }
