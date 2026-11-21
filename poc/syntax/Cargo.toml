@@ -18,6 +18,10 @@ streaming-iterator = "0.1.9"
 name = "syntax_benchmarks"
 harness = false
 
+[[bench]]
+name = "validation_benchmarks"
+harness = false
+
 [profile.release]
 debug = 1
 

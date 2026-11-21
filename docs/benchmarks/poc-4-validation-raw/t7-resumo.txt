@@ -1,0 +1,16 @@
+[T7] markdown aleatório semente 1: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 124 iguais, E=26, I=0, D=0, linhas convergidas=0
+[T7] markdown aleatório semente 2: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 149 iguais, E=1, I=0, D=0, linhas convergidas=0
+[T7] markdown aleatório semente 3: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] markdown digitação: 689 comparações (393 com as duas árvores sem erro, 296 com erro em alguma), 689 iguais, E=0, I=0, D=0, linhas convergidas=29
+[T7] rust aleatório semente 1: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] rust aleatório semente 2: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] rust aleatório semente 3: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] rust digitação: 1071 comparações (242 com as duas árvores sem erro, 829 com erro em alguma), 1071 iguais, E=0, I=0, D=0, linhas convergidas=37
+[T7] swift aleatório semente 1: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] swift aleatório semente 2: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 144 iguais, E=6, I=0, D=0, linhas convergidas=0
+[T7] swift aleatório semente 3: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 149 iguais, E=1, I=0, D=0, linhas convergidas=0
+[T7] swift digitação: 1014 comparações (496 com as duas árvores sem erro, 518 com erro em alguma), 1014 iguais, E=0, I=0, D=0, linhas convergidas=35
+[T7] typescript aleatório semente 1: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] typescript aleatório semente 2: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] typescript aleatório semente 3: 150 comparações (0 com as duas árvores sem erro, 150 com erro em alguma), 150 iguais, E=0, I=0, D=0, linhas convergidas=0
+[T7] typescript digitação: 1448 comparações (491 com as duas árvores sem erro, 957 com erro em alguma), 1447 iguais, E=1, I=0, D=0, linhas convergidas=34
