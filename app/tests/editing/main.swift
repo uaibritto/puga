@@ -249,5 +249,138 @@ check(doc9.contents.count == big.count + "digitando no meio".utf8.count, "100 Mi
 wc9.window?.close()
 _ = wc1
 
-print("\nE3: \(passes) ok, \(failures) falha(s)")
+// ═════ E4: desfazer e refazer ═════
+nonisolated(unsafe) var fakeNow: CFTimeInterval = 1000
+@MainActor
+func typeChars(_ vp: TextViewport, _ text: String, step: CFTimeInterval = 0.1) {
+    for c in text {
+        fakeNow += step
+        vp.insertText(String(c), replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+}
+
+let (wcU, vpU, docU) = openController(write("undo.txt", Array("base\n".utf8)))
+vpU.clock = { fakeNow }
+let baseU = text(docU)
+vpU.applySelection(.caret(4))
+typeChars(vpU, " hello world")
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello world\n", "E4 digitação")
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello \n", "E4 ⌘Z desfaz a última palavra (\"world\")")
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base \n", "E4 ⌘Z de novo desfaz \"hello \" (palavra nova depois de espaço abre grupo)")
+vpU.undo(nil)
+check(text(docU) == baseU && docU.selection == .caret(4), "E4 ⌘Z de novo desfaz o espaço inicial e restaura o cursor")
+vpU.redo(nil); vpU.redo(nil); vpU.redo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello world\n" && docU.selection == .caret(16), "E4 ⇧⌘Z três vezes refaz tudo, cursor no fim")
+
+// Pausa separa grupos.
+typeChars(vpU, "abc")
+fakeNow += 2
+typeChars(vpU, "def")
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldabc\n", "E4 pausa de 2 s separa grupos")
+// Mover o cursor separa grupos.
+typeChars(vpU, "xy")
+vpU.moveLeft(nil)
+typeChars(vpU, "Z")
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldabcxy\n", "E4 mover o cursor separa grupos")
+// Exclusão agrupada; pausa separa.
+vpU.moveToEndOfLine(nil)
+for _ in 0..<3 { fakeNow += 0.1; vpU.deleteBackward(nil) }
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldab\n", "E4 três ⌫ seguidos")
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldabcxy\n" && docU.selection == .caret(21), "E4 ⌘Z restaura os três caracteres apagados de uma vez")
+// Colar, recortar, apagar seleção e Enter são unidades próprias.
+typeChars(vpU, "q")
+privateBoard.clearContents(); privateBoard.setString("COLADO", forType: .string)
+vpU.paste(nil)
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldabcxyq\n", "E4 colar é uma unidade: ⌘Z tira só o colado")
+vpU.applySelection(TextSelection(anchor: 10, head: 5)) // "hello", invertida
+vpU.cut(nil)
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldabcxyq\n" && docU.selection == TextSelection(anchor: 10, head: 5), "E4 recortar é uma unidade; ⌘Z restaura a seleção invertida")
+typeChars(vpU, "OLÁ")
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldabcxyq\n" && docU.selection == TextSelection(anchor: 10, head: 5), "E4 digitar sobre a seleção e ⌘Z: texto e seleção invertida restaurados")
+vpU.applySelection(.caret(4))
+vpU.insertNewline(nil)
+typeChars(vpU, "n")
+vpU.undo(nil); vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self) == "base hello worldabcxyq\n", "E4 Enter é uma unidade própria")
+
+// Indicador de modificado acompanha o histórico.
+var savedU = false
+wcU.save { savedU = $0 }
+check(savedU && wcU.window?.isDocumentEdited == false, "E4 salvo: não modificado")
+typeChars(vpU, "!")
+check(wcU.window?.isDocumentEdited == true, "E4 depois de digitar: modificado")
+vpU.undo(nil)
+check(wcU.window?.isDocumentEdited == false, "E4 ⌘Z até o salvo: não modificado")
+vpU.undo(nil)
+check(wcU.window?.isDocumentEdited == true, "E4 ⌘Z além do salvo: modificado")
+vpU.redo(nil)
+check(wcU.window?.isDocumentEdited == false, "E4 ⇧⌘Z de volta ao salvo: não modificado")
+// Salvar no meio da digitação encerra o grupo.
+vpU.applySelection(.caret(0))
+typeChars(vpU, "ab")
+wcU.save { savedU = $0 }
+typeChars(vpU, "cd")
+vpU.undo(nil)
+check(String(decoding: docU.contents, as: UTF8.self).hasPrefix("abbase") && wcU.window?.isDocumentEdited == false, "E4 salvar no meio da palavra: ⌘Z volta exatamente ao salvo")
+let undoItem = NSMenuItem(title: "Desfazer", action: #selector(TextViewport.undo(_:)), keyEquivalent: "z")
+check(vpU.validateMenuItem(undoItem) == docU.canUndo, "E4 menu Desfazer habilitado conforme o histórico")
+wcU.window?.close()
+
+// Unicode, ZWJ, combinantes e CRLF.
+let uniStart = Array("início\r\nfim\r\n".utf8)
+let (wcV, vpV, docV) = openController(write("uni.txt", uniStart))
+vpV.clock = { fakeNow }
+vpV.applySelection(.caret(9)) // depois de "início\r\n" (o "í" tem 2 bytes)
+for piece in ["👨\u{200D}👩\u{200D}👧", "e\u{301}", "\u{1100}\u{1161}\u{11A8}", "漢字"] {
+    fakeNow += 0.1
+    vpV.insertText(piece, replacementRange: NSRange(location: NSNotFound, length: 0))
+}
+vpV.insertNewline(nil)
+fakeNow += 0.1; vpV.deleteBackward(nil)
+fakeNow += 0.1; vpV.deleteBackward(nil)
+while docV.canUndo { vpV.undo(nil) }
+check(text(docV) == uniStart && docV.selection == .caret(9), "E4 Unicode e CRLF: ⌘Z até o fim restaura os bytes exatos")
+while docV.canRedo { vpV.redo(nil) }
+let redoneOK = String(decoding: docV.contents, as: UTF8.self).hasPrefix("início\r\n👨\u{200D}👩\u{200D}👧e\u{301}\u{1100}\u{1161}\u{11A8}漢")
+check(redoneOK, "E4 Unicode: ⇧⌘Z até o fim refaz a sequência, com a família e o hangul inteiros")
+wcV.window?.close()
+
+// Linha longa.
+let (wcW, vpW, docW) = openController(write("longa2.txt", longBytes))
+vpW.clock = { fakeNow }
+vpW.applySelection(.caret(6 + long.utf8.count))
+typeChars(vpW, "fim")
+vpW.applySelection(.caret(6 + 1000))
+typeChars(vpW, "meio")
+vpW.undo(nil); vpW.undo(nil)
+check(text(docW) == longBytes, "E4 linha de 100 mil caracteres: ⌘Z restaura os bytes")
+wcW.window?.close()
+
+// Colagem grande (30 MiB): ⌘Z e ⇧⌘Z.
+let (wcX, vpX, docX) = openController(write("x.txt", Array("x\n".utf8)))
+let bigPaste = String(repeating: "colado 漢字 🎉 ação\r\n", count: (30 << 20) / 26)
+privateBoard.clearContents(); privateBoard.setString(bigPaste, forType: .string)
+vpX.applySelection(.caret(1))
+var t0 = CACurrentMediaTime()
+_ = privateBoard.string(forType: .string)
+let tRead = CACurrentMediaTime() - t0
+t0 = CACurrentMediaTime()
+vpX.paste(nil)
+let tPaste = CACurrentMediaTime() - t0
+t0 = CACurrentMediaTime(); vpX.undo(nil); let tUndo = CACurrentMediaTime() - t0
+let undoneOK = text(docX) == Array("x\n".utf8)
+t0 = CACurrentMediaTime(); vpX.redo(nil); let tRedo = CACurrentMediaTime() - t0
+print(String(format: "     colar %d MiB: %.1f ms (referência: ler a área de transferência como String levou %.1f ms à parte); desfazer %.1f ms; refazer %.1f ms", bigPaste.utf8.count >> 20, tPaste * 1000, tRead * 1000, tUndo * 1000, tRedo * 1000))
+check(undoneOK && docX.contents.count == 2 + bigPaste.utf8.count, "E4 colagem de 30 MiB: ⌘Z e ⇧⌘Z exatos")
+wcX.window?.close()
+
+print("\nE3+E4: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

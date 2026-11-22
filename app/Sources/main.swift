@@ -47,6 +47,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Editar")
+        editMenu.addItem(withTitle: "Desfazer", action: #selector(TextViewport.undo(_:)), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Refazer", action: #selector(TextViewport.redo(_:)), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Recortar", action: #selector(TextViewport.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copiar", action: #selector(TextViewport.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Colar", action: #selector(TextViewport.paste(_:)), keyEquivalent: "v")

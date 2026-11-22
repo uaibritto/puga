@@ -125,6 +125,7 @@ extension TextViewport {
 
     func applySelection(_ s: TextSelection, keepGoal: Bool = false) {
         guard let doc = document else { return }
+        endTyping() // mover o cursor encerra o grupo de digitação
         doc.setSelection(s)
         if !keepGoal { goalX = nil }
         restartBlink()
@@ -137,31 +138,104 @@ extension TextViewport {
         applySelection(extend ? TextSelection(anchor: doc.selection.anchor, head: p) : .caret(p), keepGoal: keepGoal)
     }
 
-    /// Substitui a seleção por `text` (digitar, colar, Enter, Tab, apagar com "").
+    /// Substitui a seleção por `text` como uma unidade própria de desfazer (colar,
+    /// Enter, Tab, método de entrada).
     func insert(_ text: String) {
         guard let doc = document else { return }
+        endTyping()
         didEdit(doc.replaceSelection(with: text))
     }
 
+    /// Apaga `r` como uma unidade própria de desfazer (seleção, palavra, até o início).
     private func delete(_ r: Range<Int>) {
         guard let doc = document, !r.isEmpty else { return }
-        doc.setSelection(TextSelection(anchor: r.lowerBound, head: r.upperBound))
+        endTyping()
+        // Apagar a seleção atual mantém a direção dela (âncora e cabeça), para que o
+        // ⌘Z restaure a seleção exatamente como estava (inclusive invertida).
+        if doc.selection.range != r { doc.setSelection(TextSelection(anchor: r.lowerBound, head: r.upperBound)) }
         didEdit(doc.replaceSelection(with: ""))
+    }
+
+    private static func isWord(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+
+    /// Encerra o grupo de digitação ou exclusão aberto.
+    func endTyping() {
+        guard coalescing != nil else { return }
+        document?.endUndoGroup()
+        coalescing = nil
+    }
+
+    /// Continua o grupo aberto, ou abre outro, para uma tecla do tipo `kind` em `head`.
+    private func joinTyping(_ kind: TypingKind, at head: Int, startsWord: Bool, selectionEmpty: Bool) {
+        let now = clock()
+        if let c = coalescing, c.kind == kind, selectionEmpty, head == c.expectedHead, now - c.lastTime < Self.typingPause,
+           !(kind == .inserting && startsWord && !c.lastWasWord) {
+            return
+        }
+        endTyping()
+        document?.beginUndoGroup()
+        coalescing = Coalescing(kind: kind, lastTime: now, expectedHead: head, lastWasWord: false)
+    }
+
+    /// Digitação pelo teclado: agrupada por pausa (1 s) e por palavra.
+    func typeText(_ text: String) {
+        guard let doc = document, !text.isEmpty else { return }
+        let s = doc.selection
+        joinTyping(.inserting, at: s.head, startsWord: text.first.map(Self.isWord) ?? false, selectionEmpty: s.isEmpty)
+        let change = doc.replaceSelection(with: text)
+        coalescing?.lastTime = clock()
+        coalescing?.expectedHead = doc.selection.head
+        coalescing?.lastWasWord = text.last.map(Self.isWord) ?? false
+        didEdit(change)
+    }
+
+    /// ⌫ e ⌦ de um caractere: agrupados por pausa enquanto o cursor não pula.
+    private func deleteKey(_ r: Range<Int>) {
+        guard let doc = document, !r.isEmpty else { return }
+        joinTyping(.deleting, at: doc.selection.head, startsWord: false, selectionEmpty: doc.selection.isEmpty)
+        doc.setSelection(TextSelection(anchor: r.lowerBound, head: r.upperBound))
+        let change = doc.replaceSelection(with: "")
+        coalescing?.lastTime = clock()
+        coalescing?.expectedHead = doc.selection.head
+        didEdit(change)
+    }
+
+    // MARK: Desfazer e refazer (⌘Z, ⇧⌘Z)
+
+    @objc func undo(_ sender: Any?) {
+        guard let doc = document else { return }
+        endTyping()
+        guard let changes = doc.undo() else { return }
+        didChange(changes)
+    }
+
+    @objc func redo(_ sender: Any?) {
+        guard let doc = document else { return }
+        endTyping()
+        guard let changes = doc.redo() else { return }
+        didChange(changes)
     }
 
     /// Depois de uma edição: invalida só as linhas afetadas e avisa a janela.
     func didEdit(_ change: EditChange?) {
-        guard let change, let doc = document else { return }
-        if change.lineCountChanged {
-            lineCache = lineCache.filter { $0.key < change.firstLine }
-            segmented = segmented.filter { $0.key < change.firstLine }
-            segmentCache = segmentCache.filter { $0.key.line < change.firstLine }
+        guard let change else { return }
+        didChange([change])
+    }
+
+    /// Invalida as linhas afetadas por uma ou mais alterações (edição, desfazer, refazer).
+    func didChange(_ changes: [EditChange]) {
+        guard let doc = document, !changes.isEmpty else { return }
+        if let first = changes.filter(\.lineCountChanged).map(\.firstLine).min() {
+            lineCache = lineCache.filter { $0.key < first }
+            segmented = segmented.filter { $0.key < first }
+            segmentCache = segmentCache.filter { $0.key.line < first }
             let digits = String(max(doc.lineCount, 1)).count
             gutterWidth = CGFloat(max(digits, 2)) * advance + 2 * textInset + 4
-        } else {
-            lineCache[change.firstLine] = nil
-            segmented[change.firstLine] = nil
-            segmentCache = segmentCache.filter { $0.key.line != change.firstLine }
+        }
+        for c in changes where !c.lineCountChanged {
+            lineCache[c.firstLine] = nil
+            segmented[c.firstLine] = nil
+            segmentCache = segmentCache.filter { $0.key.line != c.firstLine }
         }
         goalX = nil
         updateSpacerSize()
@@ -275,12 +349,12 @@ extension TextViewport {
     @objc override func deleteBackward(_ sender: Any?) {
         guard let doc = document else { return }
         let s = doc.selection
-        s.isEmpty ? delete(doc.positionLeft(of: s.head)..<s.head) : delete(s.range)
+        s.isEmpty ? deleteKey(doc.positionLeft(of: s.head)..<s.head) : delete(s.range)
     }
     @objc override func deleteForward(_ sender: Any?) {
         guard let doc = document else { return }
         let s = doc.selection
-        s.isEmpty ? delete(s.head..<doc.positionRight(of: s.head)) : delete(s.range)
+        s.isEmpty ? deleteKey(s.head..<doc.positionRight(of: s.head)) : delete(s.range)
     }
     @objc override func deleteWordBackward(_ sender: Any?) {
         guard let doc = document else { return }
@@ -316,7 +390,18 @@ extension TextViewport {
     }
 
     @objc func paste(_ sender: Any?) {
-        guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
+        // Lê os bytes UTF-8 da área de transferência e cria uma String nativa: a String
+        // emprestada do Foundation (UTF-16) é lenta para converter em UTF-8 na fronteira
+        // (medido no E4: ~0,75 s para 31 MiB).
+        let text: String
+        if let data = pasteboard.data(forType: .string) {
+            text = String(decoding: data, as: UTF8.self)
+        } else if let s = pasteboard.string(forType: .string) {
+            text = s
+        } else {
+            return
+        }
+        guard !text.isEmpty else { return }
         insert(text)
     }
 
@@ -354,6 +439,8 @@ extension TextViewport: NSMenuItemValidation {
         case #selector(copy(_:)), #selector(cut(_:)): return document.map { !$0.selection.isEmpty } ?? false
         case #selector(paste(_:)): return document != nil && pasteboard.string(forType: .string) != nil
         case #selector(selectAll(_:)): return document != nil
+        case #selector(undo(_:)): return document?.canUndo ?? false
+        case #selector(redo(_:)): return document?.canRedo ?? false
         default: return true
         }
     }
@@ -365,9 +452,12 @@ extension TextViewport: @MainActor NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
         guard let doc = document else { return }
         let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
-        if replacementRange.location != NSNotFound {
-            doc.setSelection(TextSelection(anchor: doc.byte(ofUTF16: replacementRange.location), head: doc.byte(ofUTF16: replacementRange.location + replacementRange.length)))
+        guard replacementRange.location != NSNotFound else {
+            typeText(text) // teclado: agrupado por pausa e por palavra
+            return
         }
+        endTyping()
+        doc.setSelection(TextSelection(anchor: doc.byte(ofUTF16: replacementRange.location), head: doc.byte(ofUTF16: replacementRange.location + replacementRange.length)))
         insert(text)
     }
 

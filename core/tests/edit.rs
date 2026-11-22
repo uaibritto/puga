@@ -427,3 +427,129 @@ fn salvar_como_com_falha_nao_deixa_temporario() {
     assert_eq!(d.entries(), vec!["a.txt"], "nenhum temporário nem arquivo parcial");
     assert_eq!(doc.info().path, path);
 }
+
+// ───────────── E4: histórico (grupo ao salvar, limite de memória) ─────────────
+
+#[test]
+fn salvar_fecha_o_grupo_aberto() {
+    let d = TempDir::new("e4-grp");
+    let mut doc = Document::open(&d.file("f.txt", b"x")).unwrap();
+    doc.begin_undo_group();
+    doc.edit(1..1, "a").unwrap();
+    doc.save().unwrap();
+    assert!(!doc.is_modified());
+    doc.edit(2..2, "b").unwrap();
+    assert!(doc.is_modified(), "editar depois de salvar, mesmo com o grupo aberto antes, marca modificado");
+    doc.undo().unwrap();
+    assert_eq!(doc.bytes(), b"xa");
+    assert!(!doc.is_modified(), "desfazer até o salvo volta a não modificado");
+    doc.undo().unwrap();
+    assert_eq!(doc.bytes(), b"x");
+    assert!(doc.is_modified());
+}
+
+#[test]
+fn limite_descarta_as_unidades_mais_antigas() {
+    let d = TempDir::new("e4-lim");
+    let mut doc = Document::open(&d.file("f.txt", b"")).unwrap();
+    doc.set_history_limit(1000);
+    let block = "ç".repeat(50); // 100 bytes
+    for i in 0..20u64 {
+        doc.edit(i * 100..i * 100, &block).unwrap();
+        assert!(doc.history_bytes() <= 1000, "histórico dentro do limite: {}", doc.history_bytes());
+    }
+    assert_eq!(doc.history_bytes(), 1000);
+    assert_eq!(doc.history_dropped(), 10);
+    let mut undone = 0;
+    while doc.undo().is_some() {
+        undone += 1;
+    }
+    assert_eq!(undone, 10, "só as 10 unidades mais recentes podem ser desfeitas");
+    assert_eq!(doc.bytes(), block.repeat(10).as_bytes(), "texto exato do ponto mais antigo guardado");
+    assert!(doc.is_modified(), "o estado aberto não é mais alcançável: continua modificado");
+    // Refazer tudo volta ao fim, com a contabilidade intacta.
+    while doc.redo().is_some() {}
+    assert_eq!(doc.bytes(), block.repeat(20).as_bytes());
+    assert_eq!(doc.history_bytes(), 1000);
+}
+
+#[test]
+fn operacao_unica_acima_do_limite_pode_ser_desfeita() {
+    let d = TempDir::new("e4-big");
+    let mut doc = Document::open(&d.file("f.txt", b"abc\r\n")).unwrap();
+    doc.set_history_limit(1000);
+    doc.edit(0..0, "antes ").unwrap();
+    let big = "👨\u{200D}👩\u{200D}👧 漢字\r\n".repeat(400); // > 1000 bytes
+    doc.set_selection(6, 6).unwrap();
+    doc.replace_selection(&big).unwrap();
+    assert!(doc.history_bytes() > 1000, "a unidade mais recente é mantida mesmo acima do limite");
+    assert_eq!(doc.history_dropped(), 1, "a anterior foi descartada");
+    doc.undo().unwrap();
+    assert_eq!(doc.bytes(), b"antes abc\r\n");
+    assert_eq!(doc.selection(), Selection::caret(6));
+    assert!(doc.undo().is_none());
+    doc.redo().unwrap();
+    assert_eq!(doc.bytes().len(), 11 + big.len());
+    // Uma edição nova descarta o refazer e a sua contabilidade.
+    doc.undo().unwrap();
+    doc.edit(0..0, "z").unwrap();
+    assert_eq!(doc.history_bytes(), 1);
+}
+
+#[test]
+#[ignore = "medições; rodar em release com --ignored --nocapture"]
+fn medicoes_memoria_do_historico() {
+    let d = TempDir::new("e4-mem");
+    let rss = || -> u64 {
+        let out = std::process::Command::new("/bin/ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().unwrap() / 1024
+    };
+    let line = "    let ação = \"漢字 🎉\"; // comentário com texto\r\n";
+    let mut s = String::new();
+    while s.len() + line.len() <= 100 << 20 {
+        s.push_str(line);
+    }
+    let mut doc = Document::open(&d.file("g.txt", s.as_bytes())).unwrap();
+    drop(s);
+    println!("100 MiB aberto: RSS {} MiB", rss());
+    let paste = "colado 漢字 🎉 ação\r\n".repeat((50 << 20) / 26);
+    let mid = doc.bytes().len() as u64 / 2 / line.len() as u64 * line.len() as u64;
+    let t = Instant::now();
+    doc.set_selection(mid, mid).unwrap();
+    doc.replace_selection(&paste).unwrap();
+    println!("colar {} MiB: {:?}; histórico {} MiB; RSS {} MiB", paste.len() >> 20, t.elapsed(), doc.history_bytes() >> 20, rss());
+    let t = Instant::now();
+    doc.undo().unwrap();
+    println!("desfazer: {:?}; RSS {} MiB", t.elapsed(), rss());
+    let t = Instant::now();
+    doc.redo().unwrap();
+    println!("refazer: {:?}; RSS {} MiB", t.elapsed(), rss());
+    let ten = "x".repeat(10 << 20);
+    for i in 0..20 {
+        doc.edit(i * 10..i * 10, &ten).unwrap();
+    }
+    println!(
+        "20 colagens de 10 MiB: histórico {} MiB (limite {} MiB), {} unidades descartadas; RSS {} MiB",
+        doc.history_bytes() >> 20,
+        orka_core::HISTORY_LIMIT_BYTES >> 20,
+        doc.history_dropped(),
+        rss()
+    );
+    assert!(doc.history_bytes() <= orka_core::HISTORY_LIMIT_BYTES);
+}
+
+#[test]
+fn descarte_preserva_o_estado_salvo_como_base() {
+    let d = TempDir::new("e4-base");
+    let mut doc = Document::open(&d.file("f.txt", b"")).unwrap();
+    doc.set_history_limit(300);
+    doc.edit(0..0, &"a".repeat(100)).unwrap();
+    doc.save().unwrap(); // estado salvo = depois da 1ª unidade
+    doc.edit(100..100, &"b".repeat(100)).unwrap();
+    doc.edit(200..200, &"c".repeat(100)).unwrap();
+    doc.edit(300..300, &"d".repeat(100)).unwrap(); // descarta a 1ª (a salva)
+    assert_eq!(doc.history_dropped(), 1);
+    while doc.undo().is_some() {}
+    assert_eq!(doc.bytes(), "a".repeat(100).as_bytes());
+    assert!(!doc.is_modified(), "a base do histórico é o estado salvo: não modificado");
+}

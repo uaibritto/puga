@@ -12,6 +12,7 @@
 
 import AppKit
 import CoreText
+import QuartzCore
 
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
@@ -91,6 +92,22 @@ final class TextViewport: NSView {
     var pasteboard: NSPasteboard = .general
     /// Chamado depois de cada edição (indicador de modificado).
     var onChange: (() -> Void)?
+
+    // Desfazer (bloco 3, E4): agrupamento da digitação e da exclusão.
+    enum TypingKind { case inserting, deleting }
+    struct Coalescing {
+        var kind: TypingKind
+        var lastTime: CFTimeInterval
+        /// Posição em que a próxima tecla continua o grupo.
+        var expectedHead: Int
+        var lastWasWord: Bool
+    }
+    /// Grupo de digitação ou exclusão aberto no núcleo.
+    var coalescing: Coalescing?
+    /// Relógio das pausas (injetável nos testes).
+    var clock: () -> CFTimeInterval = CACurrentMediaTime
+    /// Pausa que encerra um grupo de digitação.
+    static let typingPause: CFTimeInterval = 1.0
 
     /// Instrumentação do último quadro (testes e medições).
     struct FrameStats: Equatable {

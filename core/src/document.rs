@@ -201,6 +201,9 @@ impl Document {
 
     /// Salva usando `sys` para as operações de sistema (os testes injetam falhas aqui).
     pub fn save_with(&mut self, sys: &dyn Sys) -> Result<SaveReport, SaveError> {
+        // Um grupo de desfazer aberto termina no salvamento: o que vier depois é outra
+        // unidade (senão "modificado" não acompanharia o conteúdo).
+        self.end_undo_group();
         // 1. Alteração externa, imediatamente antes de gravar. Uma alteração entre esta
         //    verificação e a troca (etapa 5) não é detectável: limitação documentada.
         self.verify_unchanged()?;
@@ -237,6 +240,7 @@ impl Document {
     }
 
     pub fn save_as_with(&mut self, sys: &dyn Sys, path: &Path) -> Result<SaveReport, SaveError> {
+        self.end_undo_group();
         let (dest, mode, existing) = match fs::metadata(path) {
             Ok(meta) if meta.is_dir() => return Err(SaveError::Io { stage: SaveStage::CreateTemp, message: "o destino é uma pasta".into() }),
             Ok(meta) => (fs::canonicalize(path).map_err(|e| save_error(SaveStage::CreateTemp, e))?, meta.permissions().mode(), true),

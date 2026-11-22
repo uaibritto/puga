@@ -73,6 +73,24 @@ struct Transaction {
     after: Selection,
 }
 
+impl Change {
+    fn size(&self) -> usize {
+        self.removed.len() + self.inserted.len()
+    }
+}
+
+impl Transaction {
+    fn size(&self) -> usize {
+        self.changes.iter().map(Change::size).sum()
+    }
+}
+
+/// Limite padrão do histórico (desfazer + refazer), em bytes de texto guardado.
+/// Parâmetro operacional (bloco 3, E4): ao passar dele, as unidades mais antigas são
+/// descartadas; a mais recente é sempre mantida, para que uma operação grande possa
+/// ser desfeita mesmo sozinha acima do limite.
+pub const HISTORY_LIMIT_BYTES: u64 = 64 << 20;
+
 #[derive(Debug, Default)]
 pub(crate) struct EditState {
     selection: Selection,
@@ -84,13 +102,22 @@ pub(crate) struct EditState {
     next_id: u64,
     /// Identificador do estado salvo (0 = como foi aberto).
     saved_id: u64,
+    /// Bytes de texto guardados em `undo` + `redo`.
+    history_bytes: usize,
+    /// Limite do histórico; 0 = `HISTORY_LIMIT_BYTES`.
+    history_limit: usize,
+    /// Unidades descartadas pelo limite (informativo).
+    dropped: u64,
+    /// Estado na base de `undo` depois de descartes: o resultado da última unidade
+    /// descartada (0 = como foi aberto). Com `undo` vazio, o estado atual é este.
+    base_id: u64,
 }
 
 impl EditState {
     /// Estado atual: a última transação com alterações (um grupo aberto e ainda
     /// vazio não conta como modificação).
     fn current_id(&self) -> u64 {
-        self.undo.iter().rev().find(|t| !t.changes.is_empty()).map_or(0, |t| t.id)
+        self.undo.iter().rev().find(|t| !t.changes.is_empty()).map_or(self.base_id, |t| t.id)
     }
     pub(crate) fn mark_saved(&mut self) {
         self.saved_id = self.current_id();
@@ -153,13 +180,18 @@ impl Document {
         self.edit.selection = after;
         let change = Change { start, removed, inserted: text.to_string() };
         if self.edit.group_open {
+            self.edit.history_bytes += change.size();
             let t = self.edit.undo.last_mut().expect("grupo aberto está no topo");
             t.changes.push(change);
             t.after = after;
         } else {
+            self.edit.history_bytes += change.size();
             self.push_transaction(vec![change], before, after);
         }
+        let redo_bytes: usize = self.edit.redo.iter().map(Transaction::size).sum();
+        self.edit.history_bytes -= redo_bytes;
         self.edit.redo.clear();
+        self.enforce_history_limit();
         Ok(result)
     }
 
@@ -210,6 +242,41 @@ impl Document {
         self.edit.selection = t.after;
         self.edit.undo.push(t);
         Some(results)
+    }
+
+    /// Bytes de texto guardados no histórico (desfazer + refazer).
+    pub fn history_bytes(&self) -> u64 {
+        self.edit.history_bytes as u64
+    }
+
+    /// Unidades descartadas pelo limite do histórico.
+    pub fn history_dropped(&self) -> u64 {
+        self.edit.dropped
+    }
+
+    /// Ajusta o limite do histórico (0 = padrão).
+    pub fn set_history_limit(&mut self, bytes: u64) {
+        self.edit.history_limit = bytes as usize;
+        self.enforce_history_limit();
+    }
+
+    /// Descarta as unidades mais antigas até caber no limite. A mais recente de
+    /// desfazer (inclusive um grupo aberto) nunca é descartada.
+    fn enforce_history_limit(&mut self) {
+        let limit = if self.edit.history_limit == 0 { HISTORY_LIMIT_BYTES as usize } else { self.edit.history_limit };
+        while self.edit.history_bytes > limit && self.edit.undo.len() > 1 {
+            let t = self.edit.undo.remove(0);
+            self.edit.history_bytes -= t.size();
+            self.edit.dropped += 1;
+            if !t.changes.is_empty() {
+                self.edit.base_id = t.id;
+            }
+        }
+        while self.edit.history_bytes > limit && !self.edit.redo.is_empty() {
+            let t = self.edit.redo.remove(0);
+            self.edit.history_bytes -= t.size();
+            self.edit.dropped += 1;
+        }
     }
 
     fn push_transaction(&mut self, changes: Vec<Change>, before: Selection, after: Selection) {

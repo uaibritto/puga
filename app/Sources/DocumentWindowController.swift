@@ -86,7 +86,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     func documentChanged() {
         let modified = editorDocument?.isModified ?? false
         window?.isDocumentEdited = modified
-        if modified { statusLabel.stringValue = "Editado: alterações não salvas." }
+        statusLabel.stringValue = modified ? "Editado: alterações não salvas." : "Sem alterações desde o último salvamento."
     }
 
     @objc func saveDocument(_ sender: Any?) {
@@ -98,6 +98,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     /// "Salvar como…" (decisão do fundador).
     func save(completion: ((Bool) -> Void)?) {
         guard let doc = editorDocument else { completion?(false); return }
+        textView.viewport.endTyping() // o salvamento encerra o grupo de digitação
         do {
             report(try doc.save())
             completion?(true)
@@ -159,6 +160,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     /// Grava em `url` e passa a editar esse arquivo.
     func saveAs(url: URL, completion: ((Bool) -> Void)? = nil) {
         guard let doc = editorDocument else { completion?(false); return }
+        textView.viewport.endTyping()
         do {
             report(try doc.saveAs(url: url))
             completion?(true)

@@ -330,3 +330,22 @@ extension EditorDocument {
     /// Bytes exatos do documento (BOM incluído), como seriam gravados.
     var contents: Data { core.contents() }
 }
+
+
+// MARK: - Desfazer e refazer (bloco 3, E4)
+
+extension EditorDocument {
+    var canUndo: Bool { core.canUndo() }
+    var canRedo: Bool { core.canRedo() }
+    func beginUndoGroup() { core.beginUndoGroup() }
+    func endUndoGroup() { core.endUndoGroup() }
+
+    /// Desfaz a última unidade; devolve o que mudou, ou `nil` se não havia o que desfazer.
+    func undo() -> [EditChange]? {
+        core.undo()?.map { EditChange(firstLine: Int($0.firstLine), lineCountChanged: $0.removedLineBreaks != $0.insertedLineBreaks) }
+    }
+
+    func redo() -> [EditChange]? {
+        core.redo()?.map { EditChange(firstLine: Int($0.firstLine), lineCountChanged: $0.removedLineBreaks != $0.insertedLineBreaks) }
+    }
+}
