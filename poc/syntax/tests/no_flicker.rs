@@ -31,6 +31,7 @@ fn result(state: &mut SyntaxState, snapshot: &Snapshot, viewport: Range<usize>) 
         spans: state.highlight(snapshot, viewport.clone()),
         viewport,
         timing: WorkerTiming::default(),
+        info: Default::default(),
     }
 }
 

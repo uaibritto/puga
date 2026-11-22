@@ -138,6 +138,49 @@ pub fn pack_utf16(revision: Revision, base: usize, text: &str, spans: &[StyleSpa
     PackedStyles { revision, base: base as u64, words }
 }
 
+/// Conversão para UTF-16 na thread principal, **linha a linha** (decisão da
+/// validação, T5-UTF16 alternativa b): o núcleo e o worker continuam em bytes;
+/// só as linhas visíveis são convertidas, no quadro.
+///
+/// Acrescenta a `out` quádruplas `[linha, início UTF-16, comprimento UTF-16,
+/// estilo]`, com a coluna relativa ao início da linha. `line_text` é o texto da
+/// linha sem o terminador, começando no byte absoluto `line_start`; `spans`
+/// devem estar ordenados, sem sobreposição e recortados à linha.
+pub fn utf16_line_runs(
+    line: u32,
+    line_start: usize,
+    line_text: &str,
+    spans: &[StyleSpan],
+    out: &mut Vec<u32>,
+) {
+    let bytes = line_text.as_bytes();
+    let (mut byte, mut unit) = (0usize, 0usize);
+    let advance = |target: usize, byte: &mut usize, unit: &mut usize| {
+        let target = target.min(bytes.len());
+        while *byte < target {
+            let (width, units) = match bytes[*byte] {
+                0x00..=0x7F => (1, 1),
+                0xC0..=0xDF => (2, 1),
+                0xE0..=0xEF => (3, 1),
+                _ => (4, 2),
+            };
+            *byte += width;
+            *unit += units;
+        }
+    };
+    for span in spans {
+        if span.end <= span.start {
+            continue;
+        }
+        advance(span.start.saturating_sub(line_start), &mut byte, &mut unit);
+        let start16 = unit;
+        advance(span.end.saturating_sub(line_start), &mut byte, &mut unit);
+        if unit > start16 {
+            out.extend([line, start16 as u32, (unit - start16) as u32, span.style as u32]);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +224,35 @@ mod tests {
         shift_spans(&mut spans, &edit(2, 4, 7));
         // O trecho substituído fica dentro do span, como na digitação.
         assert_eq!(spans, vec![span(0, 13)]);
+    }
+
+    #[test]
+    fn utf16_line_runs_count_multibyte_and_surrogates() {
+        // bytes: a(0) 😀(1..5) é(5..7) 漢(7..10) b(10..11)
+        let text = "a😀é漢b";
+        let spans = [
+            StyleSpan { start: 50, end: 55, style: Style::String },  // a😀
+            StyleSpan { start: 55, end: 60, style: Style::Keyword }, // é漢
+            StyleSpan { start: 60, end: 61, style: Style::Number },  // b
+        ];
+        let mut out = Vec::new();
+        utf16_line_runs(3, 50, text, &spans, &mut out);
+        assert_eq!(
+            out,
+            vec![
+                3, 0, 3, Style::String as u32,
+                3, 3, 2, Style::Keyword as u32,
+                3, 5, 1, Style::Number as u32,
+            ]
+        );
+        // Spans vazios e além do fim da linha não geram runs.
+        out.clear();
+        let spans = [
+            StyleSpan { start: 51, end: 51, style: Style::String },
+            StyleSpan { start: 61, end: 70, style: Style::String },
+        ];
+        utf16_line_runs(0, 50, text, &spans, &mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

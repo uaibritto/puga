@@ -456,6 +456,40 @@ impl SyntaxState {
         self.edit_log.clear();
     }
 
+    /// Fração dos bytes do documento que a gramática **não reconheceu**: bytes
+    /// dentro de nós ERROR que não pertencem a nenhum nó nomeado filho. A
+    /// recuperação de erro do Tree-sitter às vezes embrulha o arquivo inteiro num
+    /// ERROR por causa de um único erro de digitação, mas os itens lá dentro
+    /// continuam reconhecidos (e destacados); só os bytes soltos contam.
+    /// 0 sem árvore ou sem erro. Pilha explícita (sem recursão).
+    pub fn error_fraction(&self) -> f64 {
+        let Some(tree) = self.tree.as_ref() else { return 0.0 };
+        let root = tree.root_node();
+        let total = root.byte_range().len();
+        if total == 0 || !root.has_error() {
+            return 0.0;
+        }
+        let mut unrecognized = 0usize;
+        let mut stack = vec![root];
+        let mut cursor = root.walk();
+        while let Some(node) = stack.pop() {
+            let error = node.is_error();
+            let mut named = 0usize;
+            for child in node.children(&mut cursor) {
+                if child.is_named() {
+                    named += child.byte_range().len();
+                }
+                if child.has_error() && (child.is_named() || !error) {
+                    stack.push(child);
+                }
+            }
+            if error {
+                unrecognized += node.byte_range().len().saturating_sub(named);
+            }
+        }
+        unrecognized.min(total) as f64 / total as f64
+    }
+
     /// Alguma árvore (principal ou injetada) contém ERROR ou MISSING.
     pub fn any_error(&self) -> bool {
         self.host_has_error()

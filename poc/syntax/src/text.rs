@@ -112,6 +112,12 @@ impl Snapshot {
         SnapshotText { rope: &self.rope }
     }
 
+    /// Intervalo ajustado para fronteiras de caractere (início para trás, fim
+    /// para a frente), dentro do documento.
+    pub fn char_safe_range(&self, range: Range<usize>) -> Range<usize> {
+        char_safe_range(&self.rope, range)
+    }
+
     /// Texto de um intervalo, ajustado para fronteiras de caractere.
     pub fn slice_to_string(&self, range: Range<usize>) -> String {
         let range = char_safe_range(&self.rope, range);
@@ -124,6 +130,35 @@ impl Snapshot {
 
     pub fn byte_of_line(&self, line: usize) -> usize {
         self.rope.byte_of_line(line.min(self.rope.line_len()))
+    }
+
+    pub fn line_len(&self) -> usize {
+        self.rope.line_len()
+    }
+
+    /// Linha que contém `byte`.
+    pub fn line_of_byte(&self, byte: usize) -> usize {
+        self.rope.line_of_byte(byte.min(self.rope.byte_len()))
+    }
+
+    /// Início da linha que contém `byte`.
+    pub fn line_start_of_byte(&self, byte: usize) -> usize {
+        self.rope.byte_of_line(self.line_of_byte(byte))
+    }
+
+    /// Intervalo de bytes da linha `line`, sem o terminador.
+    pub fn line_range(&self, line: usize) -> Range<usize> {
+        let start = self.byte_of_line(line);
+        start..start + self.rope.line(line).byte_len()
+    }
+
+    /// Copia o texto da linha `line` (sem o terminador) para `out`, reaproveitando
+    /// a capacidade do buffer: depois do primeiro quadro, sem alocação.
+    pub fn line_text_into(&self, line: usize, out: &mut String) {
+        out.clear();
+        for chunk in self.rope.line(line).chunks() {
+            out.push_str(chunk);
+        }
     }
 }
 

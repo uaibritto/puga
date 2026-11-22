@@ -11,7 +11,7 @@ use poc_syntax::text::Document;
 use poc_syntax::worker::{HighlightResult, StyleView, SyntaxClient, WorkerTiming};
 
 fn empty_result(revision: u64) -> HighlightResult {
-    HighlightResult { revision, viewport: 0..0, spans: Vec::new(), timing: WorkerTiming::default() }
+    HighlightResult { revision, viewport: 0..0, spans: Vec::new(), timing: WorkerTiming::default(), info: Default::default() }
 }
 
 #[test]
