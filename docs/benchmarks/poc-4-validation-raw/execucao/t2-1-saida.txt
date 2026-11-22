@@ -1,0 +1,7 @@
+T2 execução 1: unicode-width/tables_test.rs (1371923 bytes)
+T2 execução 1: windows-sys/Win32/Foundation/mod.rs (767348 bytes)
+T2 execução 1: js-sys/lib.rs (700982 bytes)
+T2 execução 1: rust/releases.md (931138 bytes)
+T2 execução 1: libc/CHANGELOG.md (95528 bytes)
+T2 execução 1: SwiftUI.swiftinterface (1989564 bytes)
+T2 execução 1: SwiftUICore.swiftinterface (1486722 bytes)

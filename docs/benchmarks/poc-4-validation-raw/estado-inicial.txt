@@ -1,0 +1,2 @@
+estado inicial: pressão 1; total = 2048.00M  used = 1170.81M  free = 877.19M  (encrypted); System-wide memory free percentage: 47%; macOS 26.7.3; commit 598e8b1
+estado final: pressão 2; total = 3072.00M  used = 1854.88M  free = 1217.12M  (encrypted)
