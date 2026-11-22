@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-22
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 0 — Descoberta. **Nenhum código de produção foi iniciado.** Todo o código em `poc/` é descartável.
+- **Fase:** 1 — Esqueleto. **Bloco 1 concluído na branch `bloco-1-esqueleto`, ainda não integrado em `main`:** núcleo (`core/`), fronteira (`ffi/`) e app (`app/`) que abre e salva arquivos sem exibir o texto. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -16,6 +16,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 | Sintaxe: Tree-sitter incremental em segundo plano, bytes no núcleo, UTF-16 por linha visível, modos completo/janela/desligado e proteções de destaque (D7) | [ADR 0004](docs/decisions/0004-syntax-and-style-contract.md) |
 | Confiança de workspace: raiz exata sem herança, identidade por volume + pasta + criação, modo restrito, permissão única "Permitir execução", expiração em 90 dias, confiança não é sandbox (D8) | [ADR 0005](docs/decisions/0005-workspace-trust.md) |
 | Produto: diferencial e ordem de desempate (Privacidade > Desempenho > Nativo > Navegação), distribuição fora da Mac App Store, macOS 15+, escopo em marcos, servidores LSP só os já instalados, só licenças permissivas (D11–D15, D18) | [Avaliação de viabilidade, §5.1](docs/engineering/feasibility-review.md) |
+| Base técnica da Fase 1 (Passo 4 compacto): ADRs 0001–0005 e a sequência de fases da avaliação | [foundation.md](docs/engineering/foundation.md) |
 | Plano de PoCs (D20) | [Avaliação de viabilidade, §7](docs/engineering/feasibility-review.md) |
 
 Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/engineering/feasibility-review.md).
@@ -49,12 +50,11 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 
 | Pendência | Bloqueia | Responsável |
 | --- | --- | --- |
-| Base técnica consolidada (Passo 4 da primeira missão) | Qualquer código de produção | Engenheiro de Produto → aprovação do fundador |
 | `RENDERING.md` (desenho de R1–R5 e escolha de R2) | Implementação da superfície de texto | Engenheiro de Renderização → aprovação do fundador |
-| Revisão de segurança da fronteira e auditoria das dependências, incluindo as gramáticas do ADR 0004 (ADRs 0001, 0002 e 0004) | Primeiro código de produção | Engenheiro de Segurança |
+| Revisão de segurança das gramáticas do ADR 0004 (fuzzing dos scanners, licenças). Fronteira e dependências do bloco 1: [auditadas](docs/engineering/bloco-1-auditoria.md) | Uso do Tree-sitter no produto | Engenheiro de Segurança |
 | Ratificar os orçamentos de desempenho (D16) | Critérios de aceitação das fases | Engenheiro de Desempenho |
 | Repetir as medições das PoCs no macOS 15 | Conclusão do ADR 0003 | Engenheiro de Desempenho |
 
 ## Próximo passo recomendado
 
-A base técnica consolidada (Passo 4) e a conclusão da PoC-5, hoje pausada pelo fundador. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
+Integração do bloco 1 em `main` (depende de autorização) e o bloco 2: `RENDERING.md` com o desenho de R1–R5 e a escolha de R2, antes de exibir o texto. A PoC-5 continua pausada. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
