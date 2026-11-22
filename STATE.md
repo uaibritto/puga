@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-22
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Bloco 1 concluído na branch `bloco-1-esqueleto`, ainda não integrado em `main`:** núcleo (`core/`), fronteira (`ffi/`) e app (`app/`) que abre e salva arquivos sem exibir o texto. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Bloco 1 concluído e integrado em `main` (`cb4d4fc`):** núcleo (`core/`), fronteira (`ffi/`) e app (`app/`) que abre e salva arquivos sem exibir o texto. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -57,4 +57,4 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 
 ## Próximo passo recomendado
 
-Integração do bloco 1 em `main` (depende de autorização) e o bloco 2: `RENDERING.md` com o desenho de R1–R5 e a escolha de R2, antes de exibir o texto. A PoC-5 continua pausada. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
+O bloco 2: `RENDERING.md` com o desenho de R1–R5 e a escolha de R2, antes de exibir o texto. A PoC-5 continua pausada. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
