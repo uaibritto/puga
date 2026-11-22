@@ -1,0 +1,19 @@
+[package]
+name = "orka-ffi"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Fronteira Rust/Swift (ADR 0002): só conversão de tipos, sem lógica.
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[features]
+# Só para os testes da fronteira (B5.13): expõe um salvamento com falha injetada para
+# levar os três níveis de durabilidade até o Swift. O app é compilado sem ela.
+fault-injection = []
+
+[dependencies]
+orka-core = { path = "../core" }
+uniffi = { version = "0.32", default-features = false }

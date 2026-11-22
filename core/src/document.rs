@@ -175,6 +175,18 @@ impl Document {
         }
     }
 
+    /// Conteúdo exato do documento (BOM incluído), como será gravado.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.byte_len(&self.rope) as usize);
+        if self.bom {
+            out.extend_from_slice(UTF8_BOM);
+        }
+        for chunk in self.rope.chunks() {
+            out.extend_from_slice(chunk.as_bytes());
+        }
+        out
+    }
+
     fn byte_len(&self, rope: &Rope) -> u64 {
         rope.byte_len() as u64 + if self.bom { UTF8_BOM.len() as u64 } else { 0 }
     }
