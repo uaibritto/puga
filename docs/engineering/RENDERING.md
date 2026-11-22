@@ -1,0 +1,56 @@
+# Desenho da renderização (R1–R5)
+
+- **Dependências:** nenhuma nova. A feature `utf16-metric` do `crop` (sem dependências próprias, conferido no `Cargo.toml` do pacote) dá os índices UTF-16 para a exibição e a acessibilidade.
+- **Base:** [ADR 0003](../decisions/0003-rendering.md) (Core Text com viewport próprio), [ADR 0002](../decisions/0002-rust-swift-boundary.md) (fronteira), [ADR 0004](../decisions/0004-syntax-and-style-contract.md) (contrato de estilos). Este documento não muda nenhuma decisão desses ADRs.
+- **Decisão do fundador (R2):** **rolagem horizontal**. Sem quebra visual de linha neste bloco; a quebra visual (*soft wrap*) fica para a Fase 2.
+- **Bloco 2 implementa:** exibição somente leitura, rolagem vertical e horizontal, números de linha, segmentação de linhas longas (R1) e acessibilidade básica. **R3, R4 e R5 ficam só como desenho**, implementados no bloco de edição, junto com cursor, seleção, desfazer e método de entrada.
+
+## 1. Estrutura
+
+- `NSScrollView` com uma view de documento que é só um **espaçador**: altura = número de linhas × altura da linha; largura = extensão horizontal conhecida até o momento (seção 3). Nada é desenhado nela.
+- `TextViewport`: `NSView` do tamanho da área visível, presa ao recorte da rolagem. A cada mudança de posição, pede ao núcleo **só as linhas visíveis** e desenha cada uma com `CTLine`. O custo de um quadro depende do tamanho da janela, não do documento.
+- Fonte monoespaçada do sistema (13 pt), altura de linha fixa, tabulação a cada 4 espaços. Margem com números de linha, com largura pelo número de dígitos da última linha.
+- Sem cores de sintaxe neste bloco (Fase 3, ADR 0004).
+
+## 2. Dados pela fronteira (ADR 0002)
+
+- `viewport(primeira_linha, quantidade, limite_bytes_por_linha)`: uma chamada por quadro. Devolve, empacotados em bytes, o texto UTF-8 das linhas pedidas e, para cada linha, o início no pacote, o tamanho entregue, o tamanho total em bytes e o tamanho total em unidades UTF-16. Os fins de linha (`\n`, `\r\n`) não vão no pacote de exibição; o documento não muda.
+- **`\r` isolado:** o núcleo entrega o byte **original, sem substituição**. Só o desenho, no Swift, o representa por um símbolo visível de caractere de controle, para não quebrar a linha nem esconder conteúdo. O documento e a acessibilidade continuam com o `\r` original.
+- O custo no núcleo é proporcional ao trecho pedido: a rope localiza a primeira linha em O(log n) e copia só as linhas pedidas, cada uma limitada a `limite_bytes_por_linha`.
+- `line_slice(linha, byte_inicial, tamanho)`: trecho de uma linha longa, ajustado a limites de caractere. É usado pela segmentação (seção 4).
+
+## 3. Rolagem (R2)
+
+- **Vertical:** posição exata, porque a altura de linha é fixa (sem quebra visual): linha = ⌊y ÷ altura⌋.
+- **Horizontal, sem varredura ao abrir:** nada percorre o arquivo inteiro para achar a maior linha. A largura começa **estimada** pelas linhas do primeiro viewport (tamanho em UTF-16 × avanço da fonte) e **cresce progressivamente** a cada linha que entra num viewport: primeiro pela estimativa, depois pela largura real quando a linha é desenhada (CJK e emoji podem ser mais largos). A largura **nunca diminui** durante a sessão, para a barra de rolagem não pular. Consequência aceita: a barra horizontal só alcança uma linha longa depois que essa linha entra na tela.
+
+## 4. Linhas longas (R1)
+
+- Uma linha acima de 4.096 unidades UTF-16 é dividida em **segmentos** de cerca de 4.096 unidades. Cada segmento é composto como um `CTLine` próprio, e só os segmentos visíveis são desenhados.
+- **Integridade:** um corte nunca separa um cluster de grafemas (emoji, acentos combinados). Ele prefere espaço ou pontuação dentro de uma janela de 256 unidades antes do limite. O texto não é alterado nem truncado. Os cortes são calculados no Swift, com o tratamento nativo de caracteres (`Character`), sobre trechos pedidos ao núcleo por `line_slice`. A feature `graphemes` do `crop` não é usada, porque traria uma dependência nova.
+- **Posição exata:** a posição horizontal de um segmento é a soma das larguras **reais** dos segmentos anteriores, medidas uma vez e guardadas por linha. Rolar até o fim de uma linha muito longa mede o prefixo uma única vez; esse custo é medido e registrado.
+- **Limite conhecido:** um texto bidirecional (árabe, hebraico) ou com junção entre letras, cortado à força num ponto sem espaço, pode ser composto de forma diferente da linha inteira. Isso só acontece em linhas acima do limite sem nenhum espaço na janela de corte.
+
+## 5. Desenho para o bloco de edição (não implementado agora)
+
+- **R3, renderização incremental:** uma edição invalida só as linhas afetadas no cache de `CTLine` e redesenha só a área suja. A rolagem reaproveita o que já foi rasterizado. Meta do ADR 0003: tecla abaixo de 2 ms (p99).
+- **R4, destaque preservado:** os estilos chegam do núcleo por linha visível, em UTF-16 (ADR 0004). Durante a composição, os estilos anteriores são mantidos deslocados até o resultado novo chegar.
+- **R5, método de entrada:** os segmentos e sublinhados vêm dos atributos de `setMarkedText`, com o segmento ativo em destaque. O `firstRect` usa a geometria dos segmentos (seção 4) e o deslocamento horizontal (seção 3), para a janela de candidatos ficar junto ao cursor também em linhas longas.
+
+## 6. Acessibilidade
+
+- **Bloco 2 (básica):** a superfície é uma área de texto **somente leitura** para o VoiceOver, que lê as linhas visíveis. São expostos o número de caracteres, o intervalo visível, o texto de um intervalo, a linha de um índice, o intervalo de uma linha e os limites na tela de um intervalo visível. Tudo é consultado ao núcleo sob demanda, sem montar o documento inteiro como texto.
+- **Bloco de edição:** a bateria completa da PoC-1 (R6), com cursor, seleção e linhas longas.
+
+## 7. Critérios do bloco 2
+
+| Critério | Verificação |
+| --- | --- |
+| Viewport proporcional ao trecho pedido, sem copiar o documento | Testes do núcleo; latência registrada (p50 e p95) em arquivos de 1 MiB e 100 MiB, no início, no meio e no fim |
+| Interface não bloqueia | Quadros de rolagem medidos em 100 MiB (p50, p95, máximo) |
+| Abertura sem varredura de largura | Tempo de abertura de 100 MiB igual ao do bloco 1, dentro da variação da medição; largura horizontal cresce só com as linhas vistas e nunca diminui (teste) |
+| `\r` isolado | Byte original preservado no documento e na acessibilidade; símbolo só no desenho (teste) |
+| Linha de 100 mil caracteres | Latência do primeiro desenho e da rolagem horizontal registrada; texto idêntico ao original, conferido por segmento |
+| Integridade da exibição | Segmentos concatenados = linha original, byte a byte; nenhum cluster cortado |
+| Acessibilidade básica | Leitura das linhas visíveis pela API de acessibilidade, verificada por teste |
+| Sem regressões | Testes do bloco 1, compilação sem avisos, nenhum símbolo de rede |
