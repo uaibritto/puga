@@ -13,6 +13,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 | Armazenamento de texto: rope com `crop`, encapsulada (D4) | [ADR 0001](docs/decisions/0001-text-storage.md) |
 | Núcleo Rust no mesmo processo; fronteira UniFFI com dados empacotados; MPL-2.0 aceita só para o UniFFI sem modificações (D2, D6, D19) | [ADR 0002](docs/decisions/0002-rust-swift-boundary.md) |
 | Renderização: Core Text com viewport próprio, **com requisitos obrigatórios R1–R6 e critérios de conclusão** (D5) | [ADR 0003](docs/decisions/0003-rendering.md) |
+| Sintaxe: Tree-sitter incremental em segundo plano, bytes no núcleo, UTF-16 por linha visível, modos completo/janela/desligado e proteções de destaque (D7) | [ADR 0004](docs/decisions/0004-syntax-and-style-contract.md) |
 | Produto: diferencial e ordem de desempate (Privacidade > Desempenho > Nativo > Navegação), distribuição fora da Mac App Store, macOS 15+, escopo em marcos, servidores LSP só os já instalados, só licenças permissivas (D11–D15, D18) | [Avaliação de viabilidade, §5.1](docs/engineering/feasibility-review.md) |
 | Plano de PoCs (D20) | [Avaliação de viabilidade, §7](docs/engineering/feasibility-review.md) |
 
@@ -25,7 +26,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | PoC-3 | Estrutura de texto | Concluída → ADR 0001 |
 | PoC-2 | Fronteira Rust/Swift | Concluída → ADR 0002 |
 | PoC-1 | Renderização, método de entrada, acessibilidade | Concluída → ADR 0003 |
-| PoC-4 | Tree-sitter incremental sobre snapshots | Concluída e integrada em `main` (`8f49d70`), com limitações documentadas em `docs/benchmarks/poc-4-implementation.md`. Sem ADR ainda |
+| PoC-4 | Tree-sitter incremental sobre snapshots | Concluída, integrada (`8f49d70`) e documentada → ADR 0004 |
 | PoC-5 | Cliente LSP mínimo e confiança de workspace | **Em andamento, pausada** pelo fundador (branch `claude/poc-5-lsp-b07850`). Manifesto não executado |
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
@@ -48,13 +49,12 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 | Pendência | Bloqueia | Responsável |
 | --- | --- | --- |
 | Base técnica consolidada (Passo 4 da primeira missão) | Qualquer código de produção | Engenheiro de Produto → aprovação do fundador |
-| ADR de sintaxe e contrato de estilos, a partir da PoC-4 | Contrato de estilos entre núcleo e renderização (usado por R4) | Engenheiro de Linguagem → aprovação do fundador |
 | PoC-5 (LSP) | Modelo de confiança de workspace (D8) | Engenheiro de Linguagem + Segurança |
 | `RENDERING.md` (desenho de R1–R5 e escolha de R2) | Implementação da superfície de texto | Engenheiro de Renderização → aprovação do fundador |
-| Revisão de segurança da fronteira e auditoria das dependências (ADRs 0001 e 0002) | Primeiro código de produção | Engenheiro de Segurança |
+| Revisão de segurança da fronteira e auditoria das dependências, incluindo as gramáticas do ADR 0004 (ADRs 0001, 0002 e 0004) | Primeiro código de produção | Engenheiro de Segurança |
 | Ratificar os orçamentos de desempenho (D16) | Critérios de aceitação das fases | Engenheiro de Desempenho |
 | Repetir as medições das PoCs no macOS 15 | Conclusão do ADR 0003 | Engenheiro de Desempenho |
 
 ## Próximo passo recomendado
 
-A base técnica consolidada (Passo 4) e as PoCs 4 e 5, que podem rodar em paralelo. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
+A base técnica consolidada (Passo 4) e a conclusão da PoC-5, hoje pausada pelo fundador. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
