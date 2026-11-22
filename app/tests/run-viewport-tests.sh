@@ -13,7 +13,6 @@ cargo run --offline -q -p uniffi-bindgen -- generate \
     --library target/release/liborka_ffi.a --language swift --out-dir "$GEN"
 swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx15.0 \
     -Xcc -fmodule-map-file="$GEN/orka_ffiFFI.modulemap" -I "$GEN" \
-    "$GEN/orka_ffi.swift" app/Sources/CoreBridge.swift app/Sources/TextViewport.swift \
-    app/Sources/DocumentWindowController.swift app/tests/viewport/main.swift \
+    "$GEN/orka_ffi.swift" $(ls app/Sources/*.swift | grep -v '/main.swift$') app/tests/viewport/main.swift \
     -Xlinker -dead_strip -L target/release -lorka_ffi -o "$OUT/viewport-tests"
 "$OUT/viewport-tests"

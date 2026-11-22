@@ -136,6 +136,8 @@ extension DocumentSaveError {
 /// Uma linha visível. `text` termina sempre numa fronteira de `Character`.
 struct VisibleLine: Equatable {
     let index: Int
+    /// Offset de byte do início da linha no documento (sem o BOM).
+    let startByte: Int
     let text: String
     /// Bytes da linha cobertos por `text` (a partir do início da linha).
     let coveredBytes: Int
@@ -166,7 +168,7 @@ extension EditorDocument {
             let m = v.lines[(i * fields)..<((i + 1) * fields)].map(Int.init)
             var text = String(decoding: v.text[m[0]..<(m[0] + m[1])], as: UTF8.self)
             if m[4] == 1 { text = String(text.dropLast()) }
-            return VisibleLine(index: Int(v.firstLine) + i, text: text, coveredBytes: text.utf8.count, byteLength: m[2], utf16Length: m[3])
+            return VisibleLine(index: Int(v.firstLine) + i, startByte: m[5], text: text, coveredBytes: text.utf8.count, byteLength: m[2], utf16Length: m[3])
         }
     }
 
@@ -242,4 +244,89 @@ extension EditorDocument {
         guard local.location >= 0, local.location + local.length <= ns.length else { return "" }
         return ns.substring(with: local)
     }
+}
+
+
+// MARK: - Edição (bloco 3, E3)
+
+/// Seleção em offsets de byte (âncora e cabeça; a âncora pode vir depois).
+struct TextSelection: Equatable {
+    var anchor: Int
+    var head: Int
+    var range: Range<Int> { min(anchor, head)..<max(anchor, head) }
+    var isEmpty: Bool { anchor == head }
+    static func caret(_ at: Int) -> TextSelection { TextSelection(anchor: at, head: at) }
+}
+
+/// O que uma edição mudou (para invalidar só o necessário).
+struct EditChange: Equatable {
+    let firstLine: Int
+    let lineCountChanged: Bool
+}
+
+extension EditorDocument {
+    var selection: TextSelection {
+        let s = core.selection()
+        return TextSelection(anchor: Int(s.anchor), head: Int(s.head))
+    }
+
+    /// Define a seleção (offsets já em limites de `Character`, calculados pela navegação).
+    func setSelection(_ s: TextSelection) {
+        try? core.setSelection(anchor: UInt64(s.anchor), head: UInt64(s.head))
+    }
+
+    @discardableResult
+    func replaceSelection(with text: String) -> EditChange? {
+        guard let r = try? core.replaceSelection(text: text) else { return nil }
+        return EditChange(firstLine: Int(r.firstLine), lineCountChanged: r.removedLineBreaks != r.insertedLineBreaks)
+    }
+
+    var isModified: Bool { core.isModified() }
+    /// Tamanho do texto em bytes (sem o BOM).
+    var byteLength: Int { (try? core.byteOfUtf16(index: UInt64(utf16Length), rounding: .down)).map(Int.init) ?? 0 }
+
+    func utf16(ofByte b: Int) -> Int { Int(core.utf16OfByte(byte: UInt64(max(0, b)))) }
+    func byte(ofUTF16 u: Int) -> Int { (try? core.byteOfUtf16(index: UInt64(max(0, min(u, utf16Length))), rounding: .down)).map(Int.init) ?? 0 }
+
+    /// Linha que contém o byte `b`.
+    func line(ofByte b: Int) -> Int { line(forUTF16: utf16(ofByte: b)) }
+
+    /// Byte do início da linha (sem o BOM).
+    func lineStartByte(_ line: Int) -> Int {
+        visibleLines(first: line, count: 1, maxBytesPerLine: 0).first?.startByte ?? byteLength
+    }
+
+    /// Bytes do conteúdo da linha (sem o terminador).
+    func lineContentLength(_ line: Int) -> Int {
+        visibleLines(first: line, count: 1, maxBytesPerLine: 0).first?.byteLength ?? 0
+    }
+
+    /// Texto exato no intervalo de bytes (para copiar).
+    func text(byteRange r: Range<Int>) -> String {
+        text(utf16Range: NSRange(location: utf16(ofByte: r.lowerBound), length: utf16(ofByte: r.upperBound) - utf16(ofByte: r.lowerBound)))
+    }
+
+    /// "Salvar como…".
+    func saveAs(url: URL) throws(DocumentSaveError) -> SaveDurability {
+        do {
+            let outcome = try core.saveAs(path: url.path)
+            switch outcome.durability {
+            case .complete: return .complete
+            case .reduced: return .reduced(note: outcome.note ?? "")
+            case .noGuarantee: return .noGuarantee(note: outcome.note ?? "")
+            }
+        } catch let e as SaveFailure {
+            throw DocumentSaveError(e)
+        } catch {
+            throw .io(step: "desconhecida", message: String(describing: error))
+        }
+    }
+
+    /// Fim de linha do documento para Enter: CRLF se o documento usa só CRLF.
+    var newline: String { info.lineEndings == "CRLF" ? "\r\n" : "\n" }
+}
+
+extension EditorDocument {
+    /// Bytes exatos do documento (BOM incluído), como seriam gravados.
+    var contents: Data { core.contents() }
 }

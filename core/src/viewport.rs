@@ -21,6 +21,8 @@ use crate::Document;
 pub struct ViewLine {
     /// Índice da linha exibida (0 = primeira).
     pub index: u64,
+    /// Offset de byte do início da linha (sem o BOM).
+    pub start_byte: u64,
     /// Início do texto desta linha em `Viewport::text`.
     pub text_start: u32,
     /// Bytes entregues (sem o terminador).
@@ -99,8 +101,10 @@ impl Document {
             let cut = safe_cut(&line, 0, max_bytes_per_line as usize);
             let start = text.len();
             copy_bytes(&line.byte_slice(0..cut), &mut text);
+            let start_byte = if (index as usize) < self.rope.line_len() { self.rope.byte_of_line(index as usize) } else { self.rope.byte_len() } as u64;
             lines.push(ViewLine {
                 index,
+                start_byte,
                 text_start: start as u32,
                 text_len: (text.len() - start) as u32,
                 byte_len: line.byte_len() as u64,

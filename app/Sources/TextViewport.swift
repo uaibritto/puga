@@ -67,19 +67,30 @@ final class TextViewport: NSView {
     let ascent: CGFloat
     let advance: CGFloat
     let textInset: CGFloat = 6
-    private(set) var gutterWidth: CGFloat = 0
+    var gutterWidth: CGFloat = 0
 
     /// Largura conhecida do texto: cresce com as linhas vistas, nunca diminui.
-    private(set) var knownTextWidth: CGFloat = 0
+    var knownTextWidth: CGFloat = 0
 
     /// Linhas acima deste tamanho (UTF-16) são segmentadas (R1).
     static let segmentThreshold = 4096
     /// Tempo máximo por quadro para medir prefixos de linhas longas.
     static let measureBudget: TimeInterval = 0.008
 
-    private var lineCache: [Int: CTLine] = [:]
-    private var segmentCache: [SegmentKey: CTLine] = [:]
-    private var segmented: [Int: SegmentedLine] = [:]
+    var lineCache: [Int: CTLine] = [:]
+    var segmentCache: [SegmentKey: CTLine] = [:]
+    var segmented: [Int: SegmentedLine] = [:]
+
+    // Edição (bloco 3, E3; comportamento em TextEditing.swift).
+    /// Cursor visível nesta fase do piscar.
+    var caretOn = true
+    var blinkTimer: Timer?
+    /// Posição horizontal de referência para subir e descer linhas.
+    var goalX: CGFloat?
+    /// Área de transferência (injetável nos testes, para não tocar a do usuário).
+    var pasteboard: NSPasteboard = .general
+    /// Chamado depois de cada edição (indicador de modificado).
+    var onChange: (() -> Void)?
 
     /// Instrumentação do último quadro (testes e medições).
     struct FrameStats: Equatable {
@@ -90,14 +101,16 @@ final class TextViewport: NSView {
     }
     private(set) var lastFrame = FrameStats()
 
-    private struct SegmentKey: Hashable {
+    struct SegmentKey: Hashable {
         let line: Int
         let index: Int
     }
 
-    private final class SegmentedLine {
+    final class SegmentedLine {
         struct Entry {
             let start: Int
+            /// Bytes do segmento.
+            let bytes: Int
             let x: CGFloat
             let width: CGFloat
             let units: Int
@@ -170,7 +183,7 @@ final class TextViewport: NSView {
 
     /// `\r` isolado é só desenhado como símbolo (U+240D, também 1 unidade UTF-16);
     /// o texto do documento não muda.
-    private func compose(_ text: String) -> CTLine {
+    func compose(_ text: String) -> CTLine {
         let shown = text.contains("\r") ? text.replacingOccurrences(of: "\r", with: "\u{240D}") : text
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
@@ -180,7 +193,7 @@ final class TextViewport: NSView {
         return CTLineCreateWithAttributedString(NSAttributedString(string: shown, attributes: attrs))
     }
 
-    private static func width(_ line: CTLine) -> CGFloat {
+    static func width(_ line: CTLine) -> CGFloat {
         CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
     }
 
@@ -204,6 +217,21 @@ final class TextViewport: NSView {
         let deadline = Date().addingTimeInterval(Self.measureBudget)
         var widest = knownTextWidth
 
+        // Seleção, atrás do texto.
+        let sel = doc.selection
+        if !sel.isEmpty {
+            NSColor.selectedTextBackgroundColor.setFill()
+            for vl in lines where sel.range.upperBound >= vl.startByte && sel.range.lowerBound <= vl.startByte + vl.byteLength {
+                let a = max(sel.range.lowerBound, vl.startByte) - vl.startByte
+                let b = min(sel.range.upperBound, vl.startByte + vl.byteLength) - vl.startByte
+                let x1 = xOffset(line: vl, offset: a)
+                // Se a seleção passa do fim da linha, inclui o terminador (meio avanço).
+                let x2 = sel.range.upperBound > vl.startByte + vl.byteLength ? xOffset(line: vl, offset: vl.byteLength) + advance / 2 : xOffset(line: vl, offset: b)
+                NSRect(x: originX + x1, y: CGFloat(vl.index) * lineHeight - scrollY, width: max(0, x2 - x1), height: lineHeight).fill()
+            }
+            ctx.setFillColor(NSColor.textColor.cgColor)
+        }
+
         for vl in lines {
             let baseline = CGFloat(vl.index) * lineHeight - scrollY + ascent
             if vl.isComplete && vl.utf16Length <= Self.segmentThreshold {
@@ -221,6 +249,12 @@ final class TextViewport: NSView {
             } else {
                 drawSegmented(vl, doc: doc, ctx: ctx, originX: originX, baseline: baseline, viewLeft: viewLeft, viewRight: viewRight, deadline: deadline, widest: &widest, stats: &stats)
             }
+        }
+        // Cursor, à frente do texto.
+        if sel.isEmpty, caretOn, window?.firstResponder === self, let vl = lines.first(where: { sel.head >= $0.startByte && sel.head <= $0.startByte + $0.byteLength }) {
+            NSColor.textColor.setFill()
+            let x = originX + xOffset(line: vl, offset: sel.head - vl.startByte)
+            NSRect(x: floor(x), y: CGFloat(vl.index) * lineHeight - scrollY, width: 1.5, height: lineHeight).fill()
         }
         drawGutter(lines: lines, scrollY: scrollY, ctx: ctx)
 
@@ -254,7 +288,7 @@ final class TextViewport: NSView {
             let line = compose(seg.text)
             let w = Self.width(line)
             let x = s.measuredWidth
-            s.entries.append(.init(start: seg.start, x: x, width: w, units: seg.text.utf16.count))
+            s.entries.append(.init(start: seg.start, bytes: seg.text.utf8.count, x: x, width: w, units: seg.text.utf16.count))
             s.nextStart = seg.next
             stats.measuredSegments += 1
             if x + w >= viewLeft && x <= viewRight {

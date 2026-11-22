@@ -69,7 +69,7 @@ pub struct SaveOutcome {
 /// Linhas visíveis (bloco 2, ADR 0002): texto UTF-8 concatenado em bytes e os
 /// metadados num vetor de primitivos, `LINE_FIELDS` valores por linha, nunca um
 /// registro por linha: `[início no texto, bytes entregues, bytes totais, UTF-16 total,
-/// truncada (0 ou 1)]`. A linha `i` do vetor é a linha `first_line + i`.
+/// truncada (0 ou 1), byte inicial da linha no documento]`. A linha `i` do vetor é a linha `first_line + i`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ViewportData {
     pub first_line: u64,
@@ -79,7 +79,7 @@ pub struct ViewportData {
 }
 
 /// Número de valores por linha em `ViewportData::lines`.
-pub const LINE_FIELDS: usize = 5;
+pub const LINE_FIELDS: usize = 6;
 
 /// `LINE_FIELDS` para o Swift (constantes não atravessam o UniFFI).
 #[uniffi::export]
@@ -122,7 +122,7 @@ impl From<Viewport> for ViewportData {
     fn from(v: Viewport) -> Self {
         let mut lines = Vec::with_capacity(v.lines.len() * LINE_FIELDS);
         for l in &v.lines {
-            lines.extend_from_slice(&[l.text_start as u64, l.text_len as u64, l.byte_len, l.utf16_len, l.truncated as u64]);
+            lines.extend_from_slice(&[l.text_start as u64, l.text_len as u64, l.byte_len, l.utf16_len, l.truncated as u64, l.start_byte]);
         }
         Self { first_line: v.first_line, total_lines: v.total_lines, text: v.text, lines }
     }
@@ -369,6 +369,11 @@ impl CoreDocument {
     /// Salva no arquivo de origem.
     pub fn save(&self) -> Result<SaveOutcome, SaveFailure> {
         Ok(self.doc().save()?.into())
+    }
+
+    /// "Salvar como…": grava em `path` e passa a editar esse arquivo.
+    pub fn save_as(&self, path: String) -> Result<SaveOutcome, SaveFailure> {
+        Ok(self.doc().save_as(std::path::Path::new(&path))?.into())
     }
 
     /// Total de linhas exibidas (quebras + 1).

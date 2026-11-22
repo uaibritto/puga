@@ -217,7 +217,8 @@ impl Document {
             .open(&tmp)
             .map_err(|e| save_error(SaveStage::CreateTemp, e))?;
 
-        let result = self.write_and_replace(sys, &mut file, &tmp, &dir, original_mode);
+        let target = self.target.clone();
+        let result = self.write_and_replace(sys, &mut file, &tmp, &dir, &target, original_mode, Some(&target));
         if result.is_err() {
             drop(file);
             let _ = fs::remove_file(&tmp);
@@ -225,7 +226,46 @@ impl Document {
         result
     }
 
-    fn write_and_replace(&mut self, sys: &dyn Sys, file: &mut File, tmp: &Path, dir: &Path, mode: u32) -> Result<SaveReport, SaveError> {
+    /// "Salvar como…" (bloco 3, E3): grava o conteúdo em `path`, com a mesma gravação
+    /// atômica e a mesma sincronização do salvamento normal, e passa a editar `path`.
+    /// Não verifica alteração externa: é outro arquivo, escolhido pelo usuário. Se
+    /// `path` já existe (o usuário confirmou substituir), suas permissões, ACL e
+    /// atributos estendidos são preservados; um symlink grava no destino. Se não
+    /// existe, é criado com permissão 0644.
+    pub fn save_as(&mut self, path: &Path) -> Result<SaveReport, SaveError> {
+        self.save_as_with(&RealSys, path)
+    }
+
+    pub fn save_as_with(&mut self, sys: &dyn Sys, path: &Path) -> Result<SaveReport, SaveError> {
+        let (dest, mode, existing) = match fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => return Err(SaveError::Io { stage: SaveStage::CreateTemp, message: "o destino é uma pasta".into() }),
+            Ok(meta) => (fs::canonicalize(path).map_err(|e| save_error(SaveStage::CreateTemp, e))?, meta.permissions().mode(), true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+                let name = path.file_name().ok_or(SaveError::Io { stage: SaveStage::CreateTemp, message: "destino sem nome de arquivo".into() })?;
+                (fs::canonicalize(parent).map_err(|e| save_error(SaveStage::CreateTemp, e))?.join(name), 0o644, false)
+            }
+            Err(e) => return Err(save_error(SaveStage::CreateTemp, e)),
+        };
+        let dir = dest.parent().ok_or(SaveError::Io { stage: SaveStage::CreateTemp, message: "arquivo sem pasta".into() })?.to_path_buf();
+        let tmp = temp_path(&dir, &dest);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| save_error(SaveStage::CreateTemp, e))?;
+        let metadata_from = existing.then_some(dest.as_path());
+        let result = self.write_and_replace(sys, &mut file, &tmp, &dir, &dest, mode, metadata_from);
+        if result.is_err() {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_and_replace(&mut self, sys: &dyn Sys, file: &mut File, tmp: &Path, dir: &Path, dest: &Path, mode: u32, metadata_from: Option<&Path>) -> Result<SaveReport, SaveError> {
         // 2. Conteúdo exato, em blocos.
         let mut buf = Vec::with_capacity(BLOCK);
         if self.bom {
@@ -244,7 +284,9 @@ impl Document {
 
         // 3. Metadados: permissões do original, depois ACL e atributos estendidos.
         file.set_permissions(fs::Permissions::from_mode(mode)).map_err(|e| save_error(SaveStage::Metadata, e))?;
-        sys.copy_metadata(&self.target, tmp).map_err(|e| save_error(SaveStage::Metadata, e))?;
+        if let Some(from) = metadata_from {
+            sys.copy_metadata(from, tmp).map_err(|e| save_error(SaveStage::Metadata, e))?;
+        }
 
         // 4. F_FULLFSYNC; `fsync` só se o sistema indicar que não é suportado.
         let mut durability = Durability::Complete;
@@ -263,9 +305,10 @@ impl Document {
         let new_meta = file.metadata().map_err(|e| save_error(SaveStage::Sync, e))?;
 
         // 5. Troca atômica.
-        sys.rename(tmp, &self.target).map_err(|e| save_error(SaveStage::Rename, e))?;
+        sys.rename(tmp, dest).map_err(|e| save_error(SaveStage::Rename, e))?;
 
         // A partir daqui o arquivo novo está no lugar: o disco tem o conteúdo da rope.
+        self.target = dest.to_path_buf();
         self.snapshot = self.rope.clone();
         self.edit.mark_saved();
         self.disk = DiskState { dev: new_meta.dev(), ino: new_meta.ino(), size: new_meta.len() };

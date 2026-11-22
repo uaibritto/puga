@@ -372,3 +372,58 @@ fn medicoes_conversao_utf16() {
         println!("{label}: byte_of_utf16 {}", pct(v));
     }
 }
+
+// ───────────── E3: "Salvar como…" ─────────────
+
+#[test]
+fn salvar_como_depois_de_alteracao_externa() {
+    let d = TempDir::new("e3-as");
+    let path = d.file("orig.txt", b"\xEF\xBB\xBFlinha\r\n");
+    let mut doc = Document::open(&path).unwrap();
+    doc.edit(5..5, " editada").unwrap();
+    fs::write(&path, b"mudou fora\n").unwrap();
+    assert!(matches!(doc.save(), Err(SaveError::ExternallyModified { .. })));
+    // Salvar como: o arquivo alterado fora fica intacto; o novo tem BOM e edição.
+    let new_path = d.path().join("copia.txt");
+    let r = doc.save_as(&new_path).unwrap();
+    assert_eq!(r.durability, orka_core::Durability::Complete);
+    assert_eq!(fs::read(&path).unwrap(), b"mudou fora\n");
+    assert_eq!(fs::read(&new_path).unwrap(), b"\xEF\xBB\xBFlinha editada\r\n");
+    assert!(!doc.is_modified());
+    assert_eq!(doc.info().path, new_path);
+    // Daqui em diante o documento é o arquivo novo.
+    doc.edit(0..0, ">").unwrap();
+    doc.save().unwrap();
+    assert_eq!(fs::read(&new_path).unwrap(), b"\xEF\xBB\xBF>linha editada\r\n");
+    assert_eq!(fs::read(&path).unwrap(), b"mudou fora\n");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(fs::metadata(&new_path).unwrap().permissions().mode() & 0o777, 0o644);
+}
+
+#[test]
+fn salvar_como_substitui_preservando_metadados_e_recusa_pasta() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("e3-as2");
+    let mut doc = Document::open(&d.file("a.txt", b"novo\n")).unwrap();
+    let existing = d.file("b.txt", b"antigo\n");
+    fs::set_permissions(&existing, fs::Permissions::from_mode(0o640)).unwrap();
+    common::run("/usr/bin/xattr", &["-w", "dev.orka.teste", "valor", existing.to_str().unwrap()]);
+    doc.save_as(&existing).unwrap();
+    assert_eq!(fs::read(&existing).unwrap(), b"novo\n");
+    assert_eq!(fs::metadata(&existing).unwrap().permissions().mode() & 0o777, 0o640);
+    assert!(common::run("/usr/bin/xattr", &["-l", existing.to_str().unwrap()]).contains("dev.orka.teste"));
+    fs::create_dir(d.path().join("pasta")).unwrap();
+    assert!(matches!(doc.save_as(&d.path().join("pasta")), Err(SaveError::Io { .. })));
+    assert_eq!(doc.info().path, existing, "falha não troca o arquivo do documento");
+}
+
+#[test]
+fn salvar_como_com_falha_nao_deixa_temporario() {
+    let d = TempDir::new("e3-as3");
+    let path = d.file("a.txt", b"x\n");
+    let mut doc = Document::open(&path).unwrap();
+    let sys = common::TestSys::new(&[common::Fault::Rename]);
+    assert!(doc.save_as_with(&sys, &d.path().join("b.txt")).is_err());
+    assert_eq!(d.entries(), vec!["a.txt"], "nenhum temporário nem arquivo parcial");
+    assert_eq!(doc.info().path, path);
+}

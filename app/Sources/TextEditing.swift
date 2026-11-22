@@ -1,0 +1,407 @@
+// Interação de edição na TextViewport (bloco 3, E3): cursor, seleção, teclado, mouse e
+// área de transferência. Toda alteração passa pelo núcleo (`replaceSelection`); aqui só
+// se calculam posições (limites de `Character`, via TextNavigation) e geometria.
+// Fora do E3: desfazer pelo menu (E4), desenho incremental (E5), exibição do texto
+// marcado do método de entrada (E6) e acessibilidade completa (E7).
+
+import AppKit
+import CoreText
+
+extension TextViewport {
+    // MARK: Geometria
+
+    /// Offset UTF-16 de um offset de byte dentro de `text`.
+    static func utf16Offset(in text: String, byteOffset o: Int) -> Int {
+        let idx = text.utf8.index(text.utf8.startIndex, offsetBy: max(0, min(o, text.utf8.count)))
+        return text.utf16.distance(from: text.utf16.startIndex, to: idx)
+    }
+
+    /// Byte do limite de `Character` mais próximo do índice UTF-16 `u` em `text`.
+    static func nearestCharacterBoundary(in text: String, utf16 u: Int) -> Int {
+        var best = 0, bestDistance = Int.max
+        var i = text.startIndex
+        while true {
+            let d = abs(text.utf16.distance(from: text.utf16.startIndex, to: i) - u)
+            if d < bestDistance { bestDistance = d; best = text.utf8.distance(from: text.utf8.startIndex, to: i) }
+            if i == text.endIndex { break }
+            i = text.index(after: i)
+        }
+        return best
+    }
+
+    private func isShort(_ vl: VisibleLine) -> Bool { vl.isComplete && vl.utf16Length <= Self.segmentThreshold }
+
+    private func cachedLine(_ vl: VisibleLine) -> CTLine {
+        if let l = lineCache[vl.index] { return l }
+        let l = compose(vl.text)
+        lineCache[vl.index] = l
+        return l
+    }
+
+    /// Mede os segmentos de uma linha longa até cobrir o byte `o` ou a posição `x`.
+    private func measuredSegments(_ line: Int, untilByte o: Int = .max, untilX x: CGFloat = .greatestFiniteMagnitude) -> SegmentedLine {
+        let s = segmented[line] ?? SegmentedLine()
+        segmented[line] = s
+        while let next = s.nextStart, (s.entries.last.map { $0.start + $0.bytes } ?? 0) <= o, s.measuredWidth <= x {
+            guard let doc = document, let seg = doc.segment(line: line, start: next) else { s.nextStart = nil; break }
+            let ct = compose(seg.text)
+            s.entries.append(.init(start: seg.start, bytes: seg.text.utf8.count, x: s.measuredWidth, width: Self.width(ct), units: seg.text.utf16.count))
+            s.nextStart = seg.next
+        }
+        return s
+    }
+
+    private func segmentLine(_ line: Int, _ i: Int, _ e: SegmentedLine.Entry) -> (CTLine, String)? {
+        guard let text = document?.segment(line: line, start: e.start)?.text else { return nil }
+        let key = SegmentKey(line: line, index: i)
+        if let ct = segmentCache[key] { return (ct, text) }
+        let ct = compose(text)
+        segmentCache[key] = ct
+        return (ct, text)
+    }
+
+    /// Posição horizontal (coordenadas da linha) do byte `o` dentro da linha.
+    func xOffset(line vl: VisibleLine, offset o: Int) -> CGFloat {
+        if isShort(vl) {
+            return CTLineGetOffsetForStringIndex(cachedLine(vl), Self.utf16Offset(in: vl.text, byteOffset: o), nil)
+        }
+        let s = measuredSegments(vl.index, untilByte: o)
+        guard let i = s.entries.lastIndex(where: { $0.start <= o }) else { return 0 }
+        let e = s.entries[i]
+        guard let (ct, text) = segmentLine(vl.index, i, e) else { return e.x }
+        return e.x + CTLineGetOffsetForStringIndex(ct, Self.utf16Offset(in: text, byteOffset: o - e.start), nil)
+    }
+
+    /// Byte do documento mais próximo da posição horizontal `x` na linha `line`.
+    func position(inLine line: Int, x: CGFloat) -> Int {
+        guard let doc = document, let vl = doc.visibleLines(first: line, count: 1).first else { return document?.byteLength ?? 0 }
+        if x <= 0 { return vl.startByte }
+        if isShort(vl) {
+            let u = CTLineGetStringIndexForPosition(cachedLine(vl), CGPoint(x: x, y: 0))
+            return vl.startByte + Self.nearestCharacterBoundary(in: vl.text, utf16: u)
+        }
+        let s = measuredSegments(line, untilX: x)
+        guard let i = s.entries.lastIndex(where: { $0.x <= x }) else { return vl.startByte }
+        let e = s.entries[i]
+        guard let (ct, text) = segmentLine(line, i, e) else { return vl.startByte + e.start }
+        let u = CTLineGetStringIndexForPosition(ct, CGPoint(x: x - e.x, y: 0))
+        return vl.startByte + e.start + Self.nearestCharacterBoundary(in: text, utf16: u)
+    }
+
+    /// Byte sob um ponto da view.
+    func position(at point: NSPoint) -> Int {
+        guard let doc = document, doc.lineCount > 0 else { return 0 }
+        let line = max(0, min(doc.lineCount - 1, Int(floor((point.y + frame.minY) / lineHeight))))
+        return position(inLine: line, x: point.x - (gutterWidth + textInset) + frame.minX)
+    }
+
+    /// Retângulo do cursor no byte `p` (coordenadas desta view).
+    func caretRect(at p: Int) -> NSRect {
+        guard let doc = document, let vl = doc.visibleLines(first: doc.line(ofByte: p), count: 1).first else { return .zero }
+        let x = gutterWidth + textInset - frame.minX + xOffset(line: vl, offset: p - vl.startByte)
+        return NSRect(x: x, y: CGFloat(vl.index) * lineHeight - frame.minY, width: 1.5, height: lineHeight)
+    }
+
+    /// Rola o mínimo necessário para o cursor ficar visível.
+    func scrollCaretToVisible() {
+        guard let sv = scrollView, let doc = document, let vl = doc.visibleLines(first: doc.line(ofByte: doc.selection.head), count: 1).first else { return }
+        let x = xOffset(line: vl, offset: doc.selection.head - vl.startByte)
+        let textWidth = bounds.width - gutterWidth - 2 * textInset
+        if x + 4 * advance > knownTextWidth {
+            knownTextWidth = x + 4 * advance
+            updateSpacerSize()
+        }
+        var origin = sv.contentView.bounds.origin
+        if x < origin.x { origin.x = max(0, x - 4 * advance) } else if x > origin.x + textWidth { origin.x = x - textWidth + 4 * advance }
+        let top = CGFloat(vl.index) * lineHeight
+        if top < origin.y { origin.y = top } else if top + lineHeight > origin.y + bounds.height { origin.y = top + lineHeight - bounds.height }
+        if origin != sv.contentView.bounds.origin {
+            sv.contentView.scroll(to: origin)
+            sv.reflectScrolledClipView(sv.contentView)
+        }
+    }
+
+    // MARK: Seleção e edição
+
+    func applySelection(_ s: TextSelection, keepGoal: Bool = false) {
+        guard let doc = document else { return }
+        doc.setSelection(s)
+        if !keepGoal { goalX = nil }
+        restartBlink()
+        scrollCaretToVisible()
+        needsDisplay = true
+    }
+
+    private func move(to p: Int, extend: Bool, keepGoal: Bool = false) {
+        guard let doc = document else { return }
+        applySelection(extend ? TextSelection(anchor: doc.selection.anchor, head: p) : .caret(p), keepGoal: keepGoal)
+    }
+
+    /// Substitui a seleção por `text` (digitar, colar, Enter, Tab, apagar com "").
+    func insert(_ text: String) {
+        guard let doc = document else { return }
+        didEdit(doc.replaceSelection(with: text))
+    }
+
+    private func delete(_ r: Range<Int>) {
+        guard let doc = document, !r.isEmpty else { return }
+        doc.setSelection(TextSelection(anchor: r.lowerBound, head: r.upperBound))
+        didEdit(doc.replaceSelection(with: ""))
+    }
+
+    /// Depois de uma edição: invalida só as linhas afetadas e avisa a janela.
+    func didEdit(_ change: EditChange?) {
+        guard let change, let doc = document else { return }
+        if change.lineCountChanged {
+            lineCache = lineCache.filter { $0.key < change.firstLine }
+            segmented = segmented.filter { $0.key < change.firstLine }
+            segmentCache = segmentCache.filter { $0.key.line < change.firstLine }
+            let digits = String(max(doc.lineCount, 1)).count
+            gutterWidth = CGFloat(max(digits, 2)) * advance + 2 * textInset + 4
+        } else {
+            lineCache[change.firstLine] = nil
+            segmented[change.firstLine] = nil
+            segmentCache = segmentCache.filter { $0.key.line != change.firstLine }
+        }
+        goalX = nil
+        updateSpacerSize()
+        restartBlink()
+        scrollCaretToVisible()
+        needsDisplay = true
+        onChange?()
+    }
+
+    // MARK: Cursor piscante
+
+    func restartBlink() {
+        caretOn = true
+        blinkTimer?.invalidate()
+        guard window?.firstResponder === self else { return }
+        blinkTimer = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.caretOn.toggle()
+                self.needsDisplay = true
+            }
+        }
+    }
+
+    override var acceptsFirstResponder: Bool { document != nil }
+
+    override func becomeFirstResponder() -> Bool {
+        defer { restartBlink(); needsDisplay = true }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        blinkTimer?.invalidate()
+        blinkTimer = nil
+        needsDisplay = true
+        return true
+    }
+
+    // MARK: Teclado
+
+    override func keyDown(with event: NSEvent) {
+        interpretKeyEvents([event])
+    }
+
+    override func doCommand(by selector: Selector) {
+        if responds(to: selector) { perform(selector, with: nil) }
+    }
+
+    private var head: Int { document?.selection.head ?? 0 }
+
+    @objc override func moveLeft(_ sender: Any?) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        move(to: s.isEmpty ? doc.positionLeft(of: s.head) : s.range.lowerBound, extend: false)
+    }
+    @objc override func moveRight(_ sender: Any?) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        move(to: s.isEmpty ? doc.positionRight(of: s.head) : s.range.upperBound, extend: false)
+    }
+    @objc override func moveLeftAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.positionLeft(of: head), extend: true) } }
+    @objc override func moveRightAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.positionRight(of: head), extend: true) } }
+    @objc override func moveWordLeft(_ sender: Any?) { if let d = document { move(to: d.wordLeft(of: head), extend: false) } }
+    @objc override func moveWordRight(_ sender: Any?) { if let d = document { move(to: d.wordRight(of: head), extend: false) } }
+    @objc override func moveWordLeftAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.wordLeft(of: head), extend: true) } }
+    @objc override func moveWordRightAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.wordRight(of: head), extend: true) } }
+
+    private func lineBounds(_ p: Int) -> (start: Int, end: Int) {
+        guard let doc = document else { return (0, 0) }
+        let l = doc.line(ofByte: p)
+        let start = doc.lineStartByte(l)
+        return (start, start + doc.lineContentLength(l))
+    }
+    @objc override func moveToBeginningOfLine(_ sender: Any?) { move(to: lineBounds(head).start, extend: false) }
+    @objc override func moveToEndOfLine(_ sender: Any?) { move(to: lineBounds(head).end, extend: false) }
+    @objc override func moveToLeftEndOfLine(_ sender: Any?) { moveToBeginningOfLine(sender) }
+    @objc override func moveToRightEndOfLine(_ sender: Any?) { moveToEndOfLine(sender) }
+    @objc override func moveToBeginningOfLineAndModifySelection(_ sender: Any?) { move(to: lineBounds(head).start, extend: true) }
+    @objc override func moveToEndOfLineAndModifySelection(_ sender: Any?) { move(to: lineBounds(head).end, extend: true) }
+    @objc override func moveToLeftEndOfLineAndModifySelection(_ sender: Any?) { moveToBeginningOfLineAndModifySelection(sender) }
+    @objc override func moveToRightEndOfLineAndModifySelection(_ sender: Any?) { moveToEndOfLineAndModifySelection(sender) }
+    /// Home e End: início e fim da linha (como nos editores de código; escolha reversível).
+    @objc override func scrollToBeginningOfDocument(_ sender: Any?) { moveToBeginningOfLine(sender) }
+    @objc override func scrollToEndOfDocument(_ sender: Any?) { moveToEndOfLine(sender) }
+    @objc override func moveToBeginningOfDocument(_ sender: Any?) { move(to: 0, extend: false) }
+    @objc override func moveToEndOfDocument(_ sender: Any?) { move(to: document?.byteLength ?? 0, extend: false) }
+    @objc override func moveToBeginningOfDocumentAndModifySelection(_ sender: Any?) { move(to: 0, extend: true) }
+    @objc override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { move(to: document?.byteLength ?? 0, extend: true) }
+
+    private func vertical(_ delta: Int, extend: Bool) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        let from = extend || s.isEmpty ? s.head : (delta < 0 ? s.range.lowerBound : s.range.upperBound)
+        let line = doc.line(ofByte: from)
+        let target = line + delta
+        if target < 0 { return move(to: 0, extend: extend) }
+        if target >= doc.lineCount { return move(to: doc.byteLength, extend: extend) }
+        if goalX == nil, let vl = doc.visibleLines(first: line, count: 1).first { goalX = xOffset(line: vl, offset: from - vl.startByte) }
+        move(to: position(inLine: target, x: goalX ?? 0), extend: extend, keepGoal: true)
+    }
+    @objc override func moveUp(_ sender: Any?) { vertical(-1, extend: false) }
+    @objc override func moveDown(_ sender: Any?) { vertical(1, extend: false) }
+    @objc override func moveUpAndModifySelection(_ sender: Any?) { vertical(-1, extend: true) }
+    @objc override func moveDownAndModifySelection(_ sender: Any?) { vertical(1, extend: true) }
+
+    @objc override func selectAll(_ sender: Any?) {
+        guard let doc = document else { return }
+        applySelection(TextSelection(anchor: 0, head: doc.byteLength))
+    }
+
+    @objc override func deleteBackward(_ sender: Any?) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        s.isEmpty ? delete(doc.positionLeft(of: s.head)..<s.head) : delete(s.range)
+    }
+    @objc override func deleteForward(_ sender: Any?) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        s.isEmpty ? delete(s.head..<doc.positionRight(of: s.head)) : delete(s.range)
+    }
+    @objc override func deleteWordBackward(_ sender: Any?) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        s.isEmpty ? delete(doc.wordLeft(of: s.head)..<s.head) : delete(s.range)
+    }
+    @objc override func deleteWordForward(_ sender: Any?) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        s.isEmpty ? delete(s.head..<doc.wordRight(of: s.head)) : delete(s.range)
+    }
+    @objc override func deleteToBeginningOfLine(_ sender: Any?) {
+        guard let doc = document else { return }
+        let s = doc.selection
+        s.isEmpty ? delete(lineBounds(s.head).start..<s.head) : delete(s.range)
+    }
+    @objc override func insertNewline(_ sender: Any?) { if let d = document { insert(d.newline) } }
+    @objc override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
+    @objc override func insertTab(_ sender: Any?) { insert("\t") }
+
+    // MARK: Área de transferência (lida só ao colar)
+
+    @objc func copy(_ sender: Any?) {
+        guard let doc = document, !doc.selection.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(doc.text(byteRange: doc.selection.range), forType: .string)
+    }
+
+    @objc func cut(_ sender: Any?) {
+        guard let doc = document, !doc.selection.isEmpty else { return }
+        copy(sender)
+        delete(doc.selection.range)
+    }
+
+    @objc func paste(_ sender: Any?) {
+        guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
+        insert(text)
+    }
+
+    // MARK: Mouse
+
+    override func mouseDown(with event: NSEvent) {
+        guard let doc = document else { return }
+        window?.makeFirstResponder(self)
+        let p = position(at: convert(event.locationInWindow, from: nil))
+        if event.modifierFlags.contains(.shift) {
+            applySelection(TextSelection(anchor: doc.selection.anchor, head: p))
+        } else if event.clickCount == 2 {
+            let w = doc.wordRange(at: p)
+            applySelection(TextSelection(anchor: w.lowerBound, head: w.upperBound))
+        } else {
+            applySelection(.caret(p))
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let doc = document else { return }
+        autoscroll(with: event)
+        let p = position(at: convert(event.locationInWindow, from: nil))
+        applySelection(TextSelection(anchor: doc.selection.anchor, head: p))
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(NSRect(x: gutterWidth, y: 0, width: max(0, bounds.width - gutterWidth), height: bounds.height), cursor: .iBeam)
+    }
+}
+
+extension TextViewport: NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(copy(_:)), #selector(cut(_:)): return document.map { !$0.selection.isEmpty } ?? false
+        case #selector(paste(_:)): return document != nil && pasteboard.string(forType: .string) != nil
+        case #selector(selectAll(_:)): return document != nil
+        default: return true
+        }
+    }
+}
+
+// MARK: - Método de entrada (mínimo no E3; texto marcado exibido no E6)
+
+extension TextViewport: @MainActor NSTextInputClient {
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        guard let doc = document else { return }
+        let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+        if replacementRange.location != NSNotFound {
+            doc.setSelection(TextSelection(anchor: doc.byte(ofUTF16: replacementRange.location), head: doc.byte(ofUTF16: replacementRange.location + replacementRange.length)))
+        }
+        insert(text)
+    }
+
+    /// No E3 o texto marcado não é exibido nem gravado: o método de entrada confirma o
+    /// texto final por `insertText` (acentos com tecla morta, japonês). Exibição no E6.
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {}
+    func unmarkText() {}
+    func hasMarkedText() -> Bool { false }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+
+    func selectedRange() -> NSRange {
+        guard let doc = document else { return NSRange(location: 0, length: 0) }
+        let r = doc.selection.range
+        let a = doc.utf16(ofByte: r.lowerBound)
+        return NSRange(location: a, length: doc.utf16(ofByte: r.upperBound) - a)
+    }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        guard let doc = document else { return nil }
+        actualRange?.pointee = range
+        return NSAttributedString(string: doc.text(utf16Range: range))
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let doc = document, let window else { return .zero }
+        let rect = caretRect(at: doc.byte(ofUTF16: range.location))
+        return window.convertToScreen(convert(rect, to: nil))
+    }
+
+    func characterIndex(for point: NSPoint) -> Int {
+        guard let doc = document, let window else { return NSNotFound }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        return doc.utf16(ofByte: position(at: local))
+    }
+}

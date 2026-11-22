@@ -1,0 +1,253 @@
+// E3 (bloco 3): edição na janela real — DocumentWindowController e TextViewport.
+
+import AppKit
+import QuartzCore
+
+nonisolated(unsafe) var failures = 0
+nonisolated(unsafe) var passes = 0
+
+func check(_ ok: Bool, _ what: String) {
+    if ok { passes += 1; print("ok   \(what)") } else { failures += 1; print("FALHA \(what)") }
+}
+
+let fm = FileManager.default
+let dir = fm.temporaryDirectory.appendingPathComponent("orka-e3-\(ProcessInfo.processInfo.processIdentifier)")
+try? fm.removeItem(at: dir)
+try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
+defer { try? fm.removeItem(at: dir) }
+
+func write(_ name: String, _ bytes: [UInt8]) -> URL {
+    let url = dir.appendingPathComponent(name)
+    try! Data(bytes).write(to: url)
+    return url
+}
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+@MainActor
+func pump(_ seconds: Double = 0.02) {
+    RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+}
+
+let generalChangeCount = NSPasteboard.general.changeCount
+let privateBoard = NSPasteboard(name: NSPasteboard.Name("orka-teste-\(ProcessInfo.processInfo.processIdentifier)"))
+
+@MainActor
+func openController(_ url: URL) -> (DocumentWindowController, TextViewport, EditorDocument) {
+    let wc = DocumentWindowController()
+    wc.open(url: url)
+    let vp = wc.textView.viewport
+    vp.pasteboard = privateBoard
+    wc.window?.makeKeyAndOrderFront(nil)
+    wc.window?.makeFirstResponder(vp)
+    pump()
+    return (wc, vp, vp.document!)
+}
+
+/// Limites de Character (em bytes) de uma linha, mais o fim.
+func characterBoundaries(_ s: String) -> [Int] {
+    var out = [0]
+    var i = s.startIndex
+    while i < s.endIndex {
+        i = s.index(after: i)
+        out.append(s.utf8.distance(from: s.utf8.startIndex, to: i))
+    }
+    return out
+}
+
+func text(_ doc: EditorDocument) -> [UInt8] { Array(doc.contents) }
+
+// ───── 1. Movimentos por Character (nunca dividem clusters) e entre linhas ─────
+let line1 = "ação 👨\u{200D}👩\u{200D}👧 e\u{301} \u{1100}\u{1161}\u{11A8} \u{0915}\u{094D}\u{0937} 🇧🇷"
+let content1 = line1 + "\r\nsegunda\n"
+let (wc1, vp1, doc1) = openController(write("c.txt", Array(content1.utf8)))
+vp1.applySelection(.caret(0))
+var heads: [Int] = [0]
+for _ in 0..<line1.count { vp1.moveRight(nil); heads.append(doc1.selection.head) }
+check(heads == characterBoundaries(line1), "setas por Character na linha com ZWJ, combinante, hangul, devanágari e bandeira: \(heads.count - 1) passos")
+vp1.moveRight(nil)
+check(doc1.selection.head == line1.utf8.count + 2, "seta à direita no fim da linha pula o CRLF inteiro")
+vp1.moveLeft(nil)
+check(doc1.selection.head == line1.utf8.count, "seta à esquerda no início da linha volta ao fim da anterior")
+
+// ───── 2. Digitar e apagar sem dividir clusters ─────
+let afterFamily = characterBoundaries(line1)[6] // depois de "ação 👨‍👩‍👧" (6 Characters)
+vp1.applySelection(.caret(afterFamily))
+vp1.insertText("X", replacementRange: NSRange(location: NSNotFound, length: 0))
+check(text(doc1) == Array((String(line1.prefix(6)) + "X" + String(line1.dropFirst(6)) + "\r\nsegunda\n").utf8), "digitar insere no cursor")
+vp1.deleteBackward(nil)
+check(text(doc1) == Array(content1.utf8), "apagar remove o caractere digitado")
+vp1.deleteBackward(nil)
+check(text(doc1) == Array((String(line1.prefix(5)) + String(line1.dropFirst(6)) + "\r\nsegunda\n").utf8), "apagar remove a família com ZWJ inteira")
+let eIndex = characterBoundaries(String(line1.prefix(5)) + String(line1.dropFirst(6)))[7] // depois de "é" combinante
+vp1.applySelection(.caret(eIndex))
+let beforeE = text(doc1)
+vp1.deleteBackward(nil)
+check(beforeE.count - text(doc1).count == 3, "apagar remove 'e' + acento combinante juntos (3 bytes)")
+
+// ───── 3. Palavras, Shift + setas, Home/End, ⌘A ─────
+let (_, vp2, doc2) = openController(write("w.txt", Array("foo bar_baz  qux\nação 漢字\n".utf8)))
+vp2.applySelection(.caret(0))
+var wordStops: [Int] = []
+for _ in 0..<3 { vp2.moveWordRight(nil); wordStops.append(doc2.selection.head) }
+check(wordStops == [3, 11, 16], "⌥→ por palavra: \(wordStops)")
+var backStops: [Int] = []
+for _ in 0..<3 { vp2.moveWordLeft(nil); backStops.append(doc2.selection.head) }
+check(backStops == [13, 4, 0], "⌥← por palavra: \(backStops)")
+vp2.applySelection(.caret(5))
+vp2.moveLeftAndModifySelection(nil)
+vp2.moveLeftAndModifySelection(nil)
+check(doc2.selection == TextSelection(anchor: 5, head: 3), "⇧← cria seleção invertida (âncora 5, cabeça 3)")
+vp2.moveRightAndModifySelection(nil)
+check(doc2.selection == TextSelection(anchor: 5, head: 4), "⇧→ move só a cabeça")
+vp2.moveRight(nil)
+check(doc2.selection == .caret(5), "→ com seleção recolhe no fim")
+vp2.scrollToBeginningOfDocument(nil)
+check(doc2.selection.head == 0, "Home: início da linha")
+vp2.scrollToEndOfDocument(nil)
+check(doc2.selection.head == 16, "End: fim da linha")
+vp2.selectAll(nil)
+check(doc2.selection == TextSelection(anchor: 0, head: doc2.byteLength), "⌘A seleciona tudo")
+
+// ───── 4. Enter, Tab; CRLF e LF ─────
+vp1.applySelection(.caret(0))
+vp1.insertNewline(nil)
+check(text(doc1).starts(with: Array("\r\n".utf8)) == false, "Enter num documento com fins mistos usa \\n")
+let (_, vp3, doc3) = openController(write("crlf.txt", Array("a\r\nb\r\n".utf8)))
+vp3.applySelection(.caret(1))
+vp3.insertNewline(nil)
+vp3.insertTab(nil)
+check(text(doc3) == Array("a\r\n\t\r\nb\r\n".utf8), "Enter num documento CRLF insere \\r\\n; Tab insere \\t")
+
+// ───── 5. Copiar, recortar, colar (área de transferência privada) ─────
+let (_, vp4, doc4) = openController(write("cp.txt", Array("ação 漢字 🎉\n".utf8)))
+let original4 = text(doc4)
+vp4.applySelection(TextSelection(anchor: 0, head: "ação".utf8.count))
+vp4.copy(nil)
+check(privateBoard.string(forType: .string) == "ação", "copiar: \"ação\"")
+vp4.cut(nil)
+check(text(doc4) == Array(" 漢字 🎉\n".utf8), "recortar remove a seleção")
+vp4.paste(nil)
+check(text(doc4) == original4 && doc4.selection == .caret("ação".utf8.count), "colar restaura o texto exato")
+check(NSPasteboard.general.changeCount == generalChangeCount, "área de transferência do usuário intocada")
+
+// ───── 6. Setas verticais mantêm a coluna ─────
+let (_, vp5, doc5) = openController(write("v.txt", Array("abcdef\nab\nabcdef\n".utf8)))
+vp5.applySelection(.caret(5))
+vp5.moveDown(nil)
+check(doc5.selection.head == 7 + 2, "↓ para linha curta: fim da linha")
+vp5.moveDown(nil)
+check(doc5.selection.head == 10 + 5, "↓ de novo: volta à coluna original")
+vp5.moveUp(nil); vp5.moveUp(nil)
+check(doc5.selection.head == 5, "↑↑ volta ao ponto de partida")
+
+// ───── 7. Mouse: clique e arraste ─────
+@MainActor
+func mouse(_ type: NSEvent.EventType, _ vp: TextViewport, byte: Int, clicks: Int = 1) {
+    let r = vp.caretRect(at: byte)
+    let p = vp.convert(NSPoint(x: r.minX + 0.5, y: r.midY), to: nil)
+    let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: vp.window!.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+    if type == .leftMouseDown { vp.mouseDown(with: e) } else { vp.mouseDragged(with: e) }
+}
+mouse(.leftMouseDown, vp2, byte: 8)
+check(doc2.selection == .caret(8), "clique posiciona o cursor")
+mouse(.leftMouseDown, vp2, byte: 4)
+mouse(.leftMouseDragged, vp2, byte: 11)
+check(doc2.selection == TextSelection(anchor: 4, head: 11), "arrastar seleciona")
+mouse(.leftMouseDown, vp2, byte: 6, clicks: 2)
+check(doc2.selection == TextSelection(anchor: 4, head: 11), "clique duplo seleciona a palavra bar_baz")
+
+// ───── 8. BOM preservado, indicador de modificado ─────
+let bomURL = write("bom.txt", [0xEF, 0xBB, 0xBF] + Array("texto\n".utf8))
+let (wc6, vp6, doc6) = openController(bomURL)
+check(wc6.window?.isDocumentEdited == false, "aberto: não modificado")
+vp6.applySelection(.caret(5))
+vp6.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
+check(wc6.window?.isDocumentEdited == true, "editado: indicador de modificado ligado")
+var saved = false
+wc6.save { saved = $0 }
+check(saved && wc6.window?.isDocumentEdited == false, "salvar desliga o indicador")
+check(Array(try! Data(contentsOf: bomURL)) == [0xEF, 0xBB, 0xBF] + Array("texto!\n".utf8), "arquivo salvo com o BOM e a edição")
+_ = doc6
+
+// ───── 9. Fechar com alterações não salvas: pergunta; Cancelar mantém; Não salvar fecha sem gravar ─────
+vp6.insertText("?", replacementRange: NSRange(location: NSNotFound, length: 0))
+let window6 = wc6.window!
+check(wc6.windowShouldClose(window6) == false && window6.attachedSheet != nil, "fechar com alterações: não fecha, pergunta")
+check(wc6.lastAlert?.buttons.map(\.title) == ["Salvar", "Não salvar", "Cancelar"], "opções: Salvar, Não salvar, Cancelar")
+window6.endSheet(window6.attachedSheet!, returnCode: .alertThirdButtonReturn)
+pump()
+check(window6.isVisible && wc6.hasUnsavedChanges, "Cancelar: janela aberta, alterações mantidas")
+_ = wc6.windowShouldClose(window6)
+window6.endSheet(window6.attachedSheet!, returnCode: .alertSecondButtonReturn)
+pump()
+check(!window6.isVisible, "Não salvar: janela fechada")
+check(Array(try! Data(contentsOf: bomURL)) == [0xEF, 0xBB, 0xBF] + Array("texto!\n".utf8), "Não salvar: arquivo em disco intacto")
+
+// ───── 10. Alteração externa: oferece Salvar como…, sem sobrescrever ─────
+let extURL = write("ext.txt", Array("original\n".utf8))
+let (wc7, vp7, _) = openController(extURL)
+vp7.applySelection(.caret(0))
+vp7.insertText(">", replacementRange: NSRange(location: NSNotFound, length: 0))
+try! Data("mudou fora\n".utf8).write(to: extURL)
+var result: Bool?
+wc7.save { result = $0 }
+let w7 = wc7.window!
+check(w7.attachedSheet != nil && wc7.lastAlert?.buttons.map(\.title) == ["Salvar como…", "Cancelar"], "alteração externa: oferece Salvar como… e Cancelar")
+w7.endSheet(w7.attachedSheet!, returnCode: .alertSecondButtonReturn)
+pump()
+check(result == false && Array(try! Data(contentsOf: extURL)) == Array("mudou fora\n".utf8), "Cancelar: nada gravado, alteração externa intacta")
+let copyURL = dir.appendingPathComponent("ext (cópia).txt")
+wc7.saveAs(url: copyURL) { result = $0 }
+check(result == true && Array(try! Data(contentsOf: copyURL)) == Array(">original\n".utf8), "Salvar como…: edição gravada no arquivo novo")
+check(Array(try! Data(contentsOf: extURL)) == Array("mudou fora\n".utf8) && w7.isDocumentEdited == false, "arquivo alterado fora continua intacto; indicador desligado")
+w7.close()
+
+// ───── 11. Linha de 100 mil caracteres ─────
+var long = ""
+let units = ["abc ", "ação ", "漢字 ", "🎉", "👨\u{200D}👩\u{200D}👧", "e\u{301}", "\u{1100}\u{1161}\u{11A8}"]
+var k = 0
+while long.count < 100_000 { long += units[k % units.count]; k += 1 }
+let longBytes = Array(("antes\n" + long + "\ndepois\n").utf8)
+let (wc8, vp8, doc8) = openController(write("longa.txt", longBytes))
+vp8.applySelection(.caret(6))
+vp8.moveToEndOfLine(nil)
+check(doc8.selection.head == 6 + long.utf8.count, "linha longa: ⌘→ vai ao fim da linha")
+let endX = vp8.caretRect(at: doc8.selection.head).minX
+vp8.display()
+check(endX > 0 && endX < vp8.bounds.width, "linha longa: cursor visível no fim (x = \(Int(endX)))")
+vp8.moveLeft(nil)
+check(doc8.selection.head == 6 + characterBoundaries(long).dropLast().last!, "linha longa: ← recua um Character a partir do fim")
+vp8.moveRight(nil)
+vp8.insertText("Z", replacementRange: NSRange(location: NSNotFound, length: 0))
+vp8.deleteBackward(nil)
+check(text(doc8) == longBytes, "linha longa: digitar e apagar no fim restaura os bytes")
+wc8.window?.close()
+
+// ───── 12. Digitação num arquivo de 100 MiB (informativo; meta do R3 é do E5) ─────
+let line = "    let ação = \"漢字 🎉\"; // comentário com texto\r\n"
+var big = [UInt8]()
+big.reserveCapacity(100 << 20)
+let lb = Array(line.utf8)
+while big.count + lb.count <= 100 << 20 { big += lb }
+let (wc9, vp9, doc9) = openController(write("grande.txt", big))
+let middle = (big.count / 2) / lb.count * lb.count
+vp9.applySelection(.caret(middle))
+var keys: [Double] = []
+for c in "digitando no meio".map(String.init) {
+    let t = CACurrentMediaTime()
+    vp9.insertText(c, replacementRange: NSRange(location: NSNotFound, length: 0))
+    vp9.display()
+    CATransaction.flush()
+    keys.append(CACurrentMediaTime() - t)
+    pump(1.0 / 60)
+}
+keys.sort()
+print(String(format: "     100 MiB: tecla → desenho p50 %.2f ms, p95 %.2f ms, máx %.2f ms (n=%d)", keys[keys.count / 2] * 1000, keys[keys.count * 95 / 100] * 1000, keys.last! * 1000, keys.count))
+check(doc9.contents.count == big.count + "digitando no meio".utf8.count, "100 MiB: texto inserido, tamanho confere")
+wc9.window?.close()
+_ = wc1
+
+print("\nE3: \(passes) ok, \(failures) falha(s)")
+exit(failures == 0 ? 0 : 1)

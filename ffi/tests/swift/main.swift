@@ -123,7 +123,7 @@ try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path)
 // ═════ E3 (bloco 2): viewport e trechos pela fronteira ═════
 
 let fields = Int(viewportLineFields())
-check(fields == 5, "E3: campos por linha = \(fields)")
+check(fields == 6, "E3: campos por linha = \(fields)")
 
 /// Linhas de um viewport como Strings, com os metadados de cada uma.
 func lines(of v: ViewportData) -> [(text: String, byteLen: UInt64, utf16Len: UInt64, truncated: Bool)] {
