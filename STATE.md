@@ -14,6 +14,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 | Núcleo Rust no mesmo processo; fronteira UniFFI com dados empacotados; MPL-2.0 aceita só para o UniFFI sem modificações (D2, D6, D19) | [ADR 0002](docs/decisions/0002-rust-swift-boundary.md) |
 | Renderização: Core Text com viewport próprio, **com requisitos obrigatórios R1–R6 e critérios de conclusão** (D5) | [ADR 0003](docs/decisions/0003-rendering.md) |
 | Sintaxe: Tree-sitter incremental em segundo plano, bytes no núcleo, UTF-16 por linha visível, modos completo/janela/desligado e proteções de destaque (D7) | [ADR 0004](docs/decisions/0004-syntax-and-style-contract.md) |
+| Confiança de workspace: raiz exata sem herança, identidade por volume + pasta + criação, modo restrito, permissão única "Permitir execução", expiração em 90 dias, confiança não é sandbox (D8) | [ADR 0005](docs/decisions/0005-workspace-trust.md) |
 | Produto: diferencial e ordem de desempate (Privacidade > Desempenho > Nativo > Navegação), distribuição fora da Mac App Store, macOS 15+, escopo em marcos, servidores LSP só os já instalados, só licenças permissivas (D11–D15, D18) | [Avaliação de viabilidade, §5.1](docs/engineering/feasibility-review.md) |
 | Plano de PoCs (D20) | [Avaliação de viabilidade, §7](docs/engineering/feasibility-review.md) |
 
@@ -49,7 +50,6 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 | Pendência | Bloqueia | Responsável |
 | --- | --- | --- |
 | Base técnica consolidada (Passo 4 da primeira missão) | Qualquer código de produção | Engenheiro de Produto → aprovação do fundador |
-| PoC-5 (LSP) | Modelo de confiança de workspace (D8) | Engenheiro de Linguagem + Segurança |
 | `RENDERING.md` (desenho de R1–R5 e escolha de R2) | Implementação da superfície de texto | Engenheiro de Renderização → aprovação do fundador |
 | Revisão de segurança da fronteira e auditoria das dependências, incluindo as gramáticas do ADR 0004 (ADRs 0001, 0002 e 0004) | Primeiro código de produção | Engenheiro de Segurança |
 | Ratificar os orçamentos de desempenho (D16) | Critérios de aceitação das fases | Engenheiro de Desempenho |
