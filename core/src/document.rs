@@ -99,7 +99,7 @@ struct DiskState {
 pub struct Document {
     /// Caminho real (symlinks resolvidos): é nele que o conteúdo é gravado.
     target: PathBuf,
-    rope: Rope,
+    pub(crate) rope: Rope,
     /// Conteúdo que está no disco segundo o Orka (abertura ou último salvamento).
     snapshot: Rope,
     bom: bool,

@@ -5,6 +5,8 @@
 mod document;
 pub mod sys;
 pub mod text;
+mod viewport;
 
 pub use document::{Document, DocumentInfo, Durability, OpenError, SaveError, SaveReport, SaveStage};
 pub use text::{Encoding, LineEndings};
+pub use viewport::{LineSlice, ViewLine, Viewport, ViewportError};
