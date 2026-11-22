@@ -2,7 +2,7 @@
 
 Fotografia curta do que está decidido, do que está em andamento e do que bloqueia o próximo passo. Detalhes ficam nos documentos referenciados.
 
-- **Atualizado em:** 2026-11-21
+- **Atualizado em:** 2026-11-22
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
 - **Fase:** 0 — Descoberta. **Nenhum código de produção foi iniciado.** Todo o código em `poc/` é descartável.
 
@@ -25,8 +25,8 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | PoC-3 | Estrutura de texto | Concluída → ADR 0001 |
 | PoC-2 | Fronteira Rust/Swift | Concluída → ADR 0002 |
 | PoC-1 | Renderização, método de entrada, acessibilidade | Concluída → ADR 0003 |
-| PoC-4 | Tree-sitter incremental sobre snapshots | **Não iniciada** |
-| PoC-5 | Cliente LSP mínimo e confiança de workspace | **Não iniciada** |
+| PoC-4 | Tree-sitter incremental sobre snapshots | Concluída e integrada em `main` (`8f49d70`), com limitações documentadas em `docs/benchmarks/poc-4-implementation.md`. Sem ADR ainda |
+| PoC-5 | Cliente LSP mínimo e confiança de workspace | **Em andamento, pausada** pelo fundador (branch `claude/poc-5-lsp-b07850`). Manifesto não executado |
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
@@ -48,7 +48,7 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 | Pendência | Bloqueia | Responsável |
 | --- | --- | --- |
 | Base técnica consolidada (Passo 4 da primeira missão) | Qualquer código de produção | Engenheiro de Produto → aprovação do fundador |
-| PoC-4 (Tree-sitter) | Contrato de estilos entre núcleo e renderização (usado por R4) | Engenheiro de Linguagem |
+| ADR de sintaxe e contrato de estilos, a partir da PoC-4 | Contrato de estilos entre núcleo e renderização (usado por R4) | Engenheiro de Linguagem → aprovação do fundador |
 | PoC-5 (LSP) | Modelo de confiança de workspace (D8) | Engenheiro de Linguagem + Segurança |
 | `RENDERING.md` (desenho de R1–R5 e escolha de R2) | Implementação da superfície de texto | Engenheiro de Renderização → aprovação do fundador |
 | Revisão de segurança da fronteira e auditoria das dependências (ADRs 0001 e 0002) | Primeiro código de produção | Engenheiro de Segurança |
