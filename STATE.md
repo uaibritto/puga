@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-22
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Bloco 1 integrado em `main` (`cb4d4fc`). Bloco 2 concluído na branch `bloco-2-renderizacao`, ainda não integrado:** o app exibe o texto somente para leitura, em Core Text, com rolagem vertical e horizontal. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1 e 2 integrados em `main` (`cb4d4fc` e `691651d`):** o app exibe o texto somente para leitura, em Core Text, com rolagem vertical e horizontal. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -37,7 +37,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | Bloco | Conteúdo | Estado |
 | --- | --- | --- |
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
-| 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Concluído na branch `bloco-2-renderizacao`, não integrado.** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
+| 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
@@ -64,4 +64,4 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 
 ## Próximo passo recomendado
 
-Integrar o bloco 2 em `main` (depende de autorização) e, depois, o bloco de edição: cursor, seleção, digitação, desfazer e método de entrada, com R3–R6. A PoC-5 continua sem integração, e o modelo de concorrência do cliente LSP continua pendente. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
+O bloco de edição: cursor, seleção, digitação, desfazer e método de entrada, com R3–R6. A PoC-5 continua sem integração, e o modelo de concorrência do cliente LSP continua pendente. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
