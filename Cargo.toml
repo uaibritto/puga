@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["core", "ffi", "ffi/bindgen"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+license = "UNLICENSED"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
