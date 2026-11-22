@@ -270,3 +270,105 @@ fn medicoes_edicao() {
         println!("{label}: colar 1 KiB {}; desfazer {}; refazer {}", pct(paste_t), pct(undo_t), pct(redo_t));
     }
 }
+
+// ───────────── E2: conversões UTF-16 ↔ bytes seguras ─────────────
+
+use orka_core::{PositionError, Rounding};
+
+/// Referência pelo `str` do Rust: para cada índice UTF-16, o byte (ou o caractere
+/// que o contém, se cair no meio de um par).
+fn reference(s: &str, index: u64) -> Result<(u64, u64), ()> {
+    let mut units = 0u64;
+    for (b, c) in s.char_indices() {
+        if units == index {
+            return Ok((b as u64, b as u64));
+        }
+        let w = c.len_utf16() as u64;
+        if index < units + w {
+            return Ok((b as u64, (b + c.len_utf8()) as u64)); // dentro do par
+        }
+        units += w;
+    }
+    if units == index { Ok((s.len() as u64, s.len() as u64)) } else { Err(()) }
+}
+
+#[test]
+fn conversoes_utf16_bytes_sem_panico() {
+    let d = TempDir::new("e2-pos");
+    let cases = [
+        "", "a", "😀", "a😀b\r\nç한글\u{1100}\u{1161}\u{11A8}e\u{301}👨\u{200D}👩\u{200D}👧\n𐐀\r\n漢\n",
+        "🎉🎉🎉\n🎉\n\n𝄞x\r", "linha\r\nsó ASCII\n",
+    ];
+    let mut long = String::new();
+    while long.len() < 300_000 {
+        long.push_str("abc 😀 漢 𐐀 e\u{301} ");
+    }
+    let long_case = format!("início\n{long}\nfim");
+    for case in cases.iter().copied().chain(std::iter::once(long_case.as_str())) {
+        let doc = Document::open(&d.file("p.txt", case.as_bytes())).unwrap();
+        let len = case.encode_utf16().count() as u64;
+        assert_eq!(doc.utf16_len(), len);
+        // No caso longo, amostra; nos demais, todos os índices.
+        let step = if case.len() > 100_000 { 997 } else { 1 };
+        let mut i = 0;
+        while i <= len + 2 {
+            match reference(case, i) {
+                Ok((down, up)) => {
+                    assert_eq!(doc.byte_of_utf16(i, Rounding::Down), Ok(down), "índice {i}");
+                    assert_eq!(doc.byte_of_utf16(i, Rounding::Up), Ok(up), "índice {i}");
+                    let strict = doc.byte_of_utf16(i, Rounding::Strict);
+                    if down == up {
+                        assert_eq!(strict, Ok(down));
+                        assert_eq!(doc.utf16_of_byte(down), i, "volta do byte {down}");
+                    } else {
+                        assert_eq!(strict, Err(PositionError::InsideSurrogatePair { index: i }));
+                    }
+                }
+                Err(()) => assert_eq!(doc.byte_of_utf16(i, Rounding::Down), Err(PositionError::OutOfBounds { index: i, len })),
+            }
+            i += step;
+        }
+        // Byte no meio de um caractere UTF-8: arredonda para o início, sem pânico.
+        for b in 0..=case.len().min(5000) as u64 + 3 {
+            let u = doc.utf16_of_byte(b);
+            assert!(u <= len);
+        }
+    }
+}
+
+#[test]
+#[ignore = "medições; rodar em release com --ignored --nocapture"]
+fn medicoes_conversao_utf16() {
+    let d = TempDir::new("e2-med");
+    let line = "    let ação = \"漢字 🎉\"; // comentário com texto\r\n";
+    let mut s = String::new();
+    while s.len() + line.len() <= 100 << 20 {
+        s.push_str(line);
+    }
+    let doc = Document::open(&d.file("g.txt", s.as_bytes())).unwrap();
+    let len = doc.utf16_len();
+    for (label, idx) in [("100 MiB, início", 5u64), ("100 MiB, meio", len / 2), ("100 MiB, fim", len - 3)] {
+        let mut v = Vec::new();
+        for _ in 0..1000 {
+            let t = Instant::now();
+            std::hint::black_box(doc.byte_of_utf16(idx, Rounding::Down).unwrap());
+            v.push(t.elapsed());
+        }
+        println!("{label}: byte_of_utf16 {}", pct(v));
+    }
+    let mut long = String::from("x\n");
+    while long.chars().count() < 100_000 {
+        long.push_str("abc 😀 漢 𐐀 ");
+    }
+    let doc = Document::open(&d.file("l.txt", long.as_bytes())).unwrap();
+    let len = doc.utf16_len();
+    for (label, idx) in [("linha de 100 mil caracteres, início", 3u64), ("meio", len / 2), ("fim", len - 1)] {
+        let mut v = Vec::new();
+        for _ in 0..1000 {
+            let t = Instant::now();
+            std::hint::black_box(doc.byte_of_utf16(idx, Rounding::Down).unwrap());
+            v.push(t.elapsed());
+        }
+        println!("{label}: byte_of_utf16 {}", pct(v));
+    }
+}
