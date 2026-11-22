@@ -104,6 +104,8 @@ pub struct Document {
     snapshot: Rope,
     bom: bool,
     disk: DiskState,
+    /// Seleção, histórico de desfazer e revisão (bloco 3, `edit.rs`).
+    pub(crate) edit: crate::edit::EditState,
 }
 
 fn open_error(e: io::Error) -> OpenError {
@@ -160,6 +162,7 @@ impl Document {
             rope,
             bom,
             disk: DiskState { dev: meta.dev(), ino: meta.ino(), size: bytes.len() as u64 },
+            edit: crate::edit::EditState::default(),
         })
     }
 
@@ -264,6 +267,7 @@ impl Document {
 
         // A partir daqui o arquivo novo está no lugar: o disco tem o conteúdo da rope.
         self.snapshot = self.rope.clone();
+        self.edit.mark_saved();
         self.disk = DiskState { dev: new_meta.dev(), ino: new_meta.ino(), size: new_meta.len() };
 
         // 6. fsync da pasta: garantia menor que F_FULLFSYNC; falha não desfaz a troca.
