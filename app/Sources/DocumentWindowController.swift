@@ -1,5 +1,6 @@
-// Janela do bloco 1: mostra as informações do documento aberto. O texto ainda não é
-// exibido (ADR 0003 exige o RENDERING.md antes); não há edição, cursor nem desfazer.
+// Janela do documento. Bloco 2: o texto aparece somente para leitura, numa superfície
+// Core Text própria (RENDERING.md); as informações do bloco 1 viram a barra de estado.
+// Sem edição, cursor, seleção nem desfazer (bloco de edição).
 
 import AppKit
 
@@ -7,24 +8,21 @@ import AppKit
 final class DocumentWindowController: NSWindowController {
     private var editorDocument: EditorDocument?
 
-    private let nameValue = DocumentWindowController.value()
-    private let pathValue = DocumentWindowController.value(selectable: true)
-    private let sizeValue = DocumentWindowController.value()
-    private let linesValue = DocumentWindowController.value()
-    private let encodingValue = DocumentWindowController.value()
-    private let endingsValue = DocumentWindowController.value()
-    private let statusValue = DocumentWindowController.value()
+    let textView = TextScrollView(frame: .zero)
+    private let infoLabel = NSTextField(labelWithString: "Nenhum arquivo aberto.")
+    private let statusLabel = NSTextField(labelWithString: "")
     private let saveButton = NSButton(title: "Salvar", target: nil, action: nil)
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 260),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Orka"
         window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 420, height: 240)
         super.init(window: window)
         buildContent()
         window.center()
@@ -57,8 +55,9 @@ final class DocumentWindowController: NSWindowController {
             // Uma falha não altera o documento já aberto.
             let doc = try EditorDocument.open(url: url)
             editorDocument = doc
+            textView.show(doc)
             display(doc.info)
-            statusValue.stringValue = "Aberto sem alterações."
+            statusLabel.stringValue = "Aberto sem alterações."
         } catch {
             alert("Não foi possível abrir “\(url.lastPathComponent)”.", message(for: error))
         }
@@ -69,82 +68,70 @@ final class DocumentWindowController: NSWindowController {
         do {
             switch try editorDocument.save() {
             case .complete:
-                statusValue.stringValue = "Salvo. Durabilidade completa."
+                statusLabel.stringValue = "Salvo. Durabilidade completa."
             case .reduced(let note):
-                statusValue.stringValue = "Salvo com durabilidade reduzida."
+                statusLabel.stringValue = "Salvo com durabilidade reduzida."
                 alert("Salvo com durabilidade reduzida.", note)
             case .noGuarantee(let note):
-                statusValue.stringValue = "Gravado, sem garantia de durabilidade."
+                statusLabel.stringValue = "Gravado, sem garantia de durabilidade."
                 alert("Gravado, sem garantia de durabilidade.", note)
             }
             display(editorDocument.info)
         } catch {
-            statusValue.stringValue = "Não foi salvo. O arquivo em disco não foi alterado."
+            statusLabel.stringValue = "Não foi salvo. O arquivo em disco não foi alterado."
             alert("Não foi possível salvar.", message(for: error))
         }
     }
 
     // MARK: Interface
 
-    private static func value(selectable: Bool = false) -> NSTextField {
-        let f = NSTextField(labelWithString: "—")
-        f.isSelectable = selectable
-        f.lineBreakMode = .byTruncatingMiddle
-        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return f
-    }
-
     private func buildContent() {
-        let rows: [(String, NSTextField)] = [
-            ("Nome", nameValue), ("Caminho", pathValue), ("Tamanho", sizeValue), ("Linhas", linesValue),
-            ("Codificação", encodingValue), ("Fins de linha", endingsValue), ("Situação", statusValue),
-        ]
-        let grid = NSGridView(views: rows.map { label, value in
-            let l = NSTextField(labelWithString: label + ":")
-            l.alignment = .right
-            l.textColor = .secondaryLabelColor
-            return [l, value]
-        })
-        grid.column(at: 0).xPlacement = .trailing
-        grid.rowSpacing = 6
-        grid.columnSpacing = 10
+        infoLabel.lineBreakMode = .byTruncatingMiddle
+        infoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        infoLabel.textColor = .secondaryLabelColor
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let openButton = NSButton(title: "Abrir…", target: self, action: #selector(openDocument(_:)))
         saveButton.target = self
         saveButton.action = #selector(saveDocument(_:))
         saveButton.isEnabled = false
-        let buttons = NSStackView(views: [openButton, saveButton])
+        for b in [openButton, saveButton] {
+            b.controlSize = .small
+            b.bezelStyle = .push
+        }
 
-        let stack = NSStackView(views: [grid, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 16
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        let bar = NSStackView(views: [infoLabel, statusLabel, openButton, saveButton])
+        bar.orientation = .horizontal
+        bar.spacing = 12
+        bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        bar.setHuggingPriority(.defaultHigh, for: .vertical)
 
         let content = NSView()
-        content.addSubview(stack)
+        for v in [textView, bar] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(v)
+        }
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
+            textView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            textView.topAnchor.constraint(equalTo: content.topAnchor),
+            textView.bottomAnchor.constraint(equalTo: bar.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         window?.contentView = content
-        statusValue.stringValue = "Nenhum arquivo aberto."
     }
 
-    private func display(_ info: DocumentInfo?) {
-        guard let info else { return }
+    private func display(_ info: DocumentInfo) {
         saveButton.isEnabled = true
         window?.title = info.name
         window?.representedURL = URL(fileURLWithPath: info.path)
-        nameValue.stringValue = info.name
-        pathValue.stringValue = info.path
-        sizeValue.stringValue = ByteCountFormatter.string(fromByteCount: Int64(info.sizeBytes), countStyle: .file) + " (\(info.sizeBytes) bytes)"
-        linesValue.stringValue = String(info.lines)
-        encodingValue.stringValue = info.encoding
-        endingsValue.stringValue = info.lineEndings
+        let size = ByteCountFormatter.string(fromByteCount: Int64(info.sizeBytes), countStyle: .file)
+        infoLabel.stringValue = "\(size) (\(info.sizeBytes) bytes) · \(info.lines) linhas · \(info.encoding) · fins de linha: \(info.lineEndings)"
+        infoLabel.toolTip = info.path
     }
 
     private func alert(_ title: String, _ text: String) {

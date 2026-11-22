@@ -120,5 +120,130 @@ try! fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: roDir.path)
 check(saveFailure({ try roDoc.save() }) == .PermissionDenied(step: .createTemp), "salvar: PermissionDenied(createTemp)")
 try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path)
 
+// ═════ E3 (bloco 2): viewport e trechos pela fronteira ═════
+
+let fields = Int(viewportLineFields())
+check(fields == 5, "E3: campos por linha = \(fields)")
+
+/// Linhas de um viewport como Strings, com os metadados de cada uma.
+func lines(of v: ViewportData) -> [(text: String, byteLen: UInt64, utf16Len: UInt64, truncated: Bool)] {
+    let count = v.lines.count / fields
+    return (0..<count).map { i in
+        let m = Array(v.lines[(i * fields)..<((i + 1) * fields)])
+        let bytes = v.text.subdata(in: Int(m[0])..<Int(m[0] + m[1]))
+        return (String(decoding: bytes, as: UTF8.self), m[2], m[3], m[4] == 1)
+    }
+}
+
+/// Linhas esperadas: divide os bytes UTF-8 em "\n" e tira o "\r" que precede o "\n".
+/// (Pelos bytes: no Swift, "\r\n" é um único Character e não seria dividido.)
+func expectedLines(_ s: String) -> [String] {
+    let parts = Array(s.utf8).split(separator: 0x0A, omittingEmptySubsequences: false).map(Array.init)
+    return parts.enumerated().map { i, p in
+        let bytes = i + 1 < parts.count && p.last == 0x0D ? Array(p.dropLast()) : p
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
+let viewportCases: [(String, String)] = [
+    ("LF", "linha 1\nlinha 2\n"),
+    ("CRLF", "linha 1\r\nlinha 2\r\n"),
+    ("misto e CR isolado", "a\nb\r\nc\rd"),
+    ("emoji e multibyte", "ação 漢字 🎉 👨\u{200D}👩\u{200D}👧\r\n𐐀 e\u{301} 🇧🇷\n"),
+    ("vazio", ""),
+    ("sem quebra final", "sem quebra final"),
+]
+for (name, content) in viewportCases {
+    // Bytes exatos: "\r\n" é um único Character no Swift, então o arquivo é escrito
+    // a partir do UTF-8 da String, sem nenhuma conversão.
+    let d = try! CoreDocument.open(path: write("vp-\(name).txt", Array(content.utf8)))
+    let want = expectedLines(content)
+    let v = try! d.viewport(first: 0, count: 1000, maxBytesPerLine: 1 << 20)
+    let got = lines(of: v)
+    check(d.displayLineCount() == UInt64(want.count) && v.totalLines == UInt64(want.count), "E3 \(name): \(want.count) linhas")
+    check(got.map(\.text) == want, "E3 \(name): texto das linhas")
+    check(zip(got, want).allSatisfy { g, w in g.byteLen == UInt64(w.utf8.count) && g.utf16Len == UInt64(w.utf16.count) && !g.truncated }, "E3 \(name): tamanhos em bytes e UTF-16")
+    check(d.contents() == Data(content.utf8), "E3 \(name): documento intacto")
+}
+
+// Continuação de linhas truncadas (estratégia do E4): num trecho truncado, descarta o
+// último Character (pode estar incompleto) e continua do fim do que foi mantido; se
+// nada sobrar, pede de novo com limite maior. Nada pode ser perdido nem duplicado.
+func readLine(_ d: CoreDocument, _ line: UInt64, chunk: UInt32) -> (pieces: [String], retries: Int) {
+    var pieces: [String] = []
+    var start: UInt64 = 0
+    var limit = chunk
+    var retries = 0
+    while true {
+        let s = try! d.lineSlice(line: line, start: start, maxBytes: limit)
+        guard let text = String(data: s.text, encoding: .utf8) else {
+            check(false, "E3: trecho não é UTF-8 válido em \(start)")
+            return (pieces, retries)
+        }
+        if !s.truncated {
+            pieces.append(text)
+            return (pieces, retries)
+        }
+        let kept = String(text.dropLast())
+        if kept.isEmpty {
+            limit *= 2
+            retries += 1
+            continue
+        }
+        pieces.append(kept)
+        start += UInt64(kept.utf8.count)
+        limit = chunk
+    }
+}
+
+let clusterUnits = [
+    "abc ", "ação ", "漢字 ", "🎉", "👨\u{200D}👩\u{200D}👧", "👍\u{1F3FD}", "🇧🇷🇵🇹", "e\u{301}",
+    "\u{1100}\u{1161}\u{11A8}",       // hangul por jamos (fora da heurística do núcleo)
+    "\u{0915}\u{094D}\u{0937}",        // conjunto devanágari क्ष
+    "𐐀", "\r",
+]
+var longLine = ""
+var i = 0
+while longLine.unicodeScalars.count < 100_000 {
+    longLine += clusterUnits[i % clusterUnits.count]
+    i += 1
+}
+let longDoc = try! CoreDocument.open(path: write("longa.txt", Array("antes\n\(longLine)\ndepois\n".utf8)))
+let vLong = lines(of: try! longDoc.viewport(first: 0, count: 4, maxBytesPerLine: 4096))
+check(vLong.count == 4 && vLong[1].truncated, "E3 linha longa: viewport entrega trecho truncado")
+check(vLong[1].byteLen == UInt64(longLine.utf8.count) && vLong[1].utf16Len == UInt64(longLine.utf16.count), "E3 linha longa: totais em bytes e UTF-16 (\(longLine.unicodeScalars.count) escalares)")
+for chunk: UInt32 in [7, 13, 64, 4096] {
+    let (pieces, retries) = readLine(longDoc, 1, chunk: chunk)
+    let rebuilt = pieces.joined()
+    check(rebuilt.utf8.elementsEqual(longLine.utf8), "E3 continuação com trechos de \(chunk) bytes: \(pieces.count) trechos, nada perdido nem duplicado")
+    // Cada corte cai numa fronteira de Character da linha original.
+    var offset = longLine.utf8.startIndex
+    var aligned = true
+    for p in pieces.dropLast() {
+        offset = longLine.utf8.index(offset, offsetBy: p.utf8.count)
+        if offset.samePosition(in: longLine) == nil { aligned = false }
+    }
+    check(aligned, "E3 continuação com trechos de \(chunk) bytes: todos os cortes em fronteira de Character (\(retries) repetições com limite maior)")
+}
+
+// Erros tipados. O segundo byte de "ç" não é limite de caractere.
+let midOfChar = UInt64(longLine.utf8.distance(from: longLine.utf8.startIndex, to: longLine.utf8.firstIndex(of: 0xA7)!))
+do {
+    _ = try longDoc.lineSlice(line: 1, start: midOfChar, maxBytes: 10)
+    check(false, "E3 erro: BadOffset")
+} catch ViewportFailure.BadOffset(let line, let offset) {
+    check(line == 1 && offset == midOfChar, "E3 erro: BadOffset(linha \(line), offset \(offset))")
+} catch {
+    check(false, "E3 erro: tipo inesperado \(error)")
+}
+do {
+    _ = try longDoc.viewport(first: 99, count: 1, maxBytesPerLine: 10)
+    check(false, "E3 erro: LineOutOfRange")
+} catch ViewportFailure.LineOutOfRange(let line, let total) {
+    check(line == 99 && total == 4, "E3 erro: LineOutOfRange(linha \(line), total \(total))")
+} catch {
+    check(false, "E3 erro: tipo inesperado \(error)")
+}
+
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

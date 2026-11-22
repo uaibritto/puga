@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use orka_core::{Document, DocumentInfo, Durability, Encoding, LineEndings, OpenError, SaveError, SaveReport, SaveStage};
+use orka_core::{Document, DocumentInfo, Durability, Encoding, LineEndings, LineSlice, OpenError, SaveError, SaveReport, SaveStage, Viewport, ViewportError};
 
 uniffi::setup_scaffolding!();
 
@@ -61,6 +61,74 @@ pub struct DocumentSummary {
 pub struct SaveOutcome {
     pub durability: DurabilityLevel,
     pub note: Option<String>,
+}
+
+/// Linhas visíveis (bloco 2, ADR 0002): texto UTF-8 concatenado em bytes e os
+/// metadados num vetor de primitivos, `LINE_FIELDS` valores por linha, nunca um
+/// registro por linha: `[início no texto, bytes entregues, bytes totais, UTF-16 total,
+/// truncada (0 ou 1)]`. A linha `i` do vetor é a linha `first_line + i`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ViewportData {
+    pub first_line: u64,
+    pub total_lines: u64,
+    pub text: Vec<u8>,
+    pub lines: Vec<u64>,
+}
+
+/// Número de valores por linha em `ViewportData::lines`.
+pub const LINE_FIELDS: usize = 5;
+
+/// `LINE_FIELDS` para o Swift (constantes não atravessam o UniFFI).
+#[uniffi::export]
+pub fn viewport_line_fields() -> u32 {
+    LINE_FIELDS as u32
+}
+
+/// Trecho de uma linha longa.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LineSliceData {
+    pub line: u64,
+    pub start: u64,
+    pub text: Vec<u8>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum ViewportFailure {
+    LineOutOfRange { line: u64, total: u64 },
+    BadOffset { line: u64, offset: u64 },
+}
+
+impl std::fmt::Display for ViewportFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ViewportFailure {}
+
+impl From<ViewportError> for ViewportFailure {
+    fn from(e: ViewportError) -> Self {
+        match e {
+            ViewportError::LineOutOfRange { line, total } => Self::LineOutOfRange { line, total },
+            ViewportError::BadOffset { line, offset } => Self::BadOffset { line, offset },
+        }
+    }
+}
+
+impl From<Viewport> for ViewportData {
+    fn from(v: Viewport) -> Self {
+        let mut lines = Vec::with_capacity(v.lines.len() * LINE_FIELDS);
+        for l in &v.lines {
+            lines.extend_from_slice(&[l.text_start as u64, l.text_len as u64, l.byte_len, l.utf16_len, l.truncated as u64]);
+        }
+        Self { first_line: v.first_line, total_lines: v.total_lines, text: v.text, lines }
+    }
+}
+
+impl From<LineSlice> for LineSliceData {
+    fn from(s: LineSlice) -> Self {
+        Self { line: s.line, start: s.start, text: s.text, truncated: s.truncated }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
@@ -204,6 +272,36 @@ impl CoreDocument {
     /// Salva no arquivo de origem.
     pub fn save(&self) -> Result<SaveOutcome, SaveFailure> {
         Ok(self.doc().save()?.into())
+    }
+
+    /// Total de linhas exibidas (quebras + 1).
+    pub fn display_line_count(&self) -> u64 {
+        self.doc().display_line_count()
+    }
+
+    /// Linhas `first..first+count`, uma chamada por quadro (RENDERING.md §2).
+    pub fn viewport(&self, first: u64, count: u32, max_bytes_per_line: u32) -> Result<ViewportData, ViewportFailure> {
+        Ok(self.doc().viewport(first, count, max_bytes_per_line)?.into())
+    }
+
+    /// Tamanho do documento em unidades UTF-16 (acessibilidade).
+    pub fn utf16_length(&self) -> u64 {
+        self.doc().utf16_len()
+    }
+
+    /// Índice UTF-16 do início da linha (acessibilidade).
+    pub fn line_utf16_start(&self, line: u64) -> Result<u64, ViewportFailure> {
+        Ok(self.doc().line_utf16_start(line)?)
+    }
+
+    /// Linha que contém o índice UTF-16 (acessibilidade); nunca falha.
+    pub fn line_of_utf16(&self, index: u64) -> u64 {
+        self.doc().line_of_utf16(index)
+    }
+
+    /// Trecho de uma linha longa a partir de `start` (limite de caractere).
+    pub fn line_slice(&self, line: u64, start: u64, max_bytes: u32) -> Result<LineSliceData, ViewportFailure> {
+        Ok(self.doc().line_slice(line, start, max_bytes)?.into())
     }
 }
 
