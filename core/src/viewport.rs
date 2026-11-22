@@ -153,8 +153,7 @@ fn safe_cut(slice: &RopeSlice<'_>, start: usize, max: usize) -> usize {
     }
     // Estende sobre códigos que se juntam ao cluster anterior.
     let mut prev = char_before(slice, cut);
-    loop {
-        let Some(next) = char_at(slice, cut) else { break };
+    while let Some(next) = char_at(slice, cut) {
         let joins = is_extend(next)
             || prev == Some('\u{200D}')
             || (is_regional_indicator(next) && prev.is_some_and(is_regional_indicator) && odd_regional_run(slice, cut));
