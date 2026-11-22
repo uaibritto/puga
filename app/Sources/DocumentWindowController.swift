@@ -27,8 +27,8 @@ final class DocumentWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         buildContent()
-        show(nil)
         window.center()
+        showWindow(nil)
     }
 
     @available(*, unavailable)
@@ -57,7 +57,7 @@ final class DocumentWindowController: NSWindowController {
             // Uma falha não altera o documento já aberto.
             let doc = try EditorDocument.open(url: url)
             editorDocument = doc
-            show(doc.info)
+            display(doc.info)
             statusValue.stringValue = "Aberto sem alterações."
         } catch {
             alert("Não foi possível abrir “\(url.lastPathComponent)”.", message(for: error))
@@ -77,7 +77,7 @@ final class DocumentWindowController: NSWindowController {
                 statusValue.stringValue = "Gravado, sem garantia de durabilidade."
                 alert("Gravado, sem garantia de durabilidade.", note)
             }
-            show(editorDocument.info)
+            display(editorDocument.info)
         } catch {
             statusValue.stringValue = "Não foi salvo. O arquivo em disco não foi alterado."
             alert("Não foi possível salvar.", message(for: error))
@@ -134,7 +134,7 @@ final class DocumentWindowController: NSWindowController {
         statusValue.stringValue = "Nenhum arquivo aberto."
     }
 
-    private func show(_ info: DocumentInfo?) {
+    private func display(_ info: DocumentInfo?) {
         guard let info else { return }
         saveButton.isEnabled = true
         window?.title = info.name
