@@ -284,6 +284,21 @@ impl CoreDocument {
         Ok(self.doc().viewport(first, count, max_bytes_per_line)?.into())
     }
 
+    /// Tamanho do documento em unidades UTF-16 (acessibilidade).
+    pub fn utf16_length(&self) -> u64 {
+        self.doc().utf16_len()
+    }
+
+    /// Índice UTF-16 do início da linha (acessibilidade).
+    pub fn line_utf16_start(&self, line: u64) -> Result<u64, ViewportFailure> {
+        Ok(self.doc().line_utf16_start(line)?)
+    }
+
+    /// Linha que contém o índice UTF-16 (acessibilidade); nunca falha.
+    pub fn line_of_utf16(&self, index: u64) -> u64 {
+        self.doc().line_of_utf16(index)
+    }
+
     /// Trecho de uma linha longa a partir de `start` (limite de caractere).
     pub fn line_slice(&self, line: u64, start: u64, max_bytes: u32) -> Result<LineSliceData, ViewportFailure> {
         Ok(self.doc().line_slice(line, start, max_bytes)?.into())

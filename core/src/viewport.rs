@@ -127,6 +127,39 @@ impl Document {
     }
 }
 
+// ───────────── índices UTF-16 para a acessibilidade (RENDERING.md §6) ─────────────
+// Só operações que não podem entrar em pânico: as conversões do `crop` a partir de um
+// índice UTF-16 arbitrário (que pode cair no meio de um par de surrogates) não são
+// usadas; parte-se sempre de limites de linha, que são limites de byte válidos.
+
+impl Document {
+    /// Tamanho do documento em unidades UTF-16 (sem o BOM).
+    pub fn utf16_len(&self) -> u64 {
+        self.rope.utf16_len() as u64
+    }
+
+    /// Índice UTF-16 do início da linha exibida `line`.
+    pub fn line_utf16_start(&self, line: u64) -> Result<u64, ViewportError> {
+        let total = self.display_line_count();
+        if line >= total {
+            return Err(ViewportError::LineOutOfRange { line, total });
+        }
+        let byte = if (line as usize) < self.rope.line_len() { self.rope.byte_of_line(line as usize) } else { self.rope.byte_len() };
+        Ok(self.rope.utf16_code_unit_of_byte(byte) as u64)
+    }
+
+    /// Linha exibida que contém o índice UTF-16 `index` (o terminador pertence à
+    /// linha que ele encerra). Índices além do fim dão a última linha.
+    pub fn line_of_utf16(&self, index: u64) -> u64 {
+        let (mut lo, mut hi) = (0u64, self.display_line_count() - 1);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if self.line_utf16_start(mid).expect("dentro do total") <= index { lo = mid } else { hi = mid - 1 }
+        }
+        lo
+    }
+}
+
 fn copy_bytes(slice: &RopeSlice<'_>, out: &mut Vec<u8>) {
     for chunk in slice.chunks() {
         out.extend_from_slice(chunk.as_bytes());

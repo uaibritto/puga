@@ -136,6 +136,34 @@ fn custo_proporcional_ao_pedido() {
     assert!(v.text.len() <= 50 * 256, "entregou {} bytes", v.text.len());
 }
 
+#[test]
+fn indices_utf16_por_linha() {
+    let d = TempDir::new("vp7");
+    for case in CASES {
+        let doc = doc(&d, case.as_bytes());
+        assert_eq!(doc.utf16_len(), case.encode_utf16().count() as u64, "{case:?}");
+        // Inícios esperados: posição UTF-16 logo depois de cada "\n".
+        let mut starts = vec![0u64];
+        let mut u = 0u64;
+        for c in case.chars() {
+            u += c.len_utf16() as u64;
+            if c == '\n' {
+                starts.push(u);
+            }
+        }
+        for (line, &start) in starts.iter().enumerate() {
+            assert_eq!(doc.line_utf16_start(line as u64).unwrap(), start, "{case:?} linha {line}");
+            assert_eq!(doc.line_of_utf16(start), line as u64, "{case:?} índice {start}");
+        }
+        assert!(doc.line_utf16_start(starts.len() as u64).is_err());
+        // Índice no meio de um par de surrogates ou além do fim: sem pânico.
+        for i in 0..=doc.utf16_len() + 3 {
+            let l = doc.line_of_utf16(i);
+            assert!(l < doc.display_line_count());
+        }
+    }
+}
+
 // ───────────── medições (release) ─────────────
 
 fn pct(mut v: Vec<Duration>) -> (Duration, Duration, Duration) {

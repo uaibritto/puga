@@ -41,7 +41,7 @@ enum DocumentSaveError: Error, Equatable {
 
 /// Documento aberto no núcleo. Não guarda cópia do texto: o núcleo é a única fonte.
 final class EditorDocument {
-    private let core: CoreDocument
+    fileprivate let core: CoreDocument
 
     private init(core: CoreDocument) {
         self.core = core
@@ -128,5 +128,118 @@ extension DocumentSaveError {
         case .PermissionDenied(let step): self = .permissionDenied(step: stepLabel(step))
         case .Io(let step, let message): self = .io(step: stepLabel(step), message: message)
         }
+    }
+}
+
+// MARK: - Leitura por viewport (bloco 2, RENDERING.md §2)
+
+/// Uma linha visível. `text` termina sempre numa fronteira de `Character`.
+struct VisibleLine: Equatable {
+    let index: Int
+    let text: String
+    /// Bytes da linha cobertos por `text` (a partir do início da linha).
+    let coveredBytes: Int
+    let byteLength: Int
+    let utf16Length: Int
+    /// `text` é a linha inteira.
+    var isComplete: Bool { coveredBytes == byteLength }
+}
+
+/// Um segmento de linha longa: bytes `start..<start+text.utf8.count`.
+struct LineSegment: Equatable {
+    let start: Int
+    let text: String
+    /// Início do próximo segmento, ou `nil` no fim da linha.
+    let next: Int?
+}
+
+extension EditorDocument {
+    var lineCount: Int { Int(core.displayLineCount()) }
+
+    /// Linhas `first..<first+count`. Uma linha truncada pelo limite perde o último
+    /// `Character` (que pode estar incompleto): o texto entregue termina sempre numa
+    /// fronteira de `Character`, e `coveredBytes` diz onde continuar.
+    func visibleLines(first: Int, count: Int, maxBytesPerLine: Int = 16 * 1024) -> [VisibleLine] {
+        guard count > 0, let v = try? core.viewport(first: UInt64(first), count: UInt32(count), maxBytesPerLine: UInt32(maxBytesPerLine)) else { return [] }
+        let fields = Int(viewportLineFields())
+        return (0..<(v.lines.count / fields)).map { i in
+            let m = v.lines[(i * fields)..<((i + 1) * fields)].map(Int.init)
+            var text = String(decoding: v.text[m[0]..<(m[0] + m[1])], as: UTF8.self)
+            if m[4] == 1 { text = String(text.dropLast()) }
+            return VisibleLine(index: Int(v.firstLine) + i, text: text, coveredBytes: text.utf8.count, byteLength: m[2], utf16Length: m[3])
+        }
+    }
+
+    /// Segmento da linha `line` a partir do byte `start`, com até ~`maxBytes` bytes.
+    /// Continuação Unicode: num trecho truncado, descarta o último `Character` e, se
+    /// `preferBreak`, corta no último espaço ou pontuação dentro dos 256 caracteres
+    /// finais. Nada é perdido nem duplicado: o próximo segmento começa em `next`.
+    func segment(line: Int, start: Int, maxBytes: Int = 4096, preferBreak: Bool = true) -> LineSegment? {
+        var limit = maxBytes
+        while true {
+            guard let s = try? core.lineSlice(line: UInt64(line), start: UInt64(start), maxBytes: UInt32(limit)) else { return nil }
+            let text = String(decoding: s.text, as: UTF8.self)
+            if !s.truncated {
+                return LineSegment(start: start, text: text, next: nil)
+            }
+            var kept = Substring(text.dropLast())
+            if kept.isEmpty {
+                limit *= 2 // nem um Character completo coube: pede mais
+                continue
+            }
+            if preferBreak, let cut = kept.suffix(256).lastIndex(where: { $0.isWhitespace || $0.isPunctuation }) {
+                kept = kept[...cut] // termina no espaço/pontuação, inclusive
+            }
+            let segmentText = String(kept)
+            return LineSegment(start: start, text: segmentText, next: start + segmentText.utf8.count)
+        }
+    }
+
+    // MARK: Índices UTF-16 (acessibilidade básica)
+
+    var utf16Length: Int { Int(core.utf16Length()) }
+
+    func lineUTF16Start(_ line: Int) -> Int? {
+        (try? core.lineUtf16Start(line: UInt64(line))).map(Int.init)
+    }
+
+    func line(forUTF16 index: Int) -> Int {
+        Int(core.lineOfUtf16(index: UInt64(max(0, index))))
+    }
+
+    /// Texto exato da linha inteira (até `cap` bytes), juntando segmentos.
+    func fullLineText(_ line: Int, cap: Int = 1 << 20) -> String {
+        var out = ""
+        var start = 0
+        while out.utf8.count < cap, let s = segment(line: line, start: start, maxBytes: 64 * 1024, preferBreak: false) {
+            out += s.text
+            guard let next = s.next else { break }
+            start = next
+        }
+        return out
+    }
+
+    /// Texto do documento no intervalo UTF-16 `range`, com os terminadores originais
+    /// (`\n` ou `\r\n`, deduzidos dos inícios das linhas). Lido linha a linha.
+    func text(utf16Range range: NSRange) -> String {
+        guard range.length > 0, range.location < utf16Length else { return "" }
+        let end = min(range.location + range.length, utf16Length)
+        let first = line(forUTF16: range.location), last = line(forUTF16: max(range.location, end - 1))
+        var buffer = ""
+        guard let base = lineUTF16Start(first) else { return "" }
+        for l in first...last {
+            buffer += fullLineText(l)
+            guard let s = lineUTF16Start(l), let next = lineUTF16Start(l + 1) else { continue }
+            let lineLen = visibleLines(first: l, count: 1, maxBytesPerLine: 0).first?.utf16Length ?? 0
+            switch next - (s + lineLen) {
+            case 2: buffer += "\r\n"
+            case 1: buffer += "\n"
+            default: break
+            }
+        }
+        let ns = buffer as NSString
+        let local = NSRange(location: range.location - base, length: end - range.location)
+        guard local.location >= 0, local.location + local.length <= ns.length else { return "" }
+        return ns.substring(with: local)
     }
 }
