@@ -31,7 +31,7 @@
 - **Posição exata:** a posição horizontal de um segmento é a soma das larguras **reais** dos segmentos anteriores, medidas uma vez e guardadas por linha. Rolar até o fim de uma linha muito longa mede o prefixo uma única vez; esse custo é medido e registrado.
 - **Limite conhecido:** um texto bidirecional (árabe, hebraico) ou com junção entre letras, cortado à força num ponto sem espaço, pode ser composto de forma diferente da linha inteira. Isso só acontece em linhas acima do limite sem nenhum espaço na janela de corte.
 
-## 5. Desenho para o bloco de edição (não implementado agora)
+## 5. Desenho para o bloco de edição
 
 - **R3, renderização incremental:** uma edição invalida só as linhas afetadas no cache de `CTLine` e redesenha só a área suja. A rolagem reaproveita o que já foi rasterizado. Meta do ADR 0003: tecla abaixo de 2 ms (p99).
   - **Implementação (bloco 3, decisão do fundador):** camadas internas da mesma `NSView`, com o Core Text desenhando o texto e sem Metal (`app/Sources/TextLayers.swift`). O texto de cada linha é dividido em ladrilhos de 256 pt, e cada ladrilho guarda os glifos que lhe cabem. A cada ciclo, a view compara o plano de cada linha (peças, posição, cores) com o anterior e só redesenha os ladrilhos cujos glifos mudaram. Rolar, Enter e apagar quebras só movem camadas já desenhadas. Seleção, cursor, números e margem têm camadas próprias.

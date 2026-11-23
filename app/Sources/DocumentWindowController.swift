@@ -1,6 +1,6 @@
-// Janela do documento. Bloco 2: o texto aparece somente para leitura, numa superfície
-// Core Text própria (RENDERING.md); as informações do bloco 1 viram a barra de estado.
-// Sem edição, cursor, seleção nem desfazer (bloco de edição).
+// Janela do documento: a superfície de texto Core Text própria (RENDERING.md) e a barra
+// de estado com as informações do bloco 1. Bloco 3: edição com cursor, seleção, desfazer
+// e refazer; salvar, "Salvar como…" e os avisos de alterações não salvas ao fechar e sair.
 
 import AppKit
 

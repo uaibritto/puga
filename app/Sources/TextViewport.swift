@@ -1,4 +1,5 @@
-// Superfície de texto somente leitura (bloco 2, RENDERING.md; ADR 0003).
+// Superfície de texto editável (blocos 2 e 3, RENDERING.md; ADR 0003): exibição aqui;
+// edição, cursor, seleção, desfazer e refazer em TextEditing.swift.
 //
 // - `TextScrollView` (`NSScrollView`) tem como documento só um espaçador; a
 //   `TextViewport` tem o tamanho da área visível e desenha só as linhas visíveis com
