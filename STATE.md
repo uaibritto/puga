@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-23
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 em andamento** na branch `bloco-4-documentos`: D1 (documentos e janelas) aprovada. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -39,6 +39,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
+| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Em andamento na branch `bloco-4-documentos`, sem integração em `main`.** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2, D3 e D4 não iniciadas; as decisões sobre recuperação após falha (D2), expressões regulares (D3) e indentação de bloco com Tab (D4) serão tomadas antes de cada entrega |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -61,6 +62,14 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Testes automatizados:** aprovados. Bateria de acessibilidade 45 (sucessora da PoC-1: AX, NAV, SEL, LL, 100 MiB e método de entrada, pela API de acessibilidade do sistema; `app/tests/run-accessibility-tests.sh`); núcleo 37, fronteira 77, superfície de texto 42, edição 126; clippy sem avisos; nenhum símbolo de rede.
 - **R6:** implementado e aprovado na validação do E7. O `AXValue` continua só com o texto visível (decisão do bloco 2). As notificações usam chaves do NSTextView e do WebKit sem constante pública no AppKit.
 - **Linha longa:** retângulo do cursor por acessibilidade em 1,8 a 2,0 ms com o cursor posicionado; a primeira consulta num trecho ainda não medido leva cerca de 110 ms. **R1 continua pendente.**
+
+### Bloco 4, D1: registro da aprovação (2026-11-23)
+
+- **Escopo:** um documento independente por janela, com o próprio histórico de edição; abas nativas do macOS; Novo, Abrir, Abrir recente, Salvar como; abrir pelo Finder, pelo Dock e arrastando; fechar e sair perguntando documento a documento.
+- **Validação manual:** aprovada pelo fundador. O problema encontrado (arrastar para o ícone do Dock não abria o arquivo) foi corrigido em `4997c3a` (o build recriava a pasta do app e quebrava o ícone fixado no Dock) e `492dd00` (tipos de código declarados um a um e extensões sem tipo de texto declaradas pela extensão) e confirmado pelo fundador.
+- **Testes automatizados:** aprovados. Núcleo 41, fronteira 80, superfície de texto 42, edição 126, acessibilidade 45, documentos 40 (`app/tests/run-documents-tests.sh`); clippy sem avisos; nenhum símbolo de rede.
+- **Digitação (p99):** 4,00 ms (1 MiB), 4,10 ms (100 MiB), 7,6–7,7 ms (linha de 100 mil caracteres), na faixa já medida; a D1 não muda o caminho da digitação. R1 e R3 continuam pendentes.
+- **Limitações conhecidas:** abrir como aba ou janela segue a preferência do sistema, e não há item "Nova aba" (só o "+"); fechar a última janela encerra o app (bloco 1); as janelas não são restauradas ao reabrir o app; hard links por caminhos diferentes não são reconhecidos como o mesmo arquivo (a verificação ao salvar impede sobrescrever); um "Sem título" desfeito até ficar vazio conta como intocado e pode ser reaproveitado; arquivos que começam com ponto (como `.gitignore`) podem não aparecer no Dock e no "Abrir com" (abrem por ⌘O e arrastando para a janela); vídeos `.ts` também mostram o Orka no "Abrir com", como alternativa; o menu Abrir recente foi testado automaticamente com lista simulada.
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
@@ -97,7 +106,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 3 integrado em `main` (`7bdecc1`). Aguardando decisão do fundador** sobre os próximos passos.
+**Bloco 4: D1 aprovada em 2026-11-23, na branch `bloco-4-documentos`, sem integração em `main`. Aguardando autorização do fundador para a D2** (recuperação após falha), cuja política será decidida antes da entrega.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
