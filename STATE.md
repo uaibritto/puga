@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-23
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 em andamento** na branch `bloco-4-documentos`: D1 (documentos e janelas) aprovada. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 em andamento** na branch `bloco-4-documentos`: D1 (documentos e janelas) e D2 (proteção do trabalho) aprovadas. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -39,7 +39,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
-| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Em andamento na branch `bloco-4-documentos`, sem integração em `main`.** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2, D3 e D4 não iniciadas; as decisões sobre recuperação após falha (D2), expressões regulares (D3) e indentação de bloco com Tab (D4) serão tomadas antes de cada entrega |
+| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Em andamento na branch `bloco-4-documentos`, sem integração em `main`.** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 (busca e substituição) em andamento, sem expressões regulares (dependência `regex` não autorizada). D4 não iniciada; a indentação de bloco com Tab será decidida antes da entrega |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -70,6 +70,15 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Testes automatizados:** aprovados. Núcleo 41, fronteira 80, superfície de texto 42, edição 126, acessibilidade 45, documentos 40 (`app/tests/run-documents-tests.sh`); clippy sem avisos; nenhum símbolo de rede.
 - **Digitação (p99):** 4,00 ms (1 MiB), 4,10 ms (100 MiB), 7,6–7,7 ms (linha de 100 mil caracteres), na faixa já medida; a D1 não muda o caminho da digitação. R1 e R3 continuam pendentes.
 - **Limitações conhecidas:** abrir como aba ou janela segue a preferência do sistema, e não há item "Nova aba" (só o "+"); fechar a última janela encerra o app (bloco 1); as janelas não são restauradas ao reabrir o app; hard links por caminhos diferentes não são reconhecidos como o mesmo arquivo (a verificação ao salvar impede sobrescrever); um "Sem título" desfeito até ficar vazio conta como intocado e pode ser reaproveitado; arquivos que começam com ponto (como `.gitignore`) podem não aparecer no Dock e no "Abrir com" (abrem por ⌘O e arrastando para a janela); vídeos `.ts` também mostram o Orka no "Abrir com", como alternativa; o menu Abrir recente foi testado automaticamente com lista simulada.
+
+### Bloco 4, D2: registro da aprovação (2026-11-23)
+
+- **Decisões do fundador:** sair continua perguntando documento a documento (a recuperação não substitui isso); depois de uma falha, cada documento recuperado reabre na própria janela, marcado como alterado, com a faixa "Recuperado após falha" e as ações "Manter" e "Descartar"; a cópia é gravada 2 s depois da última alteração e, em digitação contínua, pelo menos a cada 30 s.
+- **Escopo:** cópia de recuperação (com e sem título) numa pasta privada (`Application Support/dev.orka.Orka/Recovery.noindex`, 0700, arquivos 0600, fora do Time Machine, sem rede), gravada em segundo plano a partir de uma cópia instantânea, com troca atômica; leitura validada (cópias danificadas vão para "Danificadas"); alteração externa: recarrega sem edições locais, oferece "Recarregar" e "Manter minha versão" com edições.
+- **Validação manual:** aprovada pelo fundador, sem problemas identificados.
+- **Testes automatizados:** aprovados. Núcleo 49, fronteira 86, superfície de texto 42, edição 126, acessibilidade 45, documentos 40, proteção do trabalho 51 (`app/tests/run-recovery-tests.sh`, com `kill -9` real de um processo filho, inclusive durante a recuperação); clippy sem avisos; nenhum símbolo de rede.
+- **Digitação (p99, com a cópia ligada):** 3,95 ms (1 MiB), 3,96 ms (100 MiB), 7,29–7,56 ms (linha de 100 mil caracteres); com cópias de 100 MiB gravadas a cada 1 s durante a medição, 3,59 ms. R1 e R3 continuam pendentes.
+- **Limitações conhecidas:** o histórico de desfazer não é recuperado nem mantido ao recarregar; texto em composição só entra na cópia depois de confirmado; perda máxima de cerca de 2 s (pausa) ou 30 s (digitação contínua); cópias sem criptografia própria (permissões e FileVault); o hash detecta dano acidental, não adulteração; a verificação de alteração externa relê o arquivo inteiro na thread principal quando identidade e tamanho não mudam; volumes sem eventos do sistema dependem da verificação ao voltar ao app; um documento sem alterações cujo arquivo foi apagado fecha sem perguntar; "Danificadas" fica até remoção manual; "Manter minha versão" com o disco fora de UTF-8 cai em "Salvar como".
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
@@ -106,7 +115,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 4: D1 aprovada em 2026-11-23, na branch `bloco-4-documentos`, sem integração em `main`. Aguardando autorização do fundador para a D2** (recuperação após falha), cuja política será decidida antes da entrega.
+**Bloco 4: D1 e D2 aprovadas em 2026-11-23, na branch `bloco-4-documentos`, sem integração em `main`. D3 (busca e substituição) autorizada e em andamento**, sem expressões regulares; a D4 só começa depois da validação manual da D3.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
