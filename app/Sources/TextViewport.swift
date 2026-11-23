@@ -104,6 +104,12 @@ final class TextViewport: NSView {
     /// edições acima da linha).
     var lineInfo: [Int: VisibleLine] = [:]
     var cachedColors: (appearance: NSAppearance.Name, colors: LineLayer.Colors)?
+
+    // Método de entrada (E6, TextComposition.swift).
+    var composition: Composition?
+    var compositionCache: CompositionGeometry?
+    var compositionVersion = 0
+    let compositionLayer = LineLayer()
     var colorsVersion = 0
     var segmentCache: [SegmentKey: CTLine] = [:]
     var segmented: [Int: SegmentedLine] = [:]
@@ -209,6 +215,8 @@ final class TextViewport: NSView {
         segmentCache.removeAll()
         segmented.removeAll()
         numberCache.removeAll()
+        composition = nil
+        compositionCache = nil
         resetLayers()
         knownTextWidth = 0
         let digits = String(max(doc?.lineCount ?? 1, 1)).count

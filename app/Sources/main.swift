@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Sair nunca descarta alterações em silêncio.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windowController?.textView.viewport.commitComposition() // o texto marcado conta como alteração
         guard let wc = windowController, wc.hasUnsavedChanges else { return .terminateNow }
         wc.confirmUnsavedChanges { ok in NSApp.reply(toApplicationShouldTerminate: ok) }
         return .terminateLater

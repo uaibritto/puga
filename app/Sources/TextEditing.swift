@@ -39,7 +39,7 @@ extension TextViewport {
     }
 
     /// Mede os segmentos de uma linha longa até cobrir o byte `o` ou a posição `x`.
-    private func measuredSegments(_ line: Int, untilByte o: Int = .max, untilX x: CGFloat = .greatestFiniteMagnitude) -> SegmentedLine {
+    func measuredSegments(_ line: Int, untilByte o: Int = .max, untilX x: CGFloat = .greatestFiniteMagnitude) -> SegmentedLine {
         let s = segmented[line] ?? SegmentedLine()
         segmented[line] = s
         while let next = s.nextStart, (s.entries.last.map { $0.start + $0.bytes } ?? 0) <= o, s.measuredWidth <= x {
@@ -110,13 +110,22 @@ extension TextViewport {
 
     /// Rola o mínimo necessário para o cursor ficar visível.
     func scrollCaretToVisible() {
-        guard let sv = scrollView, let doc = document, let vl = doc.visibleLines(first: doc.line(ofByte: doc.selection.head), count: 1).first else { return }
-        let x = xOffset(line: vl, offset: doc.selection.head - vl.startByte)
+        guard let sv = scrollView, let doc = document else { return }
+        // Durante a composição, o cursor está dentro do texto marcado.
+        let caretLine: Int, x: CGFloat
+        if let c = composition, let g = compositionGeometry(), let cx = compositionX(c.selected.location) {
+            caretLine = g.line
+            x = cx
+        } else {
+            guard let vl = doc.visibleLines(first: doc.line(ofByte: doc.selection.head), count: 1).first else { return }
+            caretLine = vl.index
+            x = xOffset(line: vl, offset: doc.selection.head - vl.startByte)
+        }
         let textWidth = bounds.width - gutterWidth - 2 * textInset
         if growTextWidth(to: x + 4 * advance) { updateSpacerSize() }
         var origin = sv.contentView.bounds.origin
         if x < origin.x { origin.x = max(0, x - 4 * advance) } else if x > origin.x + textWidth { origin.x = x - textWidth + 4 * advance }
-        let top = CGFloat(vl.index) * lineHeight
+        let top = CGFloat(caretLine) * lineHeight
         if top < origin.y { origin.y = top } else if top + lineHeight > origin.y + bounds.height { origin.y = top + lineHeight - bounds.height }
         // Em pixels inteiros: as camadas de linha só se movem, sem redesenhar (R3).
         let scale = window?.backingScaleFactor ?? 2
@@ -210,6 +219,7 @@ extension TextViewport {
 
     @objc func undo(_ sender: Any?) {
         guard let doc = document else { return }
+        discardComposition() // desfazer age sobre o que já está no documento
         endTyping()
         guard let changes = doc.undo() else { return }
         didChange(changes)
@@ -217,6 +227,7 @@ extension TextViewport {
 
     @objc func redo(_ sender: Any?) {
         guard let doc = document else { return }
+        discardComposition()
         endTyping()
         guard let changes = doc.redo() else { return }
         didChange(changes)
@@ -315,6 +326,7 @@ extension TextViewport {
     }
 
     override func resignFirstResponder() -> Bool {
+        commitComposition() // perder o foco confirma o texto marcado
         blinkTimer?.invalidate()
         blinkTimer = nil
         needsDisplay = true
@@ -328,6 +340,9 @@ extension TextViewport {
     }
 
     override func doCommand(by selector: Selector) {
+        // Um comando que chega durante a composição (o método de entrada não o tratou)
+        // confirma o texto marcado antes de agir.
+        commitComposition()
         if responds(to: selector) { perform(selector, with: nil) }
     }
 
@@ -389,6 +404,7 @@ extension TextViewport {
     @objc override func moveDownAndModifySelection(_ sender: Any?) { vertical(1, extend: true) }
 
     @objc override func selectAll(_ sender: Any?) {
+        commitComposition()
         guard let doc = document else { return }
         applySelection(TextSelection(anchor: 0, head: doc.byteLength))
     }
@@ -425,18 +441,21 @@ extension TextViewport {
     // MARK: Área de transferência (lida só ao colar)
 
     @objc func copy(_ sender: Any?) {
+        commitComposition()
         guard let doc = document, !doc.selection.isEmpty else { return }
         pasteboard.clearContents()
         pasteboard.setString(doc.text(byteRange: doc.selection.range), forType: .string)
     }
 
     @objc func cut(_ sender: Any?) {
+        commitComposition()
         guard let doc = document, !doc.selection.isEmpty else { return }
         copy(sender)
         delete(doc.selection.range)
     }
 
     @objc func paste(_ sender: Any?) {
+        commitComposition()
         // Lê os bytes UTF-8 da área de transferência e cria uma String nativa: a String
         // emprestada do Foundation (UTF-16) é lenta para converter em UTF-8 na fronteira
         // (medido no E4: ~0,75 s para 31 MiB).
@@ -456,6 +475,12 @@ extension TextViewport {
 
     override func mouseDown(with event: NSEvent) {
         guard let doc = document else { return }
+        // Durante a composição, o método de entrada pode tratar o clique (por exemplo,
+        // dentro do texto marcado); senão, o clique confirma o texto marcado.
+        if isComposing {
+            if inputContext?.handleEvent(event) == true { return }
+            commitComposition()
+        }
         window?.makeFirstResponder(self)
         let p = position(at: convert(event.locationInWindow, from: nil))
         if event.modifierFlags.contains(.shift) {
@@ -490,55 +515,5 @@ extension TextViewport: NSMenuItemValidation {
         case #selector(redo(_:)): return document?.canRedo ?? false
         default: return true
         }
-    }
-}
-
-// MARK: - Método de entrada (mínimo no E3; texto marcado exibido no E6)
-
-extension TextViewport: @MainActor NSTextInputClient {
-    func insertText(_ string: Any, replacementRange: NSRange) {
-        guard let doc = document else { return }
-        let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
-        guard replacementRange.location != NSNotFound else {
-            typeText(text) // teclado: agrupado por pausa e por palavra
-            return
-        }
-        endTyping()
-        doc.setSelection(TextSelection(anchor: doc.byte(ofUTF16: replacementRange.location), head: doc.byte(ofUTF16: replacementRange.location + replacementRange.length)))
-        insert(text)
-    }
-
-    /// No E3 o texto marcado não é exibido nem gravado: o método de entrada confirma o
-    /// texto final por `insertText` (acentos com tecla morta, japonês). Exibição no E6.
-    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {}
-    func unmarkText() {}
-    func hasMarkedText() -> Bool { false }
-    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
-
-    func selectedRange() -> NSRange {
-        guard let doc = document else { return NSRange(location: 0, length: 0) }
-        let r = doc.selection.range
-        let a = doc.utf16(ofByte: r.lowerBound)
-        return NSRange(location: a, length: doc.utf16(ofByte: r.upperBound) - a)
-    }
-
-    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
-        guard let doc = document else { return nil }
-        actualRange?.pointee = range
-        return NSAttributedString(string: doc.text(utf16Range: range))
-    }
-
-    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
-
-    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
-        guard let doc = document, let window else { return .zero }
-        let rect = caretRect(at: doc.byte(ofUTF16: range.location))
-        return window.convertToScreen(convert(rect, to: nil))
-    }
-
-    func characterIndex(for point: NSPoint) -> Int {
-        guard let doc = document, let window else { return NSNotFound }
-        let local = convert(window.convertPoint(fromScreen: point), from: nil)
-        return doc.utf16(ofByte: position(at: local))
     }
 }

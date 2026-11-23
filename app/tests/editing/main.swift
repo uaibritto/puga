@@ -727,5 +727,210 @@ for sample in [line1, "abc ação 漢字 🎉 e\u{301} 한국어 \t tab", "ingl�
     check(worst < 0.01, "E5 cursor pelos runs igual ao Core Text (\(sample.count) caracteres, diferença máx \(String(format: "%.4f", worst)))")
 }
 
-print("\nE3+E4+E5: \(passes) ok, \(failures) falha(s)")
+/// Segmentos medidos de `vp` na linha 1 iguais aos de uma medição nova.
+@MainActor
+func segmentsAgreeIn(_ vp: TextViewport, _ doc: EditorDocument, _ what: String) {
+    draw(vp)
+    let caretBefore = vp.caretRect(at: doc.selection.head)
+    guard let kept = vp.segmented[1]?.entries else { check(false, what + ": sem segmentos"); return }
+    vp.segmented.removeAll(); vp.segmentCache.removeAll()
+    let caretAfter = vp.caretRect(at: doc.selection.head)
+    let fresh = vp.segmented[1]?.entries ?? []
+    let n = min(kept.count, fresh.count)
+    let same = n > 0 && (0..<n).allSatisfy { i in
+        kept[i].start == fresh[i].start && kept[i].bytes == fresh[i].bytes && kept[i].window == fresh[i].window
+            && abs(kept[i].x - fresh[i].x) < 0.001 && abs(kept[i].width - fresh[i].width) < 0.001
+    }
+    check(same && abs(caretBefore.minX - caretAfter.minX) < 0.001, what + " (\(n) segmentos comparados)")
+}
+let oneMiBForIME: URL = {
+    let line = Array("    let ação = \"漢字 🎉\"; // comentário com texto\r\n".utf8)
+    var b = [UInt8](); while b.count + line.count <= 1 << 20 { b += line }
+    return write("ime-1mib.txt", b)
+}()
+
+// ═════ E6: método de entrada (texto marcado, R5) ═════
+
+let noRange = NSRange(location: NSNotFound, length: 0)
+
+/// Texto marcado com segmentos: (texto, ativo?) por segmento, como o japonês envia.
+func clauses(_ parts: [(String, Bool)]) -> NSAttributedString {
+    let out = NSMutableAttributedString()
+    for (i, (t, active)) in parts.enumerated() {
+        out.append(NSAttributedString(string: t, attributes: [
+            .markedClauseSegment: i,
+            .underlineStyle: active ? NSUnderlineStyle.thick.rawValue : NSUnderlineStyle.single.rawValue,
+        ]))
+    }
+    return out
+}
+
+/// Retângulo da tela → coordenadas da view.
+@MainActor
+func viewRect(_ vp: TextViewport, _ screen: NSRect) -> NSRect { vp.convert(vp.window!.convertFromScreen(screen), from: nil) }
+
+// 1. Japonês: "nihon" → にほん → 日本語 (dois segmentos, o primeiro ativo) → Enter.
+let imeText = "início: \nsegunda linha\n"
+let (wcJ, vpJ, docJ) = openController(write("ime.txt", Array(imeText.utf8)))
+let anchorJ = "início: ".utf8.count
+vpJ.applySelection(.caret(anchorJ)); draw(vpJ)
+let beforeJ = text(docJ)
+let undoableBeforeJ = docJ.canUndo
+let anchorJ16 = docJ.utf16(ofByte: anchorJ)
+for (s, n) in [("n", 1), ("に", 1), ("にh", 2), ("にほ", 2), ("にほn", 3), ("にほん", 3)] {
+    vpJ.setMarkedText(s, selectedRange: NSRange(location: n, length: 0), replacementRange: noRange)
+    draw(vpJ)
+}
+check(text(docJ) == beforeJ && vpJ.hasMarkedText() && !docJ.isModified, "E6 composição: o documento não muda enquanto o texto está marcado")
+check(vpJ.markedRange() == NSRange(location: anchorJ16, length: 3) && vpJ.selectedRange() == NSRange(location: anchorJ16 + 3, length: 0), "E6 markedRange e selectedRange no texto marcado")
+vpJ.setMarkedText(clauses([("日本", true), ("語", false)]), selectedRange: NSRange(location: 0, length: 2), replacementRange: noRange)
+draw(vpJ)
+let cl = vpJ.composition?.clauses ?? []
+check(cl.count == 2 && cl[0].thick && !cl[1].thick && cl[0].range == NSRange(location: 0, length: 2) && cl[1].range == NSRange(location: 2, length: 1),
+      "E6 segmentos e sublinhados de setMarkedText: 2 segmentos, o ativo grosso")
+check(vpJ.attributedSubstring(forProposedRange: vpJ.markedRange(), actualRange: nil)?.string == "日本語", "E6 attributedSubstring do texto marcado")
+check(vpJ.attributedSubstring(forProposedRange: NSRange(location: anchorJ16 - 2, length: 2 + 3 + 3), actualRange: nil)?.string == ": 日本語\nse",
+      "E6 attributedSubstring atravessa documento, texto marcado e documento")
+check(vpJ.selectedRange() == NSRange(location: anchorJ16, length: 2), "E6 seleção do segmento ativo")
+// firstRect: junto do texto marcado, na linha certa, dentro da janela.
+let fr = vpJ.firstRect(forCharacterRange: NSRange(location: anchorJ16, length: 2), actualRange: nil)
+let frLocal = viewRect(vpJ, fr)
+let ox0J = vpJ.gutterWidth + vpJ.textInset - vpJ.frame.minX
+check(abs(frLocal.minX - (ox0J + (vpJ.compositionX(0) ?? -99))) < 0.5 && abs(frLocal.maxX - (ox0J + (vpJ.compositionX(2) ?? -99))) < 0.5 && abs(frLocal.minY) < 0.5
+      && abs(frLocal.height - vpJ.lineHeight) < 0.5 && wcJ.window!.frame.contains(fr), "E6 firstRect cobre o segmento ativo, na linha e dentro da janela (\(frLocal))")
+var after = NSRange()
+_ = vpJ.firstRect(forCharacterRange: NSRange(location: anchorJ16 + 1, length: 50), actualRange: &after)
+check(after == NSRange(location: anchorJ16 + 1, length: 2), "E6 firstRect corta o intervalo no fim do texto marcado (actualRange \(after))")
+// characterIndex: um ponto logo depois do início de "本" é o índice dele.
+let ptJ = vpJ.window!.convertToScreen(vpJ.convert(NSRect(x: ox0J + (vpJ.compositionX(1) ?? 0) + 1, y: vpJ.lineHeight / 2, width: 0, height: 0), to: nil)).origin
+check(vpJ.characterIndex(for: ptJ) == anchorJ16 + 1, "E6 characterIndex dentro do texto marcado")
+// Desenho: a tela com a composição só difere da do texto já confirmado na faixa do sublinhado.
+vpJ.blinkTimer?.invalidate(); vpJ.caretOn = true; vpJ.needsDisplay = true; draw(vpJ)
+let composingPx = screenPixels(vpJ)!
+var confirmedText = beforeJ; confirmedText.insert(contentsOf: Array("日本語".utf8), at: anchorJ)
+let (wcK, vpK, _) = openController(write("ime-confirmado.txt", confirmedText))
+vpK.applySelection(.caret(anchorJ)); vpK.blinkTimer?.invalidate(); vpK.caretOn = true; vpK.needsDisplay = true; draw(vpK)
+let confirmedPx = screenPixels(vpK)!
+let scaleJ = Int(vpJ.window!.backingScaleFactor), wJ = Int(vpJ.bounds.width) * scaleJ
+var outside = 0, inside = 0, insideTop = Int.max
+for i in stride(from: 0, to: min(composingPx.count, confirmedPx.count), by: 4) {
+    var d = 0
+    for c in 0..<4 { d = max(d, abs(Int(composingPx[i + c]) - Int(confirmedPx[i + c]))) }
+    guard d > 1 else { continue }
+    let y = (i / 4) / wJ
+    if y < Int(vpJ.lineHeight) * scaleJ { inside += 1; insideTop = min(insideTop, y) } else { outside += 1 }
+}
+check(outside == 0 && inside > 0 && CGFloat(insideTop) / CGFloat(scaleJ) > vpJ.ascent - 1,
+      "E6 desenho: texto marcado na posição do texto final; só os sublinhados diferem (\(inside) pixels, abaixo da linha de base), nada fora da linha")
+wcK.window?.close()
+// Enter: confirma; uma única unidade de desfazer.
+vpJ.insertText("日本語", replacementRange: noRange); draw(vpJ)
+check(text(docJ) == confirmedText && !vpJ.hasMarkedText() && docJ.selection == .caret(anchorJ + "日本語".utf8.count), "E6 confirmação grava o texto final no núcleo, cursor no fim")
+vpJ.undo(nil); draw(vpJ)
+check(text(docJ) == beforeJ && docJ.selection == .caret(anchorJ) && !docJ.isModified && docJ.canUndo == undoableBeforeJ, "E6 ⌘Z desfaz a composição inteira de uma vez (sem estados intermediários)")
+vpJ.redo(nil); draw(vpJ)
+check(text(docJ) == confirmedText, "E6 ⇧⌘Z refaz a composição")
+matchesReference(vpJ, "E6 depois da composição")
+
+// 2. Composição sobre uma seleção: substitui; um ⌘Z restaura.
+let (wcS, vpS, docS) = openController(write("ime-sel.txt", Array("trocar ESTE texto\n".utf8)))
+vpS.applySelection(TextSelection(anchor: 7, head: 11)); draw(vpS)
+vpS.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange); draw(vpS)
+check(text(docS) == Array("trocar  texto\n".utf8) && vpS.markedRange().location == 7, "E6 compor sobre a seleção a substitui pelo texto marcado")
+vpS.setMarkedText("漢", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange)
+vpS.insertText("漢", replacementRange: noRange); draw(vpS)
+check(text(docS) == Array("trocar 漢 texto\n".utf8), "E6 confirmação no lugar da seleção")
+vpS.undo(nil); draw(vpS)
+check(text(docS) == Array("trocar ESTE texto\n".utf8) && docS.selection == TextSelection(anchor: 7, head: 11) && !docS.isModified, "E6 ⌘Z restaura o texto e a seleção de antes (uma unidade)")
+
+// 3. Cancelar: nada muda, nada entra no histórico.
+let canUndoS = docS.canUndo
+vpS.applySelection(.caret(3)); draw(vpS)
+vpS.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange); draw(vpS)
+vpS.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: noRange); draw(vpS)
+check(text(docS) == Array("trocar ESTE texto\n".utf8) && !vpS.hasMarkedText() && !docS.isModified && docS.canUndo == canUndoS, "E6 cancelar a composição não altera o documento nem o histórico")
+
+// 4. Tecla morta (⌥E, E) e acento por pressão prolongada.
+vpS.applySelection(.caret(0)); draw(vpS)
+vpS.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange); draw(vpS)
+vpS.insertText("é", replacementRange: noRange); draw(vpS)
+check(text(docS) == Array("étrocar ESTE texto\n".utf8), "E6 tecla morta: ´ marcado e depois é")
+vpS.undo(nil); draw(vpS)
+check(text(docS) == Array("trocar ESTE texto\n".utf8), "E6 tecla morta: um ⌘Z")
+vpS.applySelection(.caret(0)); draw(vpS)
+vpS.insertText("e", replacementRange: noRange)
+vpS.insertText("é", replacementRange: NSRange(location: 0, length: 1)); draw(vpS)
+check(text(docS) == Array("étrocar ESTE texto\n".utf8) && docS.selection == .caret(2), "E6 pressão prolongada: é substitui o e digitado")
+
+// 5. Intervalo de substituição pedido durante a composição (o marcado inteiro e um caractere antes).
+vpS.applySelection(.caret(docS.byteLength - 1)); draw(vpS)
+vpS.setMarkedText("abc", selectedRange: NSRange(location: 3, length: 0), replacementRange: noRange)
+vpS.setMarkedText("X", selectedRange: NSRange(location: 1, length: 0), replacementRange: vpS.markedRange())
+check(text(docS) == Array("étrocar ESTE texto\n".utf8) && vpS.composition?.text == "X", "E6 setMarkedText trocando o próprio texto marcado")
+let m = vpS.markedRange()
+vpS.insertText("Y", replacementRange: NSRange(location: m.location - 1, length: m.length + 1)); draw(vpS)
+check(text(docS) == Array("étrocar ESTE textY\n".utf8), "E6 insertText trocando o texto marcado e um caractere antes dele")
+
+// 6. Um comando que o método de entrada não tratou confirma antes de agir; desfazer descarta.
+vpS.applySelection(.caret(0)); draw(vpS)
+vpS.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange)
+vpS.doCommand(by: #selector(NSResponder.moveRight(_:)))
+check(text(docS).starts(with: Array("かé".utf8)) && !vpS.hasMarkedText() && docS.selection == .caret("かé".utf8.count), "E6 comando durante a composição: confirma e depois move")
+let beforeUndoDiscard = text(docS)
+vpS.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange)
+vpS.undo(nil); draw(vpS)
+check(!vpS.hasMarkedText() && text(docS) != beforeUndoDiscard && !text(docS).contains(Array("に".utf8)), "E6 ⌘Z durante a composição descarta o texto marcado e desfaz a última unidade")
+wcS.window?.close()
+
+// 7. Salvar confirma o texto marcado (o arquivo recebe o que está na tela).
+let saveURL = write("ime-salvar.txt", Array("abc\n".utf8))
+let (wcSave, vpSave, docSave) = openController(saveURL)
+vpSave.applySelection(.caret(3))
+vpSave.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
+var savedOK = false
+wcSave.save { savedOK = $0 }
+check(savedOK && !vpSave.hasMarkedText() && (try? Data(contentsOf: saveURL)) == Data("abc日本\n".utf8) && !docSave.isModified, "E6 salvar confirma a composição e grava o texto")
+wcSave.window?.close()
+
+// 8. Linha longa com rolagem horizontal: o texto marcado e a janela de candidatos acompanham.
+let (wcL6, vpL6, docL6) = openController(write("ime-longa.txt", Array(("antes\n" + longE5 + "\ndepois\n").utf8)))
+let midL6 = 6 + characterBoundaries(longE5)[longE5.count / 2]
+vpL6.applySelection(.caret(midL6)); draw(vpL6)
+for _ in 0..<50 { vpL6.needsDisplay = true; draw(vpL6); if !vpL6.lastFrame.deferred { break } }
+vpL6.setMarkedText(clauses([("にほん", true)]), selectedRange: NSRange(location: 3, length: 0), replacementRange: noRange); draw(vpL6)
+let frL = vpL6.firstRect(forCharacterRange: vpL6.markedRange(), actualRange: nil)
+let visibleL = vpL6.window!.convertToScreen(vpL6.convert(vpL6.bounds, to: nil))
+let caretL = viewRect(vpL6, frL)
+check(visibleL.contains(NSPoint(x: frL.minX, y: frL.midY)) && visibleL.contains(NSPoint(x: frL.maxX, y: frL.midY)) && abs(caretL.minY - (vpL6.lineHeight - vpL6.frame.minY.truncatingRemainder(dividingBy: 1))) < vpL6.lineHeight,
+      "E6 linha longa com rolagem: firstRect do texto marcado visível na janela (\(Int(frL.minX))…\(Int(frL.maxX)))")
+check(vpL6.frame.minX > 1000, "E6 linha longa: a vista está rolada na horizontal (\(Int(vpL6.frame.minX)) pt)")
+vpL6.insertText("日本", replacementRange: noRange); draw(vpL6)
+var longConfirmed = Array(("antes\n" + longE5 + "\ndepois\n").utf8)
+longConfirmed.insert(contentsOf: Array("日本".utf8), at: midL6)
+check(text(docL6) == longConfirmed, "E6 linha longa: confirmação no ponto certo, bytes exatos")
+segmentsAgreeIn(vpL6, docL6, "E6 linha longa: segmentos depois da confirmação iguais a uma medição nova")
+wcL6.window?.close()
+
+// 9. Custo de uma atualização do texto marcado até o desenho (informativo).
+let (wcP6, vpP6, _) = openController(oneMiBForIME)
+vpP6.applySelection(.caret(4096 * 47 + 20)); draw(vpP6)
+var imeTimes: [Double] = []
+let kana = ["に", "にほ", "にほん", "にほんご", "日本語", "日本語を", "日本語をか", "日本語を書", "日本語を書く"]
+for round in 0..<40 {
+    for (i, k) in kana.enumerated() {
+        pump(1.0 / 60) // ritmo de digitação a 60 Hz, como no benchmark de teclas
+        let t = CACurrentMediaTime()
+        vpP6.setMarkedText(k, selectedRange: NSRange(location: k.utf16.count, length: 0), replacementRange: noRange)
+        draw(vpP6)
+        imeTimes.append(CACurrentMediaTime() - t)
+        _ = i
+    }
+    vpP6.insertText("日本語を書く", replacementRange: noRange)
+    if round % 10 == 9 { vpP6.undo(nil) }
+}
+imeTimes.sort()
+print(String(format: "     texto marcado → desenho, a 60 Hz (1 MiB, %d atualizações): p50 %.2f ms, p95 %.2f ms, p99 %.2f ms", imeTimes.count, imeTimes[imeTimes.count / 2] * 1000, imeTimes[imeTimes.count * 95 / 100] * 1000, imeTimes[imeTimes.count * 99 / 100] * 1000))
+wcP6.window?.close()
+
+print("\nE3+E4+E5+E6: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

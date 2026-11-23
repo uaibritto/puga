@@ -100,6 +100,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     /// "Salvar como…" (decisão do fundador).
     func save(completion: ((Bool) -> Void)?) {
         guard let doc = editorDocument else { completion?(false); return }
+        textView.viewport.commitComposition() // salvar confirma o texto marcado
         textView.viewport.endTyping() // o salvamento encerra o grupo de digitação
         do {
             report(try doc.save())
@@ -162,6 +163,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     /// Grava em `url` e passa a editar esse arquivo.
     func saveAs(url: URL, completion: ((Bool) -> Void)? = nil) {
         guard let doc = editorDocument else { completion?(false); return }
+        textView.viewport.commitComposition()
         textView.viewport.endTyping()
         do {
             report(try doc.saveAs(url: url))
@@ -287,6 +289,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
 extension DocumentWindowController {
     /// Fechar a janela nunca descarta alterações em silêncio.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        textView.viewport.commitComposition() // o texto marcado conta como alteração
         if closingConfirmed || !hasUnsavedChanges { return true }
         confirmUnsavedChanges { [weak self] proceed in
             guard proceed, let self else { return }

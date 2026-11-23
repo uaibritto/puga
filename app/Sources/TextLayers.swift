@@ -23,6 +23,7 @@ final class LineLayer: CALayer {
     enum Content: Equatable {
         case tile(TilePlan)
         case selection(SelectionPlan)
+        case underline(UnderlinePlan)
         case number(NumberPlan)
         case gutter(GutterPlan)
     }
@@ -63,6 +64,23 @@ final class LineLayer: CALayer {
         /// Linha de base dentro da camada (ascendente + folga de cima).
         var baseline: CGFloat
         var colors: Colors
+        var scale: CGFloat
+    }
+
+    /// Sublinhados dos segmentos do texto marcado (E6, R5), em coordenadas desta camada.
+    struct UnderlinePlan: Equatable {
+        struct Mark: Equatable {
+            var x1: CGFloat
+            var x2: CGFloat
+            var thick: Bool
+            var double: Bool
+            var color: CGColor
+        }
+        var marks: [Mark]
+        /// Posição (topo) e espessura do sublinhado simples.
+        var y: CGFloat
+        var thickness: CGFloat
+        var size: CGSize
         var scale: CGFloat
     }
 
@@ -134,6 +152,14 @@ final class LineLayer: CALayer {
                 let pts = run.positions.map { CGPoint(x: dx + $0.x, y: $0.y - p.baseline) }
                 CTFontDrawGlyphs(run.font, run.glyphs, pts, run.glyphs.count, ctx)
             }
+        case .underline(let p):
+            ctx.clear(CGRect(origin: .zero, size: p.size))
+            for m in p.marks {
+                ctx.setFillColor(m.color)
+                let t = m.thick ? 2 * p.thickness : p.thickness
+                ctx.fill(CGRect(x: m.x1, y: p.y, width: max(0, m.x2 - m.x1), height: t))
+                if m.double { ctx.fill(CGRect(x: m.x1, y: p.y + 2 * t, width: max(0, m.x2 - m.x1), height: t)) }
+            }
         case .selection(let p):
             ctx.clear(CGRect(origin: .zero, size: p.size))
             ctx.setFillColor(p.colors.selection)
@@ -177,7 +203,9 @@ extension TextViewport {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         guard let root = layer, textContainer.superlayer == nil else { return }
-        for l in [selectionContainer, textContainer, caretLayer, gutterLayer, numberContainer] { root.addSublayer(l) }
+        for l in [selectionContainer, textContainer, compositionLayer, caretLayer, gutterLayer, numberContainer] { root.addSublayer(l) }
+        compositionLayer.isOpaque = false
+        compositionLayer.isHidden = true
         gutterLayer.isOpaque = false
     }
 
@@ -318,6 +346,8 @@ extension TextViewport {
         let selLast = sel.isEmpty ? selFirst : doc.line(ofByte: sel.range.upperBound)
         let deadline = Date().addingTimeInterval(Self.measureBudget)
         var widest = knownTextWidth
+        // Linha da composição (texto marcado do método de entrada, E6).
+        let compGeom = compositionGeometry()
         var used = Set<Int>()
         used.reserveCapacity(lines.count)
         var usedTiles = Set<TileKey>()
@@ -332,7 +362,7 @@ extension TextViewport {
 
             // Caminho rápido: linha comum sem seleção, com a mesma CTLine, posição, faixa
             // de ladrilhos e cores do último ciclo, e número igual: nada muda na tela.
-            if let known = lineTiles[vl.index], let cached = lineCache[vl.index], known.signature.isSame(cached, y: y, ox0: ox0, first: tileFirst, colors: colorsVersion, scale: scale),
+            if compGeom?.line != vl.index, let known = lineTiles[vl.index], let cached = lineCache[vl.index], known.signature.isSame(cached, y: y, ox0: ox0, first: tileFirst, colors: colorsVersion, scale: scale),
                sel.isEmpty || !(selFirst...selLast).contains(vl.index),
                numberLayers[vl.index] != nil, lineNumbers[vl.index] == NumberSignature(y: y, gutterWidth: gutterWidth, colors: colorsVersion, scale: scale) {
                 usedTiles.formUnion(known.keys)
@@ -357,6 +387,11 @@ extension TextViewport {
                 pieces = [.init(line: line, x: 0)]
             } else {
                 (pieces, right) = segmentPieces(vl, doc: doc, from: base + CGFloat(tileFirst) * T, to: base + CGFloat(tileLast + 1) * T, deadline: deadline, widest: &widest, stats: &stats)
+            }
+
+            if let g = compGeom, g.line == vl.index {
+                pieces = compositionPieces(pieces, g)
+                right += g.delta
             }
 
             // Seleção (se passa do fim da linha, inclui meio avanço).
@@ -443,8 +478,19 @@ extension TextViewport {
         for (k, l) in numberLayers where !used.contains(k) { l.isHidden = true; numberPool.append(l); numberLayers[k] = nil }
         for (k, l) in selectionLayers where !selected.contains(k) { l.isHidden = true; selectionPool.append(l); selectionLayers[k] = nil }
 
-        // Cursor, à frente do texto e atrás da margem.
-        if sel.isEmpty, caretOn, window?.firstResponder === self, let vl = lineInfo[selFirst], visibleRange.contains(selFirst) {
+        // Texto marcado: sublinhados dos segmentos, à frente do texto.
+        updateCompositionLayer(compGeom, ox0: ox0, scrollY: scrollY, colors: colors, scale: scale)
+
+        // Cursor, à frente do texto e atrás da margem (na composição, dentro do texto marcado).
+        if let c = composition, let g = compGeom, visibleRange.contains(g.line) {
+            if caretOn, window?.firstResponder === self, let cx = compositionX(c.selected.location) {
+                caretLayer.frame = CGRect(x: floor(ox0 + cx), y: pixelRound(CGFloat(g.line) * lineHeight - scrollY, scale), width: 1.5, height: lineHeight)
+                caretLayer.backgroundColor = colors.text
+                caretLayer.isHidden = false
+            } else {
+                caretLayer.isHidden = true
+            }
+        } else if composition == nil, sel.isEmpty, caretOn, window?.firstResponder === self, let vl = lineInfo[selFirst], visibleRange.contains(selFirst) {
             let x = floor(ox0 + xOffset(line: vl, offset: sel.head - doc.lineStartByte(selFirst)))
             caretLayer.frame = CGRect(x: x, y: pixelRound(CGFloat(vl.index) * lineHeight - scrollY, scale), width: 1.5, height: lineHeight)
             caretLayer.backgroundColor = colors.text
@@ -468,6 +514,32 @@ extension TextViewport {
         if stats.deferred {
             DispatchQueue.main.async { [weak self] in self?.needsDisplay = true }
         }
+    }
+
+    /// Camada dos sublinhados do texto marcado: a linha inteira, redesenhada só quando os
+    /// segmentos, a posição ou as cores mudam.
+    private func updateCompositionLayer(_ g: CompositionGeometry?, ox0: CGFloat, scrollY: CGFloat, colors: LineLayer.Colors, scale: CGFloat) {
+        guard let g, let c = composition else {
+            compositionLayer.isHidden = true
+            compositionLayer.content = nil
+            return
+        }
+        let ct = font as CTFont
+        let thickness = max(1 / scale, CTFontGetUnderlineThickness(ct))
+        // Abaixo da linha de base (no Core Text a posição é negativa para baixo).
+        let y = ascent - CTFontGetUnderlinePosition(ct) - thickness / 2
+        var marks: [LineLayer.UnderlinePlan.Mark] = []
+        for (i, clause) in c.clauses.enumerated() {
+            guard let a = compositionX(clause.range.location), let b = compositionX(NSMaxRange(clause.range)) else { continue }
+            var x1 = ox0 + min(a, b), x2 = ox0 + max(a, b)
+            // Pequeno intervalo entre segmentos vizinhos, como no NSTextView.
+            if i > 0 { x1 += 1 }
+            if i < c.clauses.count - 1 { x2 -= 1 }
+            marks.append(.init(x1: x1, x2: x2, thick: clause.thick, double: clause.double, color: clause.color ?? colors.text))
+        }
+        let size = CGSize(width: bounds.width, height: lineHeight)
+        let plan = LineLayer.UnderlinePlan(marks: marks, y: y, thickness: thickness, size: size, scale: scale)
+        compositionLayer.update(.underline(plan), frame: CGRect(origin: CGPoint(x: 0, y: pixelRound(CGFloat(g.line) * lineHeight - scrollY, scale)), size: size), scale: scale)
     }
 
     /// Linhas visíveis: as que estão em cache e, do núcleo, só as que faltam (em blocos

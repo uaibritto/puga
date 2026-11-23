@@ -38,6 +38,12 @@
   - **Fidelidade:** um teste compara pixel a pixel a tela com um desenho de referência independente (um contexto por etapa, composição nova a partir do texto do núcleo), com tolerância de 1 nível de cor.
 - **R4, destaque preservado:** os estilos chegam do núcleo por linha visível, em UTF-16 (ADR 0004). Durante a composição, os estilos anteriores são mantidos deslocados até o resultado novo chegar.
 - **R5, método de entrada:** os segmentos e sublinhados vêm dos atributos de `setMarkedText`, com o segmento ativo em destaque. O `firstRect` usa a geometria dos segmentos (seção 4) e o deslocamento horizontal (seção 3), para a janela de candidatos ficar junto ao cursor também em linhas longas.
+  - **Implementação (bloco 3, E6):** `app/Sources/TextComposition.swift`.
+    - **Fora do núcleo:** o texto marcado fica fora do núcleo até ser confirmado, como na PoC-1. A view desenha a linha do cursor com o texto marcado inserido (a linha inteira, ou o segmento de uma linha longa, com os seguintes deslocados). Ela responde ao método de entrada em coordenadas virtuais: o documento com o texto marcado.
+    - **Sublinhados:** cada segmento (`NSMarkedClauseSegment`) tem o seu, numa camada própria; o ativo é grosso, e a cor e o estilo duplo vêm dos atributos.
+    - **Desfazer:** a composição inteira é uma unidade, incluindo a seleção substituída no início. Cancelar não deixa rastro.
+    - **Confirmação:** um clique, salvar, fechar, sair, perder o foco, copiar, recortar, colar, selecionar tudo e qualquer comando não tratado pelo método de entrada confirmam o texto marcado. Desfazer e refazer o descartam.
+  - **R4:** o app ainda não tem destaque de sintaxe; a regra de manter os estilos deslocados durante a composição se aplica quando o destaque entrar.
 
 ## 6. Acessibilidade
 
