@@ -29,6 +29,59 @@
                 <string>public.plain-text</string>
                 <string>public.source-code</string>
                 <string>public.script</string>
+                <!-- O Dock não aceita um tipo só por herança: os tipos de código mais
+                     comuns vão declarados um a um. -->
+                <string>public.swift-source</string>
+                <string>public.c-source</string>
+                <string>public.c-header</string>
+                <string>public.c-plus-plus-source</string>
+                <string>public.c-plus-plus-header</string>
+                <string>public.objective-c-source</string>
+                <string>public.shell-script</string>
+                <string>public.python-script</string>
+                <string>public.ruby-script</string>
+                <string>public.perl-script</string>
+                <string>public.make-source</string>
+                <string>com.netscape.javascript-source</string>
+                <string>com.microsoft.typescript</string>
+                <string>public.json</string>
+                <string>public.yaml</string>
+                <string>public.toml</string>
+                <string>public.xml</string>
+                <string>public.css</string>
+                <string>public.html</string>
+                <string>net.daringfireball.markdown</string>
+                <string>public.log</string>
+                <string>public.comma-separated-values-text</string>
+                <string>public.tab-separated-values-text</string>
+            </array>
+        </dict>
+        <!-- Extensões de código sem tipo de texto no sistema: .rs e .go não têm tipo
+             declarado, e .ts é registrado como vídeo (MPEG-2). Declarar pela extensão
+             evita reivindicar o tipo de vídeo. -->
+        <dict>
+            <key>CFBundleTypeName</key><string>Código-fonte</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>ts</string>
+                <string>mts</string>
+                <string>cts</string>
+                <string>rs</string>
+                <string>go</string>
+                <string>kt</string>
+                <string>kts</string>
+                <string>zig</string>
+                <string>lua</string>
+                <string>ini</string>
+                <string>conf</string>
+                <string>cfg</string>
+                <string>env</string>
+                <string>lock</string>
+                <string>gradle</string>
+                <string>proto</string>
+                <string>sql</string>
             </array>
         </dict>
     </array>
