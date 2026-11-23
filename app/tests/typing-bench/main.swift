@@ -129,6 +129,7 @@ if want("decomp") {
         time("lineCount") { _ = doc.lineCount }
         time("visibleLines(60)") { _ = doc.visibleLines(first: 1000, count: 60) }
         time("selection") { _ = doc.selection }
+        time("notificações de acessibilidade") { vp.accessibilityEdit(.typing, "a"); vp.postValueChanged() }
         time("insertText completo") { vp.insertText("y", replacementRange: NSRange(location: NSNotFound, length: 0)) }
         var ch: EditChange?
         time("replaceSelection (sem didEdit)") { ch = doc.replaceSelection(with: "z") }

@@ -110,6 +110,12 @@ final class TextViewport: NSView {
     var compositionCache: CompositionGeometry?
     var compositionVersion = 0
     let compositionLayer = LineLayer()
+
+    // Acessibilidade (E7, TextAccessibility.swift).
+    var pendingAccessibilityMove: AccessibilityMove?
+    var pendingAccessibilityEdit: AccessibilityEdit?
+    /// Observa as notificações enviadas (testes).
+    var accessibilityLog: ((NSAccessibility.Notification, [String: Any]) -> Void)?
     var colorsVersion = 0
     var segmentCache: [SegmentKey: CTLine] = [:]
     var segmented: [Int: SegmentedLine] = [:]
@@ -353,62 +359,5 @@ final class TextViewport: NSView {
         super.viewDidChangeEffectiveAppearance()
         cachedColors = nil
         needsDisplay = true
-    }
-
-    // MARK: Acessibilidade básica (RENDERING.md §6): somente leitura, sob demanda
-
-    private var visibleLineRange: ClosedRange<Int>? {
-        guard let doc = document, doc.lineCount > 0 else { return nil }
-        let first = max(0, Int(floor(frame.minY / lineHeight)))
-        let last = min(doc.lineCount - 1, Int(ceil(frame.maxY / lineHeight)))
-        return first <= last ? first...last : nil
-    }
-
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
-    override func accessibilityRoleDescription() -> String? { NSAccessibility.Role.textArea.description(with: nil) }
-    override func accessibilityLabel() -> String? { "Texto do documento, somente leitura" }
-
-    override func accessibilityNumberOfCharacters() -> Int { document?.utf16Length ?? 0 }
-
-    override func accessibilityVisibleCharacterRange() -> NSRange {
-        guard let doc = document, let lines = visibleLineRange, let start = doc.lineUTF16Start(lines.lowerBound) else { return NSRange(location: 0, length: 0) }
-        let end = doc.lineUTF16Start(lines.upperBound + 1) ?? doc.utf16Length
-        return NSRange(location: start, length: end - start)
-    }
-
-    /// Só o texto visível: o documento inteiro nunca é montado como texto.
-    override func accessibilityValue() -> Any? {
-        accessibilityString(for: accessibilityVisibleCharacterRange())
-    }
-
-    override func accessibilitySelectedTextRange() -> NSRange {
-        NSRange(location: accessibilityVisibleCharacterRange().location, length: 0)
-    }
-
-    override func accessibilityLine(for index: Int) -> Int { document?.line(forUTF16: index) ?? 0 }
-
-    /// Intervalo da linha, com o terminador (como no `NSTextView`).
-    override func accessibilityRange(forLine line: Int) -> NSRange {
-        guard let doc = document, let start = doc.lineUTF16Start(line) else { return NSRange(location: NSNotFound, length: 0) }
-        let end = doc.lineUTF16Start(line + 1) ?? doc.utf16Length
-        return NSRange(location: start, length: end - start)
-    }
-
-    override func accessibilityString(for range: NSRange) -> String? {
-        document?.text(utf16Range: range)
-    }
-
-    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
-        accessibilityString(for: range).map { NSAttributedString(string: $0) }
-    }
-
-    /// Retângulo na tela da linha que contém o início do intervalo (precisão de linha
-    /// no bloco 2; precisão de caractere vem com o cursor, no bloco de edição).
-    override func accessibilityFrame(for range: NSRange) -> NSRect {
-        guard let doc = document, let window else { return .zero }
-        let line = doc.line(forUTF16: range.location)
-        let rect = NSRect(x: gutterWidth, y: CGFloat(line) * lineHeight - frame.minY, width: bounds.width - gutterWidth, height: lineHeight)
-        return window.convertToScreen(convert(rect, to: nil))
     }
 }

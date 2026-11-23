@@ -49,6 +49,13 @@
 
 - **Bloco 2 (básica):** a superfície é uma área de texto **somente leitura** para o VoiceOver, que lê as linhas visíveis. São expostos o número de caracteres, o intervalo visível, o texto de um intervalo, a linha de um índice, o intervalo de uma linha e os limites na tela de um intervalo visível. Tudo é consultado ao núcleo sob demanda, sem montar o documento inteiro como texto.
 - **Bloco de edição:** a bateria completa da PoC-1 (R6), com cursor, seleção e linhas longas.
+  - **Implementação (bloco 3, E7):** `app/Sources/TextAccessibility.swift`.
+    - **Expõe:** área de texto editável, com cursor e seleção (leitura e escrita, ajustados a limites de caractere), texto selecionado (leitura e substituição como uma unidade de desfazer) e linha do cursor.
+    - **Por índice e por ponto:** caractere (grafema) por índice e por ponto, calculado numa janela de texto em volta do índice; estilo único.
+    - **Limites na tela:** precisão de caractere, também em linhas longas, pelos segmentos.
+    - **Notificações:** valor e seleção alterados, com as informações de movimento e edição que o NSTextView e o WebKit enviam ao VoiceOver (granularidade, direção, tipo de edição e texto). Essas chaves não têm constante pública no AppKit e são usadas pelo nome.
+    - **Mantido do bloco 2:** o `AXValue` continua sendo o texto visível; o documento inteiro não é montado.
+  - **Bateria:** `app/tests/run-accessibility-tests.sh`, sucessora da PoC-1 (AX, NAV, SEL, LL, mais 100 MiB e método de entrada). Usa a API de acessibilidade do sistema no próprio processo e precisa da permissão de acessibilidade para quem a executa.
 
 ## 7. Critérios do bloco 2
 

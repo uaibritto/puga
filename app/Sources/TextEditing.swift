@@ -146,6 +146,7 @@ extension TextViewport {
         restartBlink()
         scrollCaretToVisible()
         needsDisplay = true
+        postSelectionChanged(extend: !s.isEmpty)
     }
 
     private func move(to p: Int, extend: Bool, keepGoal: Bool = false) {
@@ -157,6 +158,7 @@ extension TextViewport {
     /// Enter, Tab, método de entrada).
     func insert(_ text: String) {
         guard let doc = document else { return }
+        if pendingAccessibilityEdit == nil { accessibilityEdit(.insert, text) }
         endTyping()
         didEdit(doc.replaceSelection(with: text))
     }
@@ -168,6 +170,7 @@ extension TextViewport {
         // Apagar a seleção atual mantém a direção dela (âncora e cabeça), para que o
         // ⌘Z restaure a seleção exatamente como estava (inclusive invertida).
         if doc.selection.range != r { doc.setSelection(TextSelection(anchor: r.lowerBound, head: r.upperBound)) }
+        if pendingAccessibilityEdit == nil { accessibilityEdit(.delete, r.count <= 16 * 1024 ? doc.text(byteRange: r) : "") }
         didEdit(doc.replaceSelection(with: ""))
     }
 
@@ -197,6 +200,7 @@ extension TextViewport {
         guard let doc = document, !text.isEmpty else { return }
         let s = doc.selection
         joinTyping(.inserting, at: s.head, startsWord: text.first.map(Self.isWord) ?? false, selectionEmpty: s.isEmpty)
+        accessibilityEdit(.typing, text)
         let change = doc.replaceSelection(with: text)
         coalescing?.lastTime = clock()
         coalescing?.expectedHead = doc.selection.head
@@ -209,6 +213,7 @@ extension TextViewport {
         guard let doc = document, !r.isEmpty else { return }
         joinTyping(.deleting, at: doc.selection.head, startsWord: false, selectionEmpty: doc.selection.isEmpty)
         doc.setSelection(TextSelection(anchor: r.lowerBound, head: r.upperBound))
+        accessibilityEdit(.delete, doc.text(byteRange: r))
         let change = doc.replaceSelection(with: "")
         coalescing?.lastTime = clock()
         coalescing?.expectedHead = doc.selection.head
@@ -300,6 +305,7 @@ extension TextViewport {
         // As camadas comparam o plano de cada linha: só as que mudaram são redesenhadas.
         needsDisplay = true
         onChange?()
+        postValueChanged()
     }
 
     // MARK: Cursor piscante
@@ -348,22 +354,22 @@ extension TextViewport {
 
     private var head: Int { document?.selection.head ?? 0 }
 
-    @objc override func moveLeft(_ sender: Any?) {
+    @objc override func moveLeft(_ sender: Any?) { accessibilityMove(.character, .previous);
         guard let doc = document else { return }
         let s = doc.selection
         move(to: s.isEmpty ? doc.positionLeft(of: s.head) : s.range.lowerBound, extend: false)
     }
-    @objc override func moveRight(_ sender: Any?) {
+    @objc override func moveRight(_ sender: Any?) { accessibilityMove(.character, .next);
         guard let doc = document else { return }
         let s = doc.selection
         move(to: s.isEmpty ? doc.positionRight(of: s.head) : s.range.upperBound, extend: false)
     }
-    @objc override func moveLeftAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.positionLeft(of: head), extend: true) } }
-    @objc override func moveRightAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.positionRight(of: head), extend: true) } }
-    @objc override func moveWordLeft(_ sender: Any?) { if let d = document { move(to: d.wordLeft(of: head), extend: false) } }
-    @objc override func moveWordRight(_ sender: Any?) { if let d = document { move(to: d.wordRight(of: head), extend: false) } }
-    @objc override func moveWordLeftAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.wordLeft(of: head), extend: true) } }
-    @objc override func moveWordRightAndModifySelection(_ sender: Any?) { if let d = document { move(to: d.wordRight(of: head), extend: true) } }
+    @objc override func moveLeftAndModifySelection(_ sender: Any?) { accessibilityMove(.character, .previous); if let d = document { move(to: d.positionLeft(of: head), extend: true) } }
+    @objc override func moveRightAndModifySelection(_ sender: Any?) { accessibilityMove(.character, .next); if let d = document { move(to: d.positionRight(of: head), extend: true) } }
+    @objc override func moveWordLeft(_ sender: Any?) { accessibilityMove(.word, .previous); if let d = document { move(to: d.wordLeft(of: head), extend: false) } }
+    @objc override func moveWordRight(_ sender: Any?) { accessibilityMove(.word, .next); if let d = document { move(to: d.wordRight(of: head), extend: false) } }
+    @objc override func moveWordLeftAndModifySelection(_ sender: Any?) { accessibilityMove(.word, .previous); if let d = document { move(to: d.wordLeft(of: head), extend: true) } }
+    @objc override func moveWordRightAndModifySelection(_ sender: Any?) { accessibilityMove(.word, .next); if let d = document { move(to: d.wordRight(of: head), extend: true) } }
 
     private func lineBounds(_ p: Int) -> (start: Int, end: Int) {
         guard let doc = document else { return (0, 0) }
@@ -371,21 +377,21 @@ extension TextViewport {
         let start = doc.lineStartByte(l)
         return (start, start + doc.lineContentLength(l))
     }
-    @objc override func moveToBeginningOfLine(_ sender: Any?) { move(to: lineBounds(head).start, extend: false) }
-    @objc override func moveToEndOfLine(_ sender: Any?) { move(to: lineBounds(head).end, extend: false) }
+    @objc override func moveToBeginningOfLine(_ sender: Any?) { accessibilityMove(.line, .beginning); move(to: lineBounds(head).start, extend: false) }
+    @objc override func moveToEndOfLine(_ sender: Any?) { accessibilityMove(.line, .end); move(to: lineBounds(head).end, extend: false) }
     @objc override func moveToLeftEndOfLine(_ sender: Any?) { moveToBeginningOfLine(sender) }
     @objc override func moveToRightEndOfLine(_ sender: Any?) { moveToEndOfLine(sender) }
-    @objc override func moveToBeginningOfLineAndModifySelection(_ sender: Any?) { move(to: lineBounds(head).start, extend: true) }
-    @objc override func moveToEndOfLineAndModifySelection(_ sender: Any?) { move(to: lineBounds(head).end, extend: true) }
+    @objc override func moveToBeginningOfLineAndModifySelection(_ sender: Any?) { accessibilityMove(.line, .beginning); move(to: lineBounds(head).start, extend: true) }
+    @objc override func moveToEndOfLineAndModifySelection(_ sender: Any?) { accessibilityMove(.line, .end); move(to: lineBounds(head).end, extend: true) }
     @objc override func moveToLeftEndOfLineAndModifySelection(_ sender: Any?) { moveToBeginningOfLineAndModifySelection(sender) }
     @objc override func moveToRightEndOfLineAndModifySelection(_ sender: Any?) { moveToEndOfLineAndModifySelection(sender) }
     /// Home e End: início e fim da linha (como nos editores de código; escolha reversível).
     @objc override func scrollToBeginningOfDocument(_ sender: Any?) { moveToBeginningOfLine(sender) }
     @objc override func scrollToEndOfDocument(_ sender: Any?) { moveToEndOfLine(sender) }
-    @objc override func moveToBeginningOfDocument(_ sender: Any?) { move(to: 0, extend: false) }
-    @objc override func moveToEndOfDocument(_ sender: Any?) { move(to: document?.byteLength ?? 0, extend: false) }
-    @objc override func moveToBeginningOfDocumentAndModifySelection(_ sender: Any?) { move(to: 0, extend: true) }
-    @objc override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { move(to: document?.byteLength ?? 0, extend: true) }
+    @objc override func moveToBeginningOfDocument(_ sender: Any?) { accessibilityMove(.document, .beginning); move(to: 0, extend: false) }
+    @objc override func moveToEndOfDocument(_ sender: Any?) { accessibilityMove(.document, .end); move(to: document?.byteLength ?? 0, extend: false) }
+    @objc override func moveToBeginningOfDocumentAndModifySelection(_ sender: Any?) { accessibilityMove(.document, .beginning); move(to: 0, extend: true) }
+    @objc override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { accessibilityMove(.document, .end); move(to: document?.byteLength ?? 0, extend: true) }
 
     private func vertical(_ delta: Int, extend: Bool) {
         guard let doc = document else { return }
@@ -398,13 +404,14 @@ extension TextViewport {
         if goalX == nil, let vl = doc.visibleLines(first: line, count: 1).first { goalX = xOffset(line: vl, offset: from - vl.startByte) }
         move(to: position(inLine: target, x: goalX ?? 0), extend: extend, keepGoal: true)
     }
-    @objc override func moveUp(_ sender: Any?) { vertical(-1, extend: false) }
-    @objc override func moveDown(_ sender: Any?) { vertical(1, extend: false) }
-    @objc override func moveUpAndModifySelection(_ sender: Any?) { vertical(-1, extend: true) }
-    @objc override func moveDownAndModifySelection(_ sender: Any?) { vertical(1, extend: true) }
+    @objc override func moveUp(_ sender: Any?) { accessibilityMove(.line, .previous); vertical(-1, extend: false) }
+    @objc override func moveDown(_ sender: Any?) { accessibilityMove(.line, .next); vertical(1, extend: false) }
+    @objc override func moveUpAndModifySelection(_ sender: Any?) { accessibilityMove(.line, .previous); vertical(-1, extend: true) }
+    @objc override func moveDownAndModifySelection(_ sender: Any?) { accessibilityMove(.line, .next); vertical(1, extend: true) }
 
     @objc override func selectAll(_ sender: Any?) {
         commitComposition()
+        accessibilityMove(.all, .unknown)
         guard let doc = document else { return }
         applySelection(TextSelection(anchor: 0, head: doc.byteLength))
     }
@@ -451,6 +458,7 @@ extension TextViewport {
         commitComposition()
         guard let doc = document, !doc.selection.isEmpty else { return }
         copy(sender)
+        accessibilityEdit(.cut, doc.text(byteRange: doc.selection.range))
         delete(doc.selection.range)
     }
 
@@ -468,6 +476,7 @@ extension TextViewport {
             return
         }
         guard !text.isEmpty else { return }
+        accessibilityEdit(.paste, text)
         insert(text)
     }
 

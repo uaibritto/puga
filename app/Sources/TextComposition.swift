@@ -213,6 +213,7 @@ extension TextViewport {
         compositionCache = nil
         if let text, !text.isEmpty || !target.isEmpty {
             doc.setSelection(TextSelection(anchor: target.lowerBound, head: target.upperBound))
+            accessibilityEdit(.insert, text)
             didEdit(doc.replaceSelection(with: text))
         } else {
             refreshComposition()
