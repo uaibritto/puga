@@ -8,6 +8,8 @@
 // - Abrir com uma janela "Sem título" intocada na frente reaproveita essa janela.
 // - Arquivos recentes: a lista pública do NSDocumentController (a mesma do Dock), sem
 //   NSDocument.
+// - Bloco 4, D2: cada janela tem uma cópia de recuperação (Recovery.swift); ao abrir,
+//   as cópias deixadas por uma falha são restauradas, cada uma na própria janela.
 
 import AppKit
 
@@ -35,15 +37,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     let recentMenu = NSMenu(title: "Abrir recente")
 
+    /// Pasta das cópias de recuperação (injetável nos testes, antes do lançamento).
+    var recoveryDirectory = RecoveryStore.defaultDirectory
+    /// Pausa e intervalo máximo da cópia de recuperação (testes).
+    var recoveryDelays: (idle: TimeInterval, max: TimeInterval) = (2, 30)
+    private(set) var recoveryStore: RecoveryStore?
+    /// Esta instância cuida das cópias deixadas por uma falha (bloqueio obtido).
+    private(set) var ownsRecovery = false
+
     // MARK: Ciclo do aplicativo
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMenu()
+        startRecovery()
+        restoreRecoveredDocuments()
+        // Ao voltar ao app, confere os arquivos abertos (além dos eventos do sistema).
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.controllers.forEach { $0.checkDisk() } }
+        }
         NSApp.activate()
     }
 
-    /// Sem arquivos para abrir no lançamento: um documento novo.
-    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { true }
+    /// Prepara a pasta de recuperação (0700, fora do backup) e tenta o bloqueio.
+    func startRecovery() {
+        let store = RecoveryStore(directory: recoveryDirectory)
+        ownsRecovery = store.prepare()
+        recoveryStore = store
+    }
+
+    /// Restaura as cópias deixadas por uma falha, cada uma na própria janela, marcadas
+    /// como não salvas, com a faixa "Recuperado após falha". Devolve as janelas.
+    @discardableResult
+    func restoreRecoveredDocuments() -> [DocumentWindowController] {
+        guard let store = recoveryStore else { return [] }
+        if let reason = store.unavailableReason {
+            let a = NSAlert()
+            a.messageText = "A recuperação após falha está desativada."
+            a.informativeText = "A pasta de recuperação não pôde ser usada com segurança: \(reason)."
+            presentAlert(a)
+            return []
+        }
+        guard ownsRecovery else { return [] } // outra instância do Orka cuida delas
+        let scan = store.scan()
+        var restored: [DocumentWindowController] = []
+        for r in scan.recovered {
+            let wc = makeController(recoveryID: r.id)
+            wc.loadRecovered(r)
+            wc.window?.makeKeyAndOrderFront(nil)
+            restored.append(wc)
+        }
+        if !scan.damaged.isEmpty {
+            let a = NSAlert()
+            a.messageText = scan.damaged.count == 1
+                ? "Uma cópia de recuperação estava danificada e não foi restaurada."
+                : "\(scan.damaged.count) cópias de recuperação estavam danificadas e não foram restauradas."
+            a.informativeText = "Para não abrir texto incompleto, elas não foram usadas. Foram guardadas, sem alteração, em “\(store.damagedDirectory.path)”."
+            presentAlert(a)
+        }
+        return restored
+    }
+
+    /// Sem arquivos para abrir no lançamento: um documento novo (se nada foi restaurado).
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { controllers.isEmpty }
 
     func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
         newDocument()
@@ -57,6 +112,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// Saída normal: as cópias de documentos salvos ou descartados são apagadas, e a
+    /// fila de gravação termina antes do fim do processo.
+    func applicationWillTerminate(_ notification: Notification) {
+        for wc in controllers {
+            if wc.hasUnsavedChanges { wc.recovery?.flush() } else { wc.recovery?.discard() }
+        }
+        recoveryStore?.queue.sync {}
     }
 
     /// Sair nunca descarta alterações em silêncio: pergunta documento a documento;
@@ -82,9 +146,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Documentos
 
     /// Janela nova para `doc` (em cascata a partir da janela da frente).
-    private func makeController() -> DocumentWindowController {
+    private func makeController(recoveryID: String? = nil) -> DocumentWindowController {
         let previous = NSApp.keyWindow ?? controllers.last?.window
         let wc = DocumentWindowController()
+        if let store = recoveryStore {
+            let tracker = RecoveryTracker(id: recoveryID ?? UUID().uuidString, store: store)
+            tracker.idleDelay = recoveryDelays.idle
+            tracker.maxDelay = recoveryDelays.max
+            wc.recovery = tracker
+        }
         if let previous, let window = wc.window {
             window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX, y: previous.frame.maxY)))
         }

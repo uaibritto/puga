@@ -122,6 +122,11 @@ impl EditState {
     pub(crate) fn mark_saved(&mut self) {
         self.saved_id = self.current_id();
     }
+    /// O texto atual não corresponde a nenhum estado salvo (documento recuperado após
+    /// falha, D2): fica modificado até salvar, mesmo sem histórico de desfazer.
+    pub(crate) fn mark_unsaved(&mut self) {
+        self.saved_id = u64::MAX;
+    }
 }
 
 impl Document {

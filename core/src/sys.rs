@@ -35,6 +35,13 @@ unsafe extern "C" {
     fn listxattr(path: *const c_char, namebuf: *mut c_char, size: usize, options: c_int) -> isize;
     fn getxattr(path: *const c_char, name: *const c_char, value: *mut c_void, size: usize, position: u32, options: c_int) -> isize;
     fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
+    fn geteuid() -> u32;
+}
+
+/// Usuário efetivo do processo (dono esperado da pasta de recuperação, D2).
+pub(crate) fn current_uid() -> u32 {
+    // SAFETY: sem argumentos, sempre bem-sucedida.
+    unsafe { geteuid() }
 }
 
 /// Nomes dos atributos estendidos de `path` (sem seguir symlink).

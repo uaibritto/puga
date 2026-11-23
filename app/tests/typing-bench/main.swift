@@ -29,12 +29,20 @@ func pct(_ v: [Double]) -> String {
     return String(format: "p50 %6.2f  p95 %6.2f  p99 %6.2f  máx %6.2f ms", at(0.5), at(0.95), at(0.99), s.last! * 1000)
 }
 
+let benchStore = RecoveryStore(directory: dir.appendingPathComponent("Recovery"))
+_ = benchStore.prepare()
+
 struct Sample { var edit = 0.0, draw = 0.0, commit = 0.0; var total: Double { edit + draw + commit }; var lines = 0, segments = 0, measured = 0, drawn = 0 }
 
 @MainActor
 func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 300, text: String = "abcdefghij klmnopqrst ") {
     guard want(name) else { return }
     let wc = DocumentWindowController()
+    // D2: com a cópia de recuperação ligada, como no app. ORKA_BENCH_RECOVERY_MAX
+    // encurta o intervalo máximo (padrão 30 s) para gravar durante a medição.
+    let tracker = RecoveryTracker(store: benchStore)
+    if let m = ProcessInfo.processInfo.environment["ORKA_BENCH_RECOVERY_MAX"].flatMap(Double.init) { tracker.maxDelay = m }
+    wc.recovery = tracker
     wc.open(url: url)
     let vp = wc.textView.viewport
     wc.window?.makeKeyAndOrderFront(nil)
@@ -76,6 +84,9 @@ func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 3
     if !full.isEmpty { print("    quadros completos (\(full.count)) \(pct(full.map(\.total)))") }
     let avg = { (k: KeyPath<Sample, Int>) in Double(samples.map { $0[keyPath: k] }.reduce(0, +)) / Double(samples.count) }
     print(String(format: "    por quadro: %.1f linhas desenhadas, %.1f linhas compostas, %.1f segmentos compostos, %.1f segmentos medidos", avg(\.drawn), avg(\.lines), avg(\.segments), avg(\.measured)))
+    print("    cópias de recuperação gravadas durante a medição: \(tracker.completedWrites.count)")
+    tracker.discard()
+    benchStore.queue.sync {}
     wc.window?.close()
 }
 

@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orka_core::{
-    Document, DocumentInfo, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, Rounding, SaveError, SaveReport,
-    SaveStage, Selection, Viewport, ViewportError,
+    DiskStatus, Document, DocumentInfo, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, RecoveryError,
+    RecoverySnapshot, Rounding, SaveError, SaveReport, SaveStage, Selection, Viewport, ViewportError,
 };
 
 uniffi::setup_scaffolding!();
@@ -334,6 +334,115 @@ impl From<DocumentInfo> for DocumentSummary {
     }
 }
 
+// ───────────── recuperação e alteração externa (bloco 4, D2) ─────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum RecoveryFailure {
+    Unsafe { reason: String },
+    Corrupt { reason: String },
+    NoSpace,
+    Io { message: String },
+}
+
+impl std::fmt::Display for RecoveryFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for RecoveryFailure {}
+
+impl From<RecoveryError> for RecoveryFailure {
+    fn from(e: RecoveryError) -> Self {
+        match e {
+            RecoveryError::Unsafe { reason } => Self::Unsafe { reason },
+            RecoveryError::Corrupt { reason } => Self::Corrupt { reason },
+            RecoveryError::NoSpace => Self::NoSpace,
+            RecoveryError::Io { message } => Self::Io { message },
+        }
+    }
+}
+
+/// Situação do arquivo em disco.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DiskCheck {
+    Unchanged,
+    Modified { reason: String },
+    Missing,
+    Unreadable { message: String },
+}
+
+impl From<DiskStatus> for DiskCheck {
+    fn from(s: DiskStatus) -> Self {
+        match s {
+            DiskStatus::Unchanged => Self::Unchanged,
+            DiskStatus::Modified { reason } => Self::Modified { reason },
+            DiskStatus::Missing => Self::Missing,
+            DiskStatus::Unreadable { message } => Self::Unreadable { message },
+        }
+    }
+}
+
+/// Cópia instantânea de um documento para a recuperação. Imutável: pode ser gravada
+/// em outra thread enquanto o documento continua sendo editado.
+#[derive(uniffi::Object)]
+pub struct RecoveryCopy {
+    inner: RecoverySnapshot,
+}
+
+#[uniffi::export]
+impl RecoveryCopy {
+    /// Grava a cópia em `dir` com o nome do documento `id` (gravação atômica).
+    pub fn write(&self, dir: String, id: String, label: String) -> Result<(), RecoveryFailure> {
+        self.inner.write(Path::new(&dir), &id, &label)?;
+        Ok(())
+    }
+}
+
+/// Documento lido de uma cópia de recuperação.
+#[derive(uniffi::Record)]
+pub struct RecoveredFile {
+    pub document: Arc<CoreDocument>,
+    pub id: String,
+    pub label: String,
+    pub untitled: bool,
+    pub path: String,
+    pub created_unix_ms: u64,
+    pub original_changed: bool,
+}
+
+/// Lê e valida uma cópia de recuperação.
+#[uniffi::export]
+pub fn read_recovery_file(path: String) -> Result<RecoveredFile, RecoveryFailure> {
+    let r = orka_core::read_recovery(Path::new(&path))?;
+    Ok(RecoveredFile {
+        document: Arc::new(CoreDocument { inner: Mutex::new(r.document) }),
+        id: r.id,
+        label: r.label,
+        untitled: r.untitled,
+        path: r.target.to_string_lossy().into_owned(),
+        created_unix_ms: r.created_ms,
+        original_changed: r.original_changed,
+    })
+}
+
+/// Cria e confere a pasta de recuperação (dono, 0700, sem link simbólico).
+#[uniffi::export]
+pub fn prepare_recovery_directory(dir: String) -> Result<(), RecoveryFailure> {
+    Ok(orka_core::prepare_recovery_dir(Path::new(&dir))?)
+}
+
+/// Nome de um temporário de gravação interrompida (removível).
+#[uniffi::export]
+pub fn is_recovery_temp_name(name: String) -> bool {
+    orka_core::is_recovery_temp(&name)
+}
+
+/// Extensão das cópias de recuperação.
+#[uniffi::export]
+pub fn recovery_file_extension() -> String {
+    orka_core::RECOVERY_EXTENSION.to_string()
+}
+
 // ───────────── objeto exportado ─────────────
 
 /// Documento aberto. O UniFFI compartilha objetos por `Arc` com métodos `&self`,
@@ -388,6 +497,23 @@ impl CoreDocument {
     /// "Salvar como…": grava em `path` e passa a editar esse arquivo.
     pub fn save_as(&self, path: String) -> Result<SaveOutcome, SaveFailure> {
         Ok(self.doc().save_as(std::path::Path::new(&path))?.into())
+    }
+
+    /// Cópia instantânea para a recuperação após falha (D2): barata; gravar é caro e
+    /// pode rodar em outra thread.
+    pub fn recovery_copy(&self) -> Arc<RecoveryCopy> {
+        Arc::new(RecoveryCopy { inner: self.doc().recovery_snapshot() })
+    }
+
+    /// O arquivo em disco mudou fora do Orka? Só lê.
+    pub fn disk_status(&self) -> DiskCheck {
+        self.doc().disk_status().into()
+    }
+
+    /// "Manter minha versão": a versão atual do disco passa a ser a conhecida; o texto
+    /// do editor não muda e continua não salvo. Nada é gravado.
+    pub fn adopt_disk_version(&self) -> Result<(), OpenFailure> {
+        Ok(self.doc().adopt_disk_version()?)
     }
 
     /// Total de linhas exibidas (quebras + 1).
@@ -553,6 +679,49 @@ mod fault_injection {
         }
         fn fsync_dir(&self, dir: &Path) -> io::Result<()> {
             if self.0 == InjectedFault::DirectorySyncFails { Err(io::Error::other("falha injetada")) } else { RealSys.fsync_dir(dir) }
+        }
+    }
+
+    /// Falha simulada na gravação da cópia de recuperação (D2).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+    pub enum InjectedRecoveryFault {
+        NoSpace,
+        WriteFails,
+        RenameFails,
+    }
+
+    struct RecoveryFaultSys(InjectedRecoveryFault);
+
+    impl Sys for RecoveryFaultSys {
+        fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+            match self.0 {
+                InjectedRecoveryFault::NoSpace => Err(io::Error::from_raw_os_error(28)),
+                InjectedRecoveryFault::WriteFails => Err(io::Error::other("falha injetada")),
+                InjectedRecoveryFault::RenameFails => RealSys.write_all(file, bytes),
+            }
+        }
+        fn full_fsync(&self, file: &File) -> Result<(), FullSyncError> {
+            RealSys.full_fsync(file)
+        }
+        fn fsync(&self, file: &File) -> io::Result<()> {
+            RealSys.fsync(file)
+        }
+        fn copy_metadata(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealSys.copy_metadata(from, to)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if self.0 == InjectedRecoveryFault::RenameFails { Err(io::Error::other("falha injetada")) } else { RealSys.rename(from, to) }
+        }
+        fn fsync_dir(&self, dir: &Path) -> io::Result<()> {
+            RealSys.fsync_dir(dir)
+        }
+    }
+
+    #[uniffi::export]
+    impl RecoveryCopy {
+        pub fn write_with_injected_fault(&self, dir: String, id: String, label: String, fault: InjectedRecoveryFault) -> Result<(), RecoveryFailure> {
+            self.inner.write_with(&RecoveryFaultSys(fault), Path::new(&dir), &id, &label)?;
+            Ok(())
         }
     }
 

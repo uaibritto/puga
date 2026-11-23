@@ -29,6 +29,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()
 app.delegate = delegate
+delegate.recoveryDirectory = dir.appendingPathComponent("Recovery") // nunca a pasta real do usuário (D2)
 delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 
 // Recentes e alertas sem tocar nos do usuário.

@@ -61,6 +61,8 @@ pub fn sha256(path: &Path) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     Write,
+    /// `write` falha com `ENOSPC` (disco cheio).
+    NoSpace,
     Metadata,
     FullSyncUnsupported,
     FullSyncFailed,
@@ -97,6 +99,9 @@ fn injected() -> io::Error {
 impl Sys for TestSys {
     fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
         self.log("write");
+        if self.has(Fault::NoSpace) {
+            return Err(io::Error::from_raw_os_error(28));
+        }
         if self.has(Fault::Write) { Err(injected()) } else { RealSys.write_all(file, bytes) }
     }
     fn full_fsync(&self, file: &File) -> Result<(), FullSyncError> {

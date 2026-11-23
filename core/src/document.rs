@@ -13,6 +13,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crop::Rope;
 
@@ -91,11 +92,24 @@ pub struct DocumentInfo {
 }
 
 /// Identidade e tamanho do arquivo em disco no último ponto conhecido.
-#[derive(Debug, Clone, Copy)]
-struct DiskState {
-    dev: u64,
-    ino: u64,
-    size: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DiskState {
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) size: u64,
+}
+
+/// O arquivo em disco ainda é o que o Orka abriu ou salvou por último? (bloco 4, D2)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiskStatus {
+    /// Mesmo arquivo, mesmos bytes (ou documento sem arquivo).
+    Unchanged,
+    /// Alterado ou substituído fora do Orka.
+    Modified { reason: String },
+    /// Apagado ou movido.
+    Missing,
+    /// Não deu para ler agora (permissão, erro de E/S): nada a concluir.
+    Unreadable { message: String },
 }
 
 pub struct Document {
@@ -103,9 +117,19 @@ pub struct Document {
     target: PathBuf,
     pub(crate) rope: Rope,
     /// Conteúdo que está no disco segundo o Orka (abertura ou último salvamento).
-    snapshot: Rope,
-    bom: bool,
-    disk: DiskState,
+    pub(crate) snapshot: Rope,
+    /// O disco tem BOM antes de `snapshot`? (Igual a `bom`, exceto depois de
+    /// "Manter minha versão" sobre um arquivo alterado por fora.)
+    pub(crate) snapshot_bom: bool,
+    pub(crate) bom: bool,
+    pub(crate) disk: DiskState,
+    /// Hash do conteúdo em disco (BOM + `snapshot`), calculado na primeira cópia de
+    /// recuperação, em segundo plano, e renovado a cada abertura ou salvamento (D2).
+    pub(crate) saved_hash: Arc<OnceLock<u64>>,
+    /// O disco não confere com o que o Orka sabe dele, por um motivo já conhecido (a
+    /// cópia recuperada é mais nova que o arquivo): salvar recusa até "Salvar como…"
+    /// ou "Manter minha versão" (D2).
+    pub(crate) disk_note: Option<String>,
     /// Documento novo, ainda sem arquivo (bloco 4, D1): `target` vazio até o primeiro
     /// "Salvar como…".
     untitled: bool,
@@ -166,7 +190,10 @@ impl Document {
             snapshot: rope.clone(),
             rope,
             bom,
+            snapshot_bom: bom,
             disk: DiskState { dev: meta.dev(), ino: meta.ino(), size: bytes.len() as u64 },
+            saved_hash: Arc::default(),
+            disk_note: None,
             untitled: false,
             edit: crate::edit::EditState::default(),
         })
@@ -180,10 +207,23 @@ impl Document {
             snapshot: Rope::new(),
             rope: Rope::new(),
             bom: false,
+            snapshot_bom: false,
             disk: DiskState { dev: 0, ino: 0, size: 0 },
+            saved_hash: Arc::default(),
+            disk_note: None,
             untitled: true,
             edit: crate::edit::EditState::default(),
         }
+    }
+
+    /// Documento vazio ligado a `target` (base da recuperação, D2).
+    pub(crate) fn new_untitled_at(target: PathBuf) -> Document {
+        Document { target, untitled: false, ..Document::new_untitled() }
+    }
+
+    /// Caminho do arquivo (vazio se sem título).
+    pub(crate) fn info_path(&self) -> PathBuf {
+        self.target.clone()
     }
 
     /// Ainda sem arquivo?
@@ -343,6 +383,9 @@ impl Document {
         self.target = dest.to_path_buf();
         self.untitled = false;
         self.snapshot = self.rope.clone();
+        self.snapshot_bom = self.bom;
+        self.saved_hash = Arc::default();
+        self.disk_note = None;
         self.edit.mark_saved();
         self.disk = DiskState { dev: new_meta.dev(), ino: new_meta.ino(), size: new_meta.len() };
 
@@ -361,35 +404,110 @@ impl Document {
             return Err(SaveError::Untitled);
         }
         let modified = |reason: &str| SaveError::ExternallyModified { reason: reason.into() };
+        match self.compare_disk() {
+            Ok(()) => Ok(()),
+            Err(DiskDiff::Missing) => Err(modified("o arquivo foi apagado ou movido")),
+            Err(DiskDiff::Changed(reason)) => Err(modified(&reason)),
+            Err(DiskDiff::Io(e)) => Err(save_error(SaveStage::Verify, e)),
+        }
+    }
+
+    /// Situação do arquivo em disco (alteração externa, D2). Só lê; nunca grava.
+    pub fn disk_status(&self) -> DiskStatus {
+        if self.untitled {
+            return DiskStatus::Unchanged;
+        }
+        match self.compare_disk() {
+            Ok(()) => DiskStatus::Unchanged,
+            Err(DiskDiff::Missing) => DiskStatus::Missing,
+            Err(DiskDiff::Changed(reason)) => DiskStatus::Modified { reason },
+            Err(DiskDiff::Io(e)) => DiskStatus::Unreadable { message: e.to_string() },
+        }
+    }
+
+    fn compare_disk(&self) -> Result<(), DiskDiff> {
+        if let Some(note) = &self.disk_note {
+            return Err(DiskDiff::Changed(note.clone()));
+        }
         let mut file = match File::open(&self.target) {
             Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(modified("o arquivo foi apagado ou movido")),
-            Err(e) => return Err(save_error(SaveStage::Verify, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(DiskDiff::Missing),
+            Err(e) => return Err(DiskDiff::Io(e)),
         };
-        let meta = file.metadata().map_err(|e| save_error(SaveStage::Verify, e))?;
+        let meta = file.metadata().map_err(DiskDiff::Io)?;
         if !meta.is_file() || meta.dev() != self.disk.dev || meta.ino() != self.disk.ino {
-            return Err(modified("o arquivo foi substituído por outro"));
+            return Err(DiskDiff::Changed("o arquivo foi substituído por outro".into()));
         }
         if meta.len() != self.disk.size {
-            return Err(modified("o tamanho mudou"));
+            return Err(DiskDiff::Changed("o tamanho mudou".into()));
         }
         // Comparação byte a byte com o instantâneo (tamanho e data não bastam).
-        let mut expected = ExpectedBytes::new(self.bom, &self.snapshot);
+        let mut expected = ExpectedBytes::new(self.snapshot_bom, &self.snapshot);
         let mut buf = vec![0u8; BLOCK];
         loop {
-            let n = file.read(&mut buf).map_err(|e| save_error(SaveStage::Verify, e))?;
+            let n = file.read(&mut buf).map_err(DiskDiff::Io)?;
             if n == 0 {
                 break;
             }
             if !expected.matches(&buf[..n]) {
-                return Err(modified("o conteúdo mudou"));
+                return Err(DiskDiff::Changed("o conteúdo mudou".into()));
             }
         }
         if !expected.is_done() {
-            return Err(modified("o conteúdo mudou"));
+            return Err(DiskDiff::Changed("o conteúdo mudou".into()));
         }
         Ok(())
     }
+
+    /// "Manter minha versão" (D2): o arquivo mudou fora do Orka e o usuário escolheu
+    /// manter o texto do editor. Passa a considerar o conteúdo atual do disco como o
+    /// conhecido, para que o próximo salvamento grave por cima dessa alteração externa
+    /// por escolha explícita. Não grava nada; o texto e o histórico não mudam, e o
+    /// documento continua com alterações não salvas.
+    pub fn adopt_disk_version(&mut self) -> Result<(), OpenError> {
+        if self.untitled {
+            return Ok(());
+        }
+        let (bytes, meta) = read_regular(&self.target)?;
+        if text::unsupported_bom(&bytes).is_some() {
+            return Err(OpenError::UnsupportedEncoding { encoding: text::unsupported_bom(&bytes).unwrap_or_default().into() });
+        }
+        let bom = bytes.starts_with(UTF8_BOM);
+        let body = &bytes[if bom { UTF8_BOM.len() } else { 0 }..];
+        let s = std::str::from_utf8(body).map_err(|e| OpenError::InvalidUtf8 { offset: e.valid_up_to() as u64 })?;
+        self.snapshot = Rope::from(s);
+        self.snapshot_bom = bom;
+        self.disk = DiskState { dev: meta.dev(), ino: meta.ino(), size: bytes.len() as u64 };
+        self.saved_hash = Arc::default();
+        self.disk_note = None;
+        self.edit.mark_unsaved();
+        Ok(())
+    }
+}
+
+/// Lê um arquivo comum inteiro (sem seguir FIFOs nem dispositivos).
+pub(crate) fn read_regular(path: &Path) -> Result<(Vec<u8>, fs::Metadata), OpenError> {
+    let pre = fs::metadata(path).map_err(open_error)?;
+    if pre.is_dir() {
+        return Err(OpenError::IsDirectory);
+    }
+    if !pre.is_file() {
+        return Err(OpenError::NotRegularFile);
+    }
+    let mut file = File::open(path).map_err(open_error)?;
+    let meta = file.metadata().map_err(open_error)?;
+    if !meta.is_file() {
+        return Err(OpenError::NotRegularFile);
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.read_to_end(&mut bytes).map_err(open_error)?;
+    Ok((bytes, meta))
+}
+
+enum DiskDiff {
+    Missing,
+    Changed(String),
+    Io(io::Error),
 }
 
 /// Percorre BOM + pedaços do instantâneo comparando com blocos lidos do disco.

@@ -49,6 +49,10 @@ final class EditorDocument {
         self.core = core
     }
 
+    fileprivate convenience init(coreDocument: CoreDocument) {
+        self.init(core: coreDocument)
+    }
+
     /// Abre o arquivo sem modificá-lo.
     static func open(url: URL) throws(DocumentOpenError) -> EditorDocument {
         do {
@@ -382,5 +386,110 @@ extension EditorDocument {
 
     func redo() -> [EditChange]? {
         core.redo()?.map(EditChange.init)
+    }
+}
+
+
+// MARK: - Recuperação após falha e alteração externa (bloco 4, D2)
+
+/// Situação do arquivo em disco em relação ao que o Orka abriu ou salvou por último.
+enum DiskState: Equatable {
+    case unchanged
+    case modified(reason: String)
+    case missing
+    case unreadable(String)
+}
+
+enum RecoveryError: Error, Equatable {
+    /// Pasta ou caminho inseguro: nada gravado nem lido.
+    case unsafe(String)
+    /// Cópia danificada ou incompleta: não é recuperada.
+    case corrupt(String)
+    /// Disco cheio: a cópia anterior continua intacta.
+    case noSpace
+    case io(String)
+
+    fileprivate init(_ e: RecoveryFailure) {
+        switch e {
+        case .Unsafe(let reason): self = .unsafe(reason)
+        case .Corrupt(let reason): self = .corrupt(reason)
+        case .NoSpace: self = .noSpace
+        case .Io(let message): self = .io(message)
+        }
+    }
+
+    fileprivate static func wrap(_ error: Error) -> RecoveryError {
+        (error as? RecoveryFailure).map(RecoveryError.init) ?? .io(String(describing: error))
+    }
+}
+
+/// Cópia instantânea de um documento, gravável em outra thread.
+struct RecoverySnapshotHandle: Sendable {
+    fileprivate let copy: RecoveryCopy
+
+    func write(directory: URL, id: String, label: String) throws(RecoveryError) {
+        do { try copy.write(dir: directory.path, id: id, label: label) } catch { throw RecoveryError.wrap(error) }
+    }
+}
+
+/// Documento lido de uma cópia de recuperação.
+struct RecoveredDocument {
+    let document: EditorDocument
+    let id: String
+    let label: String
+    let isUntitled: Bool
+    let path: String
+    let created: Date
+    /// O arquivo em disco mudou depois da cópia: salvar pede outro arquivo.
+    let originalChanged: Bool
+}
+
+enum RecoveryFiles {
+    static var fileExtension: String { recoveryFileExtension() }
+
+    /// Cria e confere a pasta (do usuário, 0700, sem link simbólico).
+    static func prepare(_ directory: URL) throws(RecoveryError) {
+        do { try prepareRecoveryDirectory(dir: directory.path) } catch { throw RecoveryError.wrap(error) }
+    }
+
+    /// Temporário de uma gravação interrompida.
+    static func isTemporary(_ name: String) -> Bool { isRecoveryTempName(name: name) }
+
+    /// Lê e valida uma cópia.
+    static func read(_ url: URL) throws(RecoveryError) -> RecoveredDocument {
+        do {
+            let r = try readRecoveryFile(path: url.path)
+            return RecoveredDocument(document: EditorDocument(coreDocument: r.document), id: r.id, label: r.label, isUntitled: r.untitled, path: r.path,
+                                     created: Date(timeIntervalSince1970: TimeInterval(r.createdUnixMs) / 1000), originalChanged: r.originalChanged)
+        } catch {
+            throw RecoveryError.wrap(error)
+        }
+    }
+}
+
+extension EditorDocument {
+    /// Cópia instantânea para a recuperação (barata; gravar é caro).
+    func recoverySnapshot() -> RecoverySnapshotHandle { RecoverySnapshotHandle(copy: core.recoveryCopy()) }
+
+    /// O arquivo em disco mudou fora do Orka? Só lê.
+    var diskState: DiskState {
+        switch core.diskStatus() {
+        case .unchanged: .unchanged
+        case .modified(let reason): .modified(reason: reason)
+        case .missing: .missing
+        case .unreadable(let message): .unreadable(message)
+        }
+    }
+
+    /// "Manter minha versão": a versão atual do disco passa a ser a conhecida; o texto
+    /// continua o do editor, não salvo. Nada é gravado.
+    func adoptDiskVersion() throws(DocumentOpenError) {
+        do {
+            try core.adoptDiskVersion()
+        } catch let e as OpenFailure {
+            throw DocumentOpenError(e)
+        } catch {
+            throw .io(String(describing: error))
+        }
     }
 }

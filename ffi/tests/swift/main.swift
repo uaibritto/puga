@@ -369,5 +369,40 @@ _ = try! untitled.saveAs(path: untitledPath)
 check(!untitled.isUntitled() && !untitled.isModified() && FileManager.default.contents(atPath: untitledPath) == Data("novo ç\n".utf8), "D1 Salvar como dá um arquivo ao documento novo")
 try? FileManager.default.removeItem(atPath: untitledPath)
 
+// D2 (bloco 4): cópia de recuperação e situação do disco, pela fronteira.
+let recDir = FileManager.default.temporaryDirectory.appendingPathComponent("orka-d2-\(ProcessInfo.processInfo.processIdentifier)").path
+try? FileManager.default.removeItem(atPath: recDir)
+let recDoc = CoreDocument.newUntitled()
+_ = try! recDoc.replaceSelection(text: "recuperar 🙂\r\n")
+let copy = recDoc.recoveryCopy()
+_ = try! recDoc.replaceSelection(text: "depois")
+let recWritten: Bool = { do { try copy.write(dir: recDir, id: "abc-1", label: "Sem título 3"); return true } catch { return false } }()
+let recPath = recDir + "/abc-1." + recoveryFileExtension()
+let recovered = try? readRecoveryFile(path: recPath)
+check(recWritten && recovered?.document.contents() == Data("recuperar 🙂\r\n".utf8) && recovered?.untitled == true && recovered?.label == "Sem título 3" && recovered?.document.isModified() == true,
+      "D2 cópia instantânea gravada e lida pela fronteira, byte a byte, não salva")
+let perms = (try? FileManager.default.attributesOfItem(atPath: recDir)[.posixPermissions] as? Int) ?? -1
+check(perms == 0o700, "D2 pasta de recuperação 0700")
+var injected: [RecoveryFailure?] = []
+for fault in [InjectedRecoveryFault.noSpace, .writeFails, .renameFails] {
+    do { try recDoc.recoveryCopy().writeWithInjectedFault(dir: recDir, id: "abc-1", label: "", fault: fault); injected.append(nil) } catch let e as RecoveryFailure { injected.append(e) } catch { injected.append(nil) }
+}
+check(injected.first == .NoSpace && injected.allSatisfy { $0 != nil } && (try? readRecoveryFile(path: recPath))?.document.contents() == Data("recuperar 🙂\r\n".utf8),
+      "D2 falhas na gravação (disco cheio, escrita, troca): erro tipado, cópia anterior intacta")
+try! Data("lixo".utf8).write(to: URL(fileURLWithPath: recDir + "/xyz." + recoveryFileExtension()))
+let corruptResult: RecoveryFailure? = { do { _ = try readRecoveryFile(path: recDir + "/xyz." + recoveryFileExtension()); return nil } catch let e as RecoveryFailure { return e } catch { return nil } }()
+if case .Corrupt = corruptResult { check(true, "D2 cópia danificada: Corrupt") } else { check(false, "D2 cópia danificada: Corrupt") }
+check(isRecoveryTempName(name: ".abc-1.1-2-3.tmp") && !isRecoveryTempName(name: "abc-1.orkarec"), "D2 temporários reconhecidos pelo nome")
+let diskPath = recDir + "/disco.txt"
+try! Data("um\n".utf8).write(to: URL(fileURLWithPath: diskPath))
+let diskDoc = try! CoreDocument.open(path: diskPath)
+let s1 = diskDoc.diskStatus()
+try! Data("dois\n".utf8).write(to: URL(fileURLWithPath: diskPath))
+let s2 = diskDoc.diskStatus()
+try! FileManager.default.removeItem(atPath: diskPath)
+let s3 = diskDoc.diskStatus()
+if case .modified = s2 { check(s1 == .unchanged && s3 == .missing, "D2 situação do disco: sem mudança, alterado, apagado") } else { check(false, "D2 situação do disco: sem mudança, alterado, apagado") }
+try? FileManager.default.removeItem(atPath: recDir)
+
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

@@ -5,11 +5,13 @@
 mod document;
 mod edit;
 mod position;
+mod recovery;
 pub mod sys;
 pub mod text;
 mod viewport;
 
-pub use document::{Document, DocumentInfo, Durability, OpenError, SaveError, SaveReport, SaveStage};
+pub use document::{DiskStatus, Document, DocumentInfo, Durability, OpenError, SaveError, SaveReport, SaveStage};
+pub use recovery::{RECOVERY_EXTENSION, RecoveredDocument, RecoveryError, RecoverySnapshot, is_recovery_temp, prepare_recovery_dir, read_recovery, recovery_path};
 pub use edit::{EditError, EditResult, HISTORY_LIMIT_BYTES, Selection};
 pub use position::{PositionError, Rounding};
 pub use text::{Encoding, LineEndings};
