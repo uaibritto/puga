@@ -118,6 +118,9 @@ extension TextViewport {
         if x < origin.x { origin.x = max(0, x - 4 * advance) } else if x > origin.x + textWidth { origin.x = x - textWidth + 4 * advance }
         let top = CGFloat(vl.index) * lineHeight
         if top < origin.y { origin.y = top } else if top + lineHeight > origin.y + bounds.height { origin.y = top + lineHeight - bounds.height }
+        // Em pixels inteiros: as camadas de linha só se movem, sem redesenhar (R3).
+        let scale = window?.backingScaleFactor ?? 2
+        origin = NSPoint(x: (origin.x * scale).rounded() / scale, y: (origin.y * scale).rounded() / scale)
         if origin != sv.contentView.bounds.origin {
             sv.contentView.scroll(to: origin)
             sv.reflectScrolledClipView(sv.contentView)
@@ -237,6 +240,7 @@ extension TextViewport {
         }
         func dropLine(_ line: Int) {
             lineCache[line] = nil
+            lineInfo[line] = nil
             if let p = partial, p.line == line {
                 if segmentCache.keys.contains(where: { $0.line == line && $0.index >= p.keep }) {
                     segmentCache = segmentCache.filter { $0.key.line != line || $0.key.index < p.keep }
@@ -248,11 +252,28 @@ extension TextViewport {
                 }
             }
         }
-        if let first = changes.filter(\.lineCountChanged).map(\.firstLine).min() {
+        if changes.count == 1, let c = changes.first, c.lineCountChanged {
+            // Uma alteração que muda a contagem (Enter, apagar quebras, colar): as linhas
+            // substituídas são refeitas; as de depois só mudam de número, e caches e
+            // camadas as acompanham sem recompor nem redesenhar (R3).
+            let oldLast = c.firstLine + c.removedLineBreaks
+            for line in c.firstLine...oldLast { dropLine(line) }
+            let delta = c.insertedLineBreaks - c.removedLineBreaks
+            func moved(_ k: Int) -> Int? { k <= c.firstLine ? k : (k <= oldLast ? nil : k + delta) }
+            lineCache = Dictionary(uniqueKeysWithValues: lineCache.compactMap { k, v in moved(k).map { ($0, v) } })
+            lineInfo = Dictionary(uniqueKeysWithValues: lineInfo.compactMap { k, v in moved(k).map { m in (m, VisibleLine(index: m, startByte: v.startByte, text: v.text, coveredBytes: v.coveredBytes, byteLength: v.byteLength, utf16Length: v.utf16Length)) } })
+            segmented = Dictionary(uniqueKeysWithValues: segmented.compactMap { k, v in moved(k).map { ($0, v) } })
+            segmentCache = Dictionary(uniqueKeysWithValues: segmentCache.compactMap { k, v in moved(k.line).map { (SegmentKey(line: $0, index: k.index), v) } })
+            shiftLayers(after: c.firstLine, replacedThrough: oldLast, by: delta)
+        } else if let first = changes.filter(\.lineCountChanged).map(\.firstLine).min() {
+            // Várias alterações (desfazer um grupo): tudo a partir da primeira é refeito.
             dropLine(first)
             lineCache = lineCache.filter { $0.key <= first }
+            lineInfo = lineInfo.filter { $0.key < first }
             segmented = segmented.filter { $0.key <= first }
             segmentCache = segmentCache.filter { $0.key.line <= first }
+        }
+        if changes.contains(where: \.lineCountChanged) {
             let digits = String(max(doc.lineCount, 1)).count
             gutterWidth = CGFloat(max(digits, 2)) * advance + 2 * textInset + 4
         }
@@ -262,20 +283,11 @@ extension TextViewport {
             for line in c.firstLine...c.lastLine { dropLine(line) }
         }
         goalX = nil
-        let scrollBefore = frame.origin, gutterBefore = gutterWidth
         updateSpacerSize()
         restartBlink()
         scrollCaretToVisible()
-        // Redesenho (E5): sem mudar a contagem de linhas, a rolagem nem a margem, só as
-        // linhas alteradas e as do cursor e da seleção (antes e depois) mudam na tela.
-        if changes.allSatisfy({ !$0.lineCountChanged }), frame.origin == scrollBefore, gutterWidth == gutterBefore {
-            var rows = changes.map { $0.firstLine...$0.lastLine }
-            if let drawn = drawnSelectionRows { rows.append(drawn) }
-            rows.append(selectionRows(doc))
-            for r in rows { setNeedsDisplay(rowsRect(r)) }
-        } else {
-            needsDisplay = true
-        }
+        // As camadas comparam o plano de cada linha: só as que mudaram são redesenhadas.
+        needsDisplay = true
         onChange?()
     }
 
@@ -289,10 +301,8 @@ extension TextViewport {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.caretOn.toggle()
-                // Só a linha do cursor muda (com seleção, o cursor não é desenhado).
-                if let doc = self.document, doc.selection.isEmpty {
-                    self.setNeedsDisplay(self.rowsRect(self.selectionRows(doc)))
-                }
+                // Só a camada do cursor muda (nenhuma linha é redesenhada).
+                self.needsDisplay = true
             }
         }
     }

@@ -8,7 +8,7 @@
 // - Linhas longas (R1): segmentos compostos um a um; só os visíveis são desenhados. O
 //   prefixo é medido uma vez, dentro de um orçamento por quadro; o que não couber no
 //   orçamento continua no próximo ciclo, sem desenhar nada em posição estimada.
-// - Sem edição, cursor nem seleção (bloco de edição).
+// - Desenho por camadas internas, uma por linha (R3, TextLayers.swift).
 
 import AppKit
 import CoreText
@@ -72,9 +72,27 @@ final class TextViewport: NSView {
 
     /// Largura conhecida do texto: cresce com as linhas vistas, nunca diminui.
     var knownTextWidth: CGFloat = 0
-    /// Linhas onde o último quadro desenhou o cursor ou a seleção (para apagá-los ao
-    /// redesenhar só as linhas sujas).
-    var drawnSelectionRows: ClosedRange<Int>?
+
+    // Camadas internas de composição (R3; TextLayers.swift).
+    let selectionContainer: CALayer = LineLayer()
+    let textContainer: CALayer = LineLayer()
+    let numberContainer: CALayer = LineLayer()
+    let gutterLayer = LineLayer()
+    let caretLayer: CALayer = LineLayer()
+    var tileLayers: [TileKey: LineLayer] = [:]
+    var glyphCache: [ObjectIdentifier: LineGlyphs] = [:]
+    /// Assinatura e ladrilhos de cada linha no último ciclo (linha igual ⇒ pulada).
+    var lineTiles: [Int: (signature: LineSignature, keys: [TileKey])] = [:]
+    var lineNumbers: [Int: NumberSignature] = [:]
+    var numberLayers: [Int: LineLayer] = [:]
+    var textPool: [LineLayer] = []
+    var numberPool: [LineLayer] = []
+    var selectionLayers: [Int: LineLayer] = [:]
+    var selectionPool: [LineLayer] = []
+    var numberCache: [Int: CTLine] = [:]
+    /// Algo mudou desde a última reconciliação (o AppKit chama `updateLayer` de novo no
+    /// envio do quadro; sem mudança, não há o que refazer).
+    var layersDirty = true
 
     /// Linhas acima deste tamanho (UTF-16) são segmentadas (R1).
     static let segmentThreshold = 4096
@@ -82,6 +100,11 @@ final class TextViewport: NSView {
     static let measureBudget: TimeInterval = 0.008
 
     var lineCache: [Int: CTLine] = [:]
+    /// Texto e medidas das linhas visíveis (o início em bytes não é usado daqui: muda com
+    /// edições acima da linha).
+    var lineInfo: [Int: VisibleLine] = [:]
+    var cachedColors: (appearance: NSAppearance.Name, colors: LineLayer.Colors)?
+    var colorsVersion = 0
     var segmentCache: [SegmentKey: CTLine] = [:]
     var segmented: [Int: SegmentedLine] = [:]
 
@@ -117,11 +140,11 @@ final class TextViewport: NSView {
         var composedLines = 0
         var composedSegments = 0
         var measuredSegments = 0
-        /// Linhas desenhadas neste quadro (só as da área suja, E5).
+        /// Camadas de linha redesenhadas neste quadro (as demais só se movem ou ficam).
         var drawnLines = 0
         var deferred = false
     }
-    private(set) var lastFrame = FrameStats()
+    var lastFrame = FrameStats()
 
     struct SegmentKey: Hashable {
         let line: Int
@@ -166,6 +189,7 @@ final class TextViewport: NSView {
         lineHeight = ceil(ascent + CTFontGetDescent(ct) + CTFontGetLeading(ct))
         advance = ("0" as NSString).size(withAttributes: [.font: font]).width
         super.init(frame: .zero)
+        installLayers()
     }
 
     @available(*, unavailable)
@@ -181,8 +205,11 @@ final class TextViewport: NSView {
     func setDocument(_ doc: EditorDocument?) {
         document = doc
         lineCache.removeAll()
+        lineInfo.removeAll()
         segmentCache.removeAll()
         segmented.removeAll()
+        numberCache.removeAll()
+        resetLayers()
         knownTextWidth = 0
         let digits = String(max(doc?.lineCount ?? 1, 1)).count
         gutterWidth = CGFloat(max(digits, 2)) * advance + 2 * textInset + 4
@@ -212,19 +239,6 @@ final class TextViewport: NSView {
         let step = 32 * advance
         knownTextWidth = (w / step).rounded(.up) * step
         return true
-    }
-
-    /// Linhas do documento da seleção atual (ou do cursor).
-    func selectionRows(_ doc: EditorDocument) -> ClosedRange<Int> {
-        let s = doc.selection
-        let a = doc.line(ofByte: s.range.lowerBound)
-        return a...(s.isEmpty ? a : doc.line(ofByte: s.range.upperBound))
-    }
-
-    /// Retângulo (coordenadas desta view) das linhas `rows`, na largura toda.
-    func rowsRect(_ rows: ClosedRange<Int>) -> NSRect {
-        NSRect(x: 0, y: CGFloat(rows.lowerBound) * lineHeight - frame.minY, width: bounds.width, height: CGFloat(rows.count) * lineHeight)
-            .intersection(bounds)
     }
 
     /// Mantém esta view do tamanho e na posição da área visível.
@@ -296,145 +310,41 @@ final class TextViewport: NSView {
         return CTLineGetOffsetForStringIndex(line, i, nil)
     }
 
-    // MARK: Desenho
+    // MARK: Desenho (por camadas, TextLayers.swift)
 
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.textBackgroundColor.setFill()
-        dirtyRect.fill()
-        guard let doc = document, let ctx = NSGraphicsContext.current?.cgContext else { return }
-        var stats = FrameStats()
-        let scrollX = frame.minX, scrollY = frame.minY
-        // Linhas na tela (para os caches) e linhas a desenhar (só as da área suja, E5).
-        let visibleFirst = max(0, Int(floor(scrollY / lineHeight)))
-        let count = Int(ceil(bounds.height / lineHeight)) + 1
-        let visibleRange = visibleFirst..<(visibleFirst + count)
-        let first = max(0, Int(floor((scrollY + dirtyRect.minY) / lineHeight)))
-        let last = Int(ceil((scrollY + dirtyRect.maxY) / lineHeight))
-        let lines = doc.visibleLines(first: first, count: max(0, last - first))
-        stats.drawnLines = lines.count
+    override var wantsUpdateLayer: Bool { true }
 
-        ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        ctx.setFillColor(NSColor.textColor.cgColor)
-        let originX = gutterWidth + textInset - scrollX
-        let viewLeft = scrollX - textInset, viewRight = scrollX + bounds.width - gutterWidth
-        let deadline = Date().addingTimeInterval(Self.measureBudget)
-        var widest = knownTextWidth
-
-        // Seleção, atrás do texto.
-        let sel = doc.selection
-        drawnSelectionRows = selectionRows(doc)
-        if !sel.isEmpty {
-            NSColor.selectedTextBackgroundColor.setFill()
-            for vl in lines where sel.range.upperBound >= vl.startByte && sel.range.lowerBound <= vl.startByte + vl.byteLength {
-                let a = max(sel.range.lowerBound, vl.startByte) - vl.startByte
-                let b = min(sel.range.upperBound, vl.startByte + vl.byteLength) - vl.startByte
-                let x1 = xOffset(line: vl, offset: a)
-                // Se a seleção passa do fim da linha, inclui o terminador (meio avanço).
-                let x2 = sel.range.upperBound > vl.startByte + vl.byteLength ? xOffset(line: vl, offset: vl.byteLength) + advance / 2 : xOffset(line: vl, offset: b)
-                NSRect(x: originX + x1, y: CGFloat(vl.index) * lineHeight - scrollY, width: max(0, x2 - x1), height: lineHeight).fill()
-            }
-            ctx.setFillColor(NSColor.textColor.cgColor)
-        }
-
-        for vl in lines {
-            let baseline = CGFloat(vl.index) * lineHeight - scrollY + ascent
-            if vl.isComplete && vl.utf16Length <= Self.segmentThreshold {
-                let line: CTLine
-                if let cached = lineCache[vl.index] {
-                    line = cached
-                } else {
-                    line = compose(vl.text)
-                    lineCache[vl.index] = line
-                    stats.composedLines += 1
-                }
-                widest = max(widest, Self.width(line))
-                ctx.textPosition = CGPoint(x: originX, y: baseline)
-                CTLineDraw(line, ctx)
-            } else {
-                drawSegmented(vl, doc: doc, ctx: ctx, originX: originX, baseline: baseline, viewLeft: viewLeft, viewRight: viewRight, deadline: deadline, widest: &widest, stats: &stats)
-            }
-        }
-        // Cursor, à frente do texto.
-        if sel.isEmpty, caretOn, window?.firstResponder === self, let vl = lines.first(where: { sel.head >= $0.startByte && sel.head <= $0.startByte + $0.byteLength }) {
-            NSColor.textColor.setFill()
-            let x = originX + xOffset(line: vl, offset: sel.head - vl.startByte)
-            NSRect(x: floor(x), y: CGFloat(vl.index) * lineHeight - scrollY, width: 1.5, height: lineHeight).fill()
-        }
-        drawGutter(lines: lines, scrollY: scrollY, dirtyRect: dirtyRect, ctx: ctx)
-
-        // Caches só das linhas visíveis (memória proporcional à janela).
-        if lineCache.count > 4 * max(count, 1) { lineCache = lineCache.filter { visibleRange.contains($0.key) } }
-        if segmentCache.keys.contains(where: { !visibleRange.contains($0.line) }) {
-            segmentCache = segmentCache.filter { visibleRange.contains($0.key.line) }
-        }
-
-        lastFrame = stats
-        if growTextWidth(to: widest) {
-            DispatchQueue.main.async { [weak self] in self?.updateSpacerSize() }
-        }
-        if stats.deferred {
-            DispatchQueue.main.async { [weak self] in self?.needsDisplay = true }
-        }
+    override var needsDisplay: Bool {
+        didSet { if needsDisplay { layersDirty = true } }
     }
 
-    private func drawSegmented(_ vl: VisibleLine, doc: EditorDocument, ctx: CGContext, originX: CGFloat, baseline: CGFloat, viewLeft: CGFloat, viewRight: CGFloat, deadline: Date, widest: inout CGFloat, stats: inout FrameStats) {
-        let s = segmented[vl.index] ?? SegmentedLine()
-        segmented[vl.index] = s
-        // Mede o prefixo até cobrir a área visível, dentro do orçamento.
-        while let next = s.nextStart, s.measuredWidth <= viewRight {
-            if Date() > deadline {
-                stats.deferred = true
-                break
-            }
-            guard let seg = doc.segment(line: vl.index, start: next) else {
-                s.nextStart = nil
-                break
-            }
-            let line = compose(seg.text)
-            let w = Self.width(line)
-            let x = s.measuredWidth
-            s.entries.append(.init(start: seg.start, bytes: seg.text.utf8.count, x: x, width: w, units: seg.text.utf16.count, window: seg.window))
-            s.nextStart = seg.next
-            stats.measuredSegments += 1
-            if x + w >= viewLeft && x <= viewRight {
-                segmentCache[SegmentKey(line: vl.index, index: s.entries.count - 1)] = line
-                stats.composedSegments += 1
-            }
-        }
-        // Largura: medida + estimativa do resto (cresce até a medida exata).
-        let rest = s.nextStart == nil ? 0 : CGFloat(max(0, vl.utf16Length - s.measuredUnits)) * advance
-        widest = max(widest, s.measuredWidth + rest)
-        // Desenha só os segmentos visíveis, todos em posição medida.
-        for (i, e) in s.entries.enumerated() where e.x + e.width >= viewLeft && e.x <= viewRight {
-            let key = SegmentKey(line: vl.index, index: i)
-            let line: CTLine
-            if let cached = segmentCache[key] {
-                line = cached
-            } else if let seg = doc.segment(line: vl.index, start: e.start) {
-                line = compose(seg.text)
-                segmentCache[key] = line
-                stats.composedSegments += 1
-            } else {
-                continue
-            }
-            ctx.textPosition = CGPoint(x: originX + e.x, y: baseline)
-            CTLineDraw(line, ctx)
-        }
+    override func setNeedsDisplay(_ invalidRect: NSRect) {
+        layersDirty = true
+        super.setNeedsDisplay(invalidRect)
     }
 
-    private func drawGutter(lines: [VisibleLine], scrollY: CGFloat, dirtyRect: NSRect, ctx: CGContext) {
-        NSColor.textBackgroundColor.setFill()
-        NSRect(x: 0, y: dirtyRect.minY, width: gutterWidth, height: dirtyRect.height).fill()
-        NSColor.separatorColor.setFill()
-        NSRect(x: gutterWidth - 1, y: dirtyRect.minY, width: 1, height: dirtyRect.height).fill()
-        ctx.setFillColor(NSColor.secondaryLabelColor.cgColor)
-        for vl in lines {
-            let number = compose(String(vl.index + 1))
-            let w = Self.width(number)
-            ctx.textPosition = CGPoint(x: gutterWidth - textInset - 4 - w, y: CGFloat(vl.index) * lineHeight - scrollY + ascent)
-            CTLineDraw(number, ctx)
-        }
-        ctx.setFillColor(NSColor.textColor.cgColor)
+    override func updateLayer() {
+        guard layersDirty else { return }
+        layersDirty = false
+        syncLayers()
+    }
+
+    // Escala ou espaço de cores da janela mudaram (outra tela, janela entrando na
+    // tela): tudo o que foi rasterizado antes é refeito.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        invalidateAllLayers()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        invalidateAllLayers()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        cachedColors = nil
+        needsDisplay = true
     }
 
     // MARK: Acessibilidade básica (RENDERING.md §6): somente leitura, sob demanda

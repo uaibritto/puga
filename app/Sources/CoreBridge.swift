@@ -267,19 +267,24 @@ struct EditChange: Equatable {
     let lineCountChanged: Bool
     /// Byte do documento onde a alteração começa (E5: invalidação parcial da linha).
     var start: Int = 0
+    /// Quebras de linha removidas e inseridas (as linhas depois do trecho mudam de
+    /// número pela diferença).
+    var removedLineBreaks = 0
+    var insertedLineBreaks = 0
     /// Última linha com texto novo (`firstLine` + quebras inseridas).
-    var lastLine: Int
+    var lastLine: Int { firstLine + insertedLineBreaks }
 
-    init(firstLine: Int, lineCountChanged: Bool, start: Int = 0, lastLine: Int? = nil) {
+    init(firstLine: Int, lineCountChanged: Bool, start: Int = 0, removedLineBreaks: Int = 0, insertedLineBreaks: Int = 0) {
         self.firstLine = firstLine
         self.lineCountChanged = lineCountChanged
         self.start = start
-        self.lastLine = lastLine ?? firstLine
+        self.removedLineBreaks = removedLineBreaks
+        self.insertedLineBreaks = insertedLineBreaks
     }
 
     init(_ r: EditOutcome) {
         self.init(firstLine: Int(r.firstLine), lineCountChanged: r.removedLineBreaks != r.insertedLineBreaks, start: Int(r.start),
-                  lastLine: Int(r.firstLine + r.insertedLineBreaks))
+                  removedLineBreaks: Int(r.removedLineBreaks), insertedLineBreaks: Int(r.insertedLineBreaks))
     }
 }
 

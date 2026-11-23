@@ -85,8 +85,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     /// Indicador de modificado (ponto no botão de fechar) e situação.
     func documentChanged() {
         let modified = editorDocument?.isModified ?? false
-        window?.isDocumentEdited = modified
-        statusLabel.stringValue = modified ? "Editado: alterações não salvas." : "Sem alterações desde o último salvamento."
+        // Só quando muda: reatribuir a cada tecla faz o AppKit redesenhar o rótulo (R3).
+        if window?.isDocumentEdited != modified { window?.isDocumentEdited = modified }
+        let status = modified ? "Editado: alterações não salvas." : "Sem alterações desde o último salvamento."
+        if statusLabel.stringValue != status { statusLabel.stringValue = status }
     }
 
     @objc func saveDocument(_ sender: Any?) {

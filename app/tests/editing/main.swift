@@ -393,6 +393,12 @@ func screenPixels(_ v: NSView) -> [UInt8]? {
     guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
     ctx.scaleBy(x: scale, y: scale)
+    // Numa view "flipped", a inversão vem de uma camada acima desta (o conteúdo aparece
+    // invertido na tela): a captura isolada acompanha, na orientação da referência.
+    if layer.contentsAreFlipped() {
+        ctx.translateBy(x: 0, y: v.bounds.height)
+        ctx.scaleBy(x: 1, y: -1)
+    }
     layer.render(in: ctx)
     return Array(UnsafeBufferPointer(start: ctx.data!.assumingMemoryBound(to: UInt8.self), count: w * h * 4))
 }
@@ -403,7 +409,7 @@ func draw(_ vp: TextViewport) { vp.displayIfNeeded(); CATransaction.flush() }
 /// A tela de `vp` é igual à de uma janela nova com o mesmo texto e cursor?
 @MainActor
 func sameAsFresh(_ vp: TextViewport, _ doc: EditorDocument) -> Bool {
-    vp.caretOn = true; vp.setNeedsDisplay(vp.rowsRect(vp.selectionRows(doc))); draw(vp)
+    vp.caretOn = true; vp.needsDisplay = true; draw(vp)
     let shown = screenPixels(vp)
     let (wc, ref, _) = openController(write("fresco-\(CACurrentMediaTime()).txt", text(doc)))
     ref.applySelection(doc.selection); ref.needsDisplay = true; draw(ref)
@@ -498,6 +504,219 @@ vpL.insertNewline(nil); draw(vpL)
 vpL.undo(nil); draw(vpL)
 segmentsAgree("E5 linha longa: Enter no meio e ⌘Z")
 wcL.window?.close()
+
+// ───── R3: camadas por linha = desenho de referência (um só contexto, sem caches) ─────
+
+/// Desenha o viewport inteiro como a view desenhava antes das camadas (bloco 2 / E5):
+/// fundo, seleção, texto, cursor e margem num único contexto, compondo tudo de novo a
+/// partir do texto do núcleo (nenhum cache nem camada do viewport é usado).
+/// Camada de teste que desenha com um bloco (a referência passa pelo mesmo caminho do
+/// Core Animation que as camadas do viewport: mesmo espaço de cores e mesma rasterização).
+final class PaintLayer: CALayer {
+    nonisolated(unsafe) var paint: ((CGContext) -> Void)?
+    override func draw(in ctx: CGContext) {
+        if !contentsAreFlipped() { ctx.translateBy(x: 0, y: bounds.height); ctx.scaleBy(x: 1, y: -1) }
+        paint?(ctx)
+    }
+    override func action(forKey event: String) -> CAAction? { nil }
+}
+
+@MainActor
+func referencePixels(_ vp: TextViewport) -> [UInt8]? {
+    guard let doc = vp.document, let root = vp.layer else { return nil }
+    let scale = vp.window?.backingScaleFactor ?? 2
+    let w = Int(vp.bounds.width * scale), h = Int(vp.bounds.height * scale)
+    var bg: CGColor!, fg: CGColor!, selC: CGColor!, num: CGColor!, sep: CGColor!
+    vp.effectiveAppearance.performAsCurrentDrawingAppearance {
+        bg = NSColor.textBackgroundColor.cgColor; fg = NSColor.textColor.cgColor; selC = NSColor.selectedTextBackgroundColor.cgColor
+        num = NSColor.secondaryLabelColor.cgColor; sep = NSColor.separatorColor.cgColor
+    }
+    guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                              space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.scaleBy(x: scale, y: scale)
+    if root.contentsAreFlipped() { ctx.translateBy(x: 0, y: vp.bounds.height); ctx.scaleBy(x: 1, y: -1) }
+    // Três passos, cada um no seu contexto: fundo e seleção; texto; cursor e margem.
+    for phase in 0..<3 {
+        let paintLayer = PaintLayer()
+        paintLayer.frame = vp.bounds
+        paintLayer.contentsScale = scale
+        paintLayer.isOpaque = phase == 0
+        paintLayer.paint = { ctx in MainActor.assumeIsolated { paintReference(vp, doc, ctx, phase: phase, bg: bg, fg: fg, selC: selC, num: num, sep: sep) } }
+        root.addSublayer(paintLayer)
+        paintLayer.setNeedsDisplay()
+        paintLayer.displayIfNeeded()
+        paintLayer.render(in: ctx)
+        paintLayer.removeFromSuperlayer()
+    }
+    return Array(UnsafeBufferPointer(start: ctx.data!.assumingMemoryBound(to: UInt8.self), count: w * h * 4))
+}
+
+@MainActor
+func paintReference(_ vp: TextViewport, _ doc: EditorDocument, _ ctx: CGContext, phase: Int, bg: CGColor, fg: CGColor, selC: CGColor, num: CGColor, sep: CGColor) {
+    ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+    if phase == 0 {
+        ctx.setFillColor(bg)
+        ctx.fill(vp.bounds)
+    } else {
+        ctx.clear(vp.bounds)
+    }
+    let scrollX = vp.frame.minX, scrollY = vp.frame.minY, lh = vp.lineHeight
+    let first = max(0, Int(floor(scrollY / lh)))
+    let lines = doc.visibleLines(first: first, count: Int(ceil(vp.bounds.height / lh)) + 1)
+    let originX = vp.gutterWidth + vp.textInset - scrollX
+    let viewRight = scrollX + vp.bounds.width - vp.gutterWidth
+    // Peças de cada linha: a linha inteira, ou os segmentos (medidos do início) até a borda direita.
+    func pieces(_ vl: VisibleLine) -> [(CTLine, CGFloat, Int, String)] {
+        if vl.isComplete && vl.utf16Length <= TextViewport.segmentThreshold { return [(vp.compose(vl.text), 0, 0, vl.text)] }
+        var out: [(CTLine, CGFloat, Int, String)] = []
+        var x: CGFloat = 0, start = 0
+        while let seg = doc.segment(line: vl.index, start: start) {
+            let ct = vp.compose(seg.text)
+            out.append((ct, x, seg.start, seg.text))
+            x += TextViewport.width(ct)
+            guard let n = seg.next, x <= viewRight + 4096 else { break }
+            start = n
+        }
+        return out
+    }
+    func xAt(_ ps: [(CTLine, CGFloat, Int, String)], _ o: Int) -> CGFloat {
+        guard let p = ps.last(where: { $0.2 <= o }) else { return 0 }
+        return p.1 + CTLineGetOffsetForStringIndex(p.0, TextViewport.utf16Offset(in: p.3, byteOffset: o - p.2), nil)
+    }
+    let sel = doc.selection
+    var all: [Int: [(CTLine, CGFloat, Int, String)]] = [:]
+    for vl in lines { all[vl.index] = pieces(vl) }
+    if phase == 0 && !sel.isEmpty {
+        ctx.setFillColor(selC)
+        for vl in lines where sel.range.upperBound >= vl.startByte && sel.range.lowerBound <= vl.startByte + vl.byteLength {
+            let ps = all[vl.index]!
+            let a = max(sel.range.lowerBound, vl.startByte) - vl.startByte
+            let b = min(sel.range.upperBound, vl.startByte + vl.byteLength) - vl.startByte
+            let x1 = xAt(ps, a)
+            let x2 = sel.range.upperBound > vl.startByte + vl.byteLength ? xAt(ps, vl.byteLength) + vp.advance / 2 : xAt(ps, b)
+            ctx.fill(CGRect(x: originX + x1, y: CGFloat(vl.index) * lh - scrollY, width: max(0, x2 - x1), height: lh))
+        }
+    }
+    if phase == 1 { for vl in lines {
+        for p in all[vl.index]! {
+            ctx.setFillColor(fg)
+            ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            ctx.textPosition = CGPoint(x: originX + p.1, y: CGFloat(vl.index) * lh - scrollY + vp.ascent)
+            CTLineDraw(p.0, ctx)
+        }
+    } }
+    guard phase == 2 else { return }
+    ctx.setFillColor(fg)
+    if sel.isEmpty, vp.caretOn, vp.window?.firstResponder === vp, let vl = lines.first(where: { sel.head >= $0.startByte && sel.head <= $0.startByte + $0.byteLength }) {
+        ctx.fill(CGRect(x: floor(originX + xAt(all[vl.index]!, sel.head - vl.startByte)), y: CGFloat(vl.index) * lh - scrollY, width: 1.5, height: lh))
+    }
+    ctx.setFillColor(bg)
+    ctx.fill(CGRect(x: 0, y: 0, width: vp.gutterWidth, height: vp.bounds.height))
+    ctx.setFillColor(sep)
+    ctx.fill(CGRect(x: vp.gutterWidth - 1, y: 0, width: 1, height: vp.bounds.height))
+    ctx.setFillColor(num)
+    for vl in lines {
+        let n = vp.compose(String(vl.index + 1))
+        ctx.textPosition = CGPoint(x: vp.gutterWidth - vp.textInset - 4 - TextViewport.width(n), y: CGFloat(vl.index) * lh - scrollY + vp.ascent)
+        CTLineDraw(n, ctx)
+    }
+}
+
+/// Compara a tela (camadas) com a referência: pixels diferentes e maior diferença de canal.
+@MainActor
+func matchesReference(_ vp: TextViewport, _ what: String) {
+    vp.blinkTimer?.invalidate()
+    vp.caretOn = true
+    vp.needsDisplay = true
+    draw(vp)
+    guard let shown = screenPixels(vp), let ref = referencePixels(vp), shown.count == ref.count else { check(false, what + ": sem imagem"); return }
+    var differing = 0, worst = 0
+    for i in stride(from: 0, to: shown.count, by: 4) {
+        var d = 0
+        for c in 0..<4 { d = max(d, abs(Int(shown[i + c]) - Int(ref[i + c]))) }
+        if d > 0 { differing += 1; worst = max(worst, d) }
+    }
+    if differing > 0, ProcessInfo.processInfo.environment["ORKA_DUMP"] != nil {
+        let scale = Int(vp.window?.backingScaleFactor ?? 2)
+        let w = Int(vp.bounds.width) * scale
+        var boxes: [String: (Int, Int, Int, Int, Int)] = [:] // faixa de diferença → minX, maxX, minY, maxY, n
+        for i in stride(from: 0, to: shown.count, by: 4) {
+            var d = 0
+            for c in 0..<4 { d = max(d, abs(Int(shown[i + c]) - Int(ref[i + c]))) }
+            guard d > 0 else { continue }
+            let px = (i / 4) % w, py = (i / 4) / w
+            let k = d > 2 ? "forte" : "fraca"
+            let b = boxes[k] ?? (Int.max, 0, Int.max, 0, 0)
+            boxes[k] = (min(b.0, px), max(b.1, px), min(b.2, py), max(b.3, py), b.4 + 1)
+        }
+        for (k, b) in boxes { print("     \(what) diferença \(k): \(b.4) px, x \(b.0 / scale)...\(b.1 / scale) pt, y \(b.2 / scale)...\(b.3 / scale) pt; margem \(vp.gutterWidth)") }
+    }
+    if differing > 0, let dirOut = ProcessInfo.processInfo.environment["ORKA_DUMP"] {
+        let scale = vp.window?.backingScaleFactor ?? 2
+        let w = Int(vp.bounds.width * scale), h = shown.count / 4 / w
+        var diff = ref
+        for i in stride(from: 0, to: diff.count, by: 4) {
+            var d = 0
+            for c in 0..<4 { d = max(d, abs(Int(shown[i + c]) - Int(ref[i + c]))) }
+            if d > 2 { diff[i] = 255; diff[i + 1] = 0; diff[i + 2] = 0; diff[i + 3] = 255 } else if d > 0 { diff[i] = 0; diff[i + 1] = 0; diff[i + 2] = 255; diff[i + 3] = 255 }
+        }
+        for (name, px) in [("tela", shown), ("ref", ref), ("dif", diff)] {
+            var copy = px
+            let img = copy.withUnsafeMutableBytes { buf in
+                CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+            }
+            let rep = NSBitmapImageRep(cgImage: img)
+            try? rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dirOut)/\(what.prefix(12))-\(name).png"))
+        }
+    }
+    // Tolerância de 1 nível: arredondamento da composição na borda fracionária da margem.
+    check(worst <= 1, what + ": tela = referência (\(differing) pixels diferentes de \(shown.count / 4), maior diferença \(worst) de 255)")
+}
+
+// Sem emoji colorido: com ele, o Core Animation rasteriza a camada de outro jeito, e no
+// contexto único da referência isso alteraria as demais linhas (as linhas com emoji são
+// cobertas pela comparação com uma janela nova, acima).
+let refText = "func exemplo() {\n\tlet ação = \"漢字 e\u{301}\" // comentário\r\n    return x + \u{1100}\u{1161}\u{11A8} \u{0915}\u{094D}\u{0937}\n}\n\n" + (1...80).map { "linha \($0) " + String(repeating: "abc ", count: $0 % 30) }.joined(separator: "\n") + "\n"
+let (wcF, vpF, docF) = openController(write("referencia-camadas.txt", Array(refText.utf8)))
+vpF.applySelection(.caret(5))
+matchesReference(vpF, "R3 abertura")
+for ch in "xyz" { vpF.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0)); draw(vpF) }
+matchesReference(vpF, "R3 depois de digitar")
+vpF.applySelection(TextSelection(anchor: 8, head: docF.lineStartByte(3) + 4)); draw(vpF)
+matchesReference(vpF, "R3 seleção em várias linhas")
+vpF.applySelection(.caret(docF.lineStartByte(2))); draw(vpF)
+vpF.insertNewline(nil); draw(vpF)
+vpF.insertNewline(nil); draw(vpF)
+matchesReference(vpF, "R3 Enter: linhas de baixo deslocadas sem redesenhar")
+vpF.deleteBackward(nil); draw(vpF)
+vpF.undo(nil); draw(vpF)
+matchesReference(vpF, "R3 apagar quebra e desfazer")
+vpF.scrollView?.contentView.scroll(to: NSPoint(x: 0, y: 30 * vpF.lineHeight)); vpF.scrollView?.reflectScrolledClipView(vpF.scrollView!.contentView); draw(vpF)
+matchesReference(vpF, "R3 rolagem vertical")
+vpF.applySelection(.caret(docF.lineStartByte(70) + 100)); draw(vpF)
+matchesReference(vpF, "R3 rolagem horizontal até o cursor")
+wcF.window?.appearance = NSAppearance(named: .darkAqua); draw(vpF)
+matchesReference(vpF, "R3 aparência escura")
+wcF.window?.appearance = nil
+wcF.window?.close()
+
+var longRef = ""
+var unitsRef = 0
+var kRef = 0
+let piecesRef = ["abc ", "ação ", "漢字 ", "e\u{301}", "\u{1100}\u{1161}\u{11A8} "]
+while unitsRef < 60_000 { let u = piecesRef[kRef % piecesRef.count]; longRef += u; unitsRef += u.count; kRef += 1 }
+let (wcG, vpG, docG) = openController(write("referencia-longa.txt", Array(("antes\n" + longRef + "\ndepois\n").utf8)))
+vpG.applySelection(.caret(6)); draw(vpG)
+matchesReference(vpG, "R3 linha longa no início")
+var midG = 6 + characterBoundaries(longRef)[longRef.count / 2]
+vpG.applySelection(.caret(midG)); draw(vpG)
+for _ in 0..<50 { vpG.needsDisplay = true; draw(vpG); if !vpG.lastFrame.deferred { break } }
+for ch in "meio" { vpG.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0)); draw(vpG) }
+midG += 4
+matchesReference(vpG, "R3 linha longa no meio, depois de digitar")
+vpG.applySelection(TextSelection(anchor: midG - 40, head: midG + 40)); draw(vpG)
+matchesReference(vpG, "R3 seleção na linha longa")
+wcG.window?.close()
 
 // Posição do cursor pelos runs = Core Text, em todos os limites de Character.
 let caretProbe = TextViewport()

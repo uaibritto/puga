@@ -34,6 +34,8 @@
 ## 5. Desenho para o bloco de edição (não implementado agora)
 
 - **R3, renderização incremental:** uma edição invalida só as linhas afetadas no cache de `CTLine` e redesenha só a área suja. A rolagem reaproveita o que já foi rasterizado. Meta do ADR 0003: tecla abaixo de 2 ms (p99).
+  - **Implementação (bloco 3, decisão do fundador):** camadas internas da mesma `NSView`, com o Core Text desenhando o texto e sem Metal (`app/Sources/TextLayers.swift`). O texto de cada linha é dividido em ladrilhos de 256 pt, e cada ladrilho guarda os glifos que lhe cabem. A cada ciclo, a view compara o plano de cada linha (peças, posição, cores) com o anterior e só redesenha os ladrilhos cujos glifos mudaram. Rolar, Enter e apagar quebras só movem camadas já desenhadas. Seleção, cursor, números e margem têm camadas próprias.
+  - **Fidelidade:** um teste compara pixel a pixel a tela com um desenho de referência independente (um contexto por etapa, composição nova a partir do texto do núcleo), com tolerância de 1 nível de cor.
 - **R4, destaque preservado:** os estilos chegam do núcleo por linha visível, em UTF-16 (ADR 0004). Durante a composição, os estilos anteriores são mantidos deslocados até o resultado novo chegar.
 - **R5, método de entrada:** os segmentos e sublinhados vêm dos atributos de `setMarkedText`, com o segmento ativo em destaque. O `firstRect` usa a geometria dos segmentos (seção 4) e o deslocamento horizontal (seção 3), para a janela de candidatos ficar junto ao cursor também em linhas longas.
 
