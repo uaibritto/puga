@@ -153,6 +153,9 @@ struct LineSegment: Equatable {
     let text: String
     /// Início do próximo segmento, ou `nil` no fim da linha.
     let next: Int?
+    /// Fim (exclusivo, bytes na linha) do trecho lido para decidir o corte: o segmento
+    /// só depende dos bytes antes daqui. `Int.max` no último segmento.
+    var window: Int = .max
 }
 
 extension EditorDocument {
@@ -182,7 +185,7 @@ extension EditorDocument {
             guard let s = try? core.lineSlice(line: UInt64(line), start: UInt64(start), maxBytes: UInt32(limit)) else { return nil }
             let text = String(decoding: s.text, as: UTF8.self)
             if !s.truncated {
-                return LineSegment(start: start, text: text, next: nil)
+                return LineSegment(start: start, text: text, next: nil, window: .max)
             }
             var kept = Substring(text.dropLast())
             if kept.isEmpty {
@@ -193,7 +196,7 @@ extension EditorDocument {
                 kept = kept[...cut] // termina no espaço/pontuação, inclusive
             }
             let segmentText = String(kept)
-            return LineSegment(start: start, text: segmentText, next: start + segmentText.utf8.count)
+            return LineSegment(start: start, text: segmentText, next: start + segmentText.utf8.count, window: start + limit)
         }
     }
 
@@ -262,6 +265,22 @@ struct TextSelection: Equatable {
 struct EditChange: Equatable {
     let firstLine: Int
     let lineCountChanged: Bool
+    /// Byte do documento onde a alteração começa (E5: invalidação parcial da linha).
+    var start: Int = 0
+    /// Última linha com texto novo (`firstLine` + quebras inseridas).
+    var lastLine: Int
+
+    init(firstLine: Int, lineCountChanged: Bool, start: Int = 0, lastLine: Int? = nil) {
+        self.firstLine = firstLine
+        self.lineCountChanged = lineCountChanged
+        self.start = start
+        self.lastLine = lastLine ?? firstLine
+    }
+
+    init(_ r: EditOutcome) {
+        self.init(firstLine: Int(r.firstLine), lineCountChanged: r.removedLineBreaks != r.insertedLineBreaks, start: Int(r.start),
+                  lastLine: Int(r.firstLine + r.insertedLineBreaks))
+    }
 }
 
 extension EditorDocument {
@@ -278,7 +297,7 @@ extension EditorDocument {
     @discardableResult
     func replaceSelection(with text: String) -> EditChange? {
         guard let r = try? core.replaceSelection(text: text) else { return nil }
-        return EditChange(firstLine: Int(r.firstLine), lineCountChanged: r.removedLineBreaks != r.insertedLineBreaks)
+        return EditChange(r)
     }
 
     var isModified: Bool { core.isModified() }
@@ -342,10 +361,10 @@ extension EditorDocument {
 
     /// Desfaz a última unidade; devolve o que mudou, ou `nil` se não havia o que desfazer.
     func undo() -> [EditChange]? {
-        core.undo()?.map { EditChange(firstLine: Int($0.firstLine), lineCountChanged: $0.removedLineBreaks != $0.insertedLineBreaks) }
+        core.undo()?.map(EditChange.init)
     }
 
     func redo() -> [EditChange]? {
-        core.redo()?.map { EditChange(firstLine: Int($0.firstLine), lineCountChanged: $0.removedLineBreaks != $0.insertedLineBreaks) }
+        core.redo()?.map(EditChange.init)
     }
 }

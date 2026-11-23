@@ -1,0 +1,173 @@
+// E5 (bloco 3): benchmark de digitação na janela real. Cada tecla: edição
+// (`insertText`), desenho (`display`) e envio ao servidor de janelas
+// (`CATransaction.flush`), com as teclas espaçadas a 60 Hz. Relata p50, p95 e p99.
+
+import AppKit
+import QuartzCore
+
+let only = CommandLine.arguments.dropFirst().first
+func want(_ n: String) -> Bool { only == nil || n.contains(only!) }
+
+let fm = FileManager.default
+let dir = fm.temporaryDirectory.appendingPathComponent("orka-e5-\(ProcessInfo.processInfo.processIdentifier)")
+try? fm.removeItem(at: dir)
+try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
+defer { try? fm.removeItem(at: dir) }
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+
+func write(_ name: String, _ bytes: [UInt8]) -> URL {
+    let url = dir.appendingPathComponent(name)
+    try! Data(bytes).write(to: url)
+    return url
+}
+
+func pct(_ v: [Double]) -> String {
+    let s = v.sorted()
+    func at(_ p: Double) -> Double { s[min(s.count - 1, max(0, Int((p * Double(s.count)).rounded(.up)) - 1))] * 1000 }
+    return String(format: "p50 %6.2f  p95 %6.2f  p99 %6.2f  máx %6.2f ms", at(0.5), at(0.95), at(0.99), s.last! * 1000)
+}
+
+struct Sample { var edit = 0.0, draw = 0.0, commit = 0.0; var total: Double { edit + draw + commit }; var lines = 0, segments = 0, measured = 0, drawn = 0 }
+
+@MainActor
+func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 300, text: String = "abcdefghij klmnopqrst ") {
+    guard want(name) else { return }
+    let wc = DocumentWindowController()
+    wc.open(url: url)
+    let vp = wc.textView.viewport
+    wc.window?.makeKeyAndOrderFront(nil)
+    wc.window?.makeFirstResponder(vp)
+    let doc = vp.document!
+    vp.applySelection(.caret(caret(doc)))
+    vp.display(); CATransaction.flush()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    var samples: [Sample] = []
+    let chars = Array(text)
+    var last = CACurrentMediaTime()
+    for i in 0..<(keys + 20) {
+        let wait = last + 1.0 / 60 - CACurrentMediaTime()
+        if wait > 0 { RunLoop.main.run(until: Date().addingTimeInterval(wait)) }
+        last = CACurrentMediaTime()
+        var s = Sample()
+        let t0 = CACurrentMediaTime()
+        vp.insertText(String(chars[i % chars.count]), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let t1 = CACurrentMediaTime()
+        vp.displayIfNeeded()
+        let t2 = CACurrentMediaTime()
+        CATransaction.flush()
+        let t3 = CACurrentMediaTime()
+        s.edit = t1 - t0; s.draw = t2 - t1; s.commit = t3 - t2
+        s.lines = vp.lastFrame.composedLines; s.segments = vp.lastFrame.composedSegments; s.measured = vp.lastFrame.measuredSegments; s.drawn = vp.lastFrame.drawnLines
+        if i >= 20 { samples.append(s) } // aquecimento
+    }
+    print("\n\(name) (\(samples.count) teclas)")
+    print("  tecla → desenho  \(pct(samples.map(\.total)))")
+    print("    edição         \(pct(samples.map(\.edit)))")
+    print("    desenho        \(pct(samples.map(\.draw)))")
+    print("    envio          \(pct(samples.map(\.commit)))")
+    print("  evento → desenho pronto (sem envio) \(pct(samples.map { $0.edit + $0.draw }))")
+    let full = samples.filter { $0.drawn > 3 }, part = samples.filter { $0.drawn <= 3 }
+    if !part.isEmpty {
+        print("    quadros parciais (\(part.count))  \(pct(part.map(\.total)))")
+        print("      sem envio              \(pct(part.map { $0.edit + $0.draw }))")
+    }
+    if !full.isEmpty { print("    quadros completos (\(full.count)) \(pct(full.map(\.total)))") }
+    let avg = { (k: KeyPath<Sample, Int>) in Double(samples.map { $0[keyPath: k] }.reduce(0, +)) / Double(samples.count) }
+    print(String(format: "    por quadro: %.1f linhas desenhadas, %.1f linhas compostas, %.1f segmentos compostos, %.1f segmentos medidos", avg(\.drawn), avg(\.lines), avg(\.segments), avg(\.measured)))
+    wc.window?.close()
+}
+
+func file(mib: Int) -> [UInt8] {
+    let line = Array("    let ação = \"漢字 🎉\"; // comentário com texto\r\n".utf8)
+    var b = [UInt8](); b.reserveCapacity(mib << 20)
+    while b.count + line.count <= mib << 20 { b += line }
+    return b
+}
+let lineLen = "    let ação = \"漢字 🎉\"; // comentário com texto\r\n".utf8.count
+
+let oneMiB = write("1mib.txt", file(mib: 1))
+let hundredMiB = write("100mib.txt", file(mib: 100))
+var long = ""
+let units = ["abc ", "ação ", "漢字 ", "🎉", "e\u{301}"]
+var k = 0
+var chars = 0 // `long.count` a cada volta seria quadrático
+while chars < 100_000 { let u = units[k % units.count]; long += u; chars += u.count; k += 1 }
+precondition(long.count == chars)
+let longURL = write("longa.txt", Array(("antes\n" + long + "\ndepois\n").utf8))
+
+run("1 MiB, meio", url: oneMiB, caret: { _ in (1 << 19) / lineLen * lineLen + 20 })
+run("100 MiB, meio", url: hundredMiB, caret: { _ in (50 << 20) / lineLen * lineLen + 20 })
+do {
+    run("linha de 100 mil caracteres, fim", url: longURL, caret: { _ in 6 + long.utf8.count })
+    run("linha de 100 mil caracteres, meio", url: longURL, caret: { _ in
+        var b = 6 + long.utf8.count / 2
+        let s = Array(long.utf8)
+        while b - 6 < s.count, (s[b - 6] & 0xC0) == 0x80 { b += 1 }
+        return b
+    })
+}
+
+// Decomposição do caminho da edição numa linha comum (1 MiB), sem desenho.
+if want("decomp") {
+    let wc = DocumentWindowController()
+    wc.open(url: oneMiB)
+    let vp = wc.textView.viewport
+    wc.window?.makeKeyAndOrderFront(nil)
+    wc.window?.makeFirstResponder(vp)
+    let doc = vp.document!
+    vp.applySelection(.caret((1 << 19) / lineLen * lineLen + 20))
+    var parts: [String: [Double]] = [:]
+    func time(_ k: String, _ f: () -> Void) { let t = CACurrentMediaTime(); f(); parts[k, default: []].append(CACurrentMediaTime() - t) }
+    for _ in 0..<300 {
+        time("núcleo replaceSelection") { _ = doc.replaceSelection(with: "x") }
+        time("updateSpacerSize") { vp.updateSpacerSize() }
+        time("restartBlink") { vp.restartBlink() }
+        time("scrollCaretToVisible") { vp.scrollCaretToVisible() }
+        time("documentChanged (janela)") { wc.documentChanged() }
+        time("lineCount") { _ = doc.lineCount }
+        time("visibleLines(60)") { _ = doc.visibleLines(first: 1000, count: 60) }
+        time("selection") { _ = doc.selection }
+        time("insertText completo") { vp.insertText("y", replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        var ch: EditChange?
+        time("replaceSelection (sem didEdit)") { ch = doc.replaceSelection(with: "z") }
+        time("didEdit") { vp.didEdit(ch) }
+        vp.displayIfNeeded(); CATransaction.flush()
+    }
+    print("\nDecomposição (300 repetições)")
+    for (k, v) in parts.sorted(by: { $0.key < $1.key }) { print("  \(k.padding(toLength: 26, withPad: " ", startingAt: 0)) \(pct(v))") }
+    wc.window?.close()
+}
+
+// Decomposição na linha de 100 mil caracteres (cursor no fim).
+if want("declonga") {
+    let wc = DocumentWindowController()
+    wc.open(url: longURL)
+    let vp = wc.textView.viewport
+    wc.window?.makeKeyAndOrderFront(nil)
+    wc.window?.makeFirstResponder(vp)
+    let doc = vp.document!
+    vp.applySelection(.caret(6 + long.utf8.count))
+    vp.display(); CATransaction.flush()
+    var parts: [String: [Double]] = [:]
+    func time(_ k: String, _ f: () -> Void) { let t = CACurrentMediaTime(); f(); parts[k, default: []].append(CACurrentMediaTime() - t) }
+    for _ in 0..<100 {
+        time("visibleLines(linha, 1)") { _ = doc.visibleLines(first: 1, count: 1) }
+        time("visibleLines(0, 60)") { _ = doc.visibleLines(first: 0, count: 60) }
+        time("line(ofByte)") { _ = doc.line(ofByte: doc.selection.head) }
+        time("lineStartByte") { _ = doc.lineStartByte(1) }
+        time("lineCount") { _ = doc.lineCount }
+        time("segment(fim)") { _ = doc.segment(line: 1, start: 100) }
+        var ch: EditChange?
+        time("replaceSelection") { ch = doc.replaceSelection(with: "z") }
+        time("didEdit") { vp.didEdit(ch) }
+        time("scrollCaretToVisible") { vp.scrollCaretToVisible() }
+        time("updateSpacerSize") { vp.updateSpacerSize() }
+        time("display") { vp.displayIfNeeded() }
+        CATransaction.flush()
+    }
+    print("\nDecomposição, linha longa (100 repetições)")
+    for (k, v) in parts.sorted(by: { $0.key < $1.key }) { print("  \(k.padding(toLength: 26, withPad: " ", startingAt: 0)) \(pct(v))") }
+    wc.window?.close()
+}

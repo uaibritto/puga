@@ -238,7 +238,7 @@ var keys: [Double] = []
 for c in "digitando no meio".map(String.init) {
     let t = CACurrentMediaTime()
     vp9.insertText(c, replacementRange: NSRange(location: NSNotFound, length: 0))
-    vp9.display()
+    vp9.displayIfNeeded()
     CATransaction.flush()
     keys.append(CACurrentMediaTime() - t)
     pump(1.0 / 60)
@@ -382,5 +382,131 @@ print(String(format: "     colar %d MiB: %.1f ms (referência: ler a área de tr
 check(undoneOK && docX.contents.count == 2 + bigPaste.utf8.count, "E4 colagem de 30 MiB: ⌘Z e ⇧⌘Z exatos")
 wcX.window?.close()
 
-print("\nE3+E4: \(passes) ok, \(failures) falha(s)")
+// ═════ E5: renderização incremental ═════
+
+/// O que está na tela agora (o conteúdo da camada), sem pedir um novo desenho.
+@MainActor
+func screenPixels(_ v: NSView) -> [UInt8]? {
+    guard let layer = v.layer else { return nil }
+    let scale = v.window?.backingScaleFactor ?? 2
+    let w = Int(v.bounds.width * scale), h = Int(v.bounds.height * scale)
+    guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                           space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    ctx.scaleBy(x: scale, y: scale)
+    layer.render(in: ctx)
+    return Array(UnsafeBufferPointer(start: ctx.data!.assumingMemoryBound(to: UInt8.self), count: w * h * 4))
+}
+
+@MainActor
+func draw(_ vp: TextViewport) { vp.displayIfNeeded(); CATransaction.flush() }
+
+/// A tela de `vp` é igual à de uma janela nova com o mesmo texto e cursor?
+@MainActor
+func sameAsFresh(_ vp: TextViewport, _ doc: EditorDocument) -> Bool {
+    vp.caretOn = true; vp.setNeedsDisplay(vp.rowsRect(vp.selectionRows(doc))); draw(vp)
+    let shown = screenPixels(vp)
+    let (wc, ref, _) = openController(write("fresco-\(CACurrentMediaTime()).txt", text(doc)))
+    ref.applySelection(doc.selection); ref.needsDisplay = true; draw(ref)
+    let same = shown != nil && ref.frame == vp.frame && screenPixels(ref) == shown
+    wc.window?.close()
+    return same
+}
+
+// Redesenho parcial: depois de várias edições desenhadas só nas linhas sujas, a tela
+// é igual à de uma janela nova aberta com o mesmo texto (sem caches compartilhados).
+let partialText = "linha um\nlinha dois\nlinha três 漢字 🎉\nquatro\ncinco\n"
+let (wcP, vpP, docP) = openController(write("parcial.txt", Array(partialText.utf8)))
+vpP.needsDisplay = true; draw(vpP)
+vpP.applySelection(.caret(8)); draw(vpP)
+var drawnPerKey: [Int] = []
+for ch in "abc" {
+    vpP.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0))
+    draw(vpP)
+    drawnPerKey.append(vpP.lastFrame.drawnLines)
+}
+check(drawnPerKey.allSatisfy { $0 >= 1 && $0 <= 2 }, "E5 digitar redesenha só a linha editada: \(drawnPerKey) linhas por tecla")
+// Mesmo número de linhas, várias linhas trocadas: "umabc\nlinha" → "UM\nLINHA".
+let umStart = 6, umEnd = umStart + "umabc\nlinha".utf8.count
+vpP.applySelection(TextSelection(anchor: umStart, head: umEnd)); draw(vpP)
+vpP.insert("UM\nLINHA"); draw(vpP)
+check(text(docP) == Array("linha UM\nLINHA dois\nlinha três 漢字 🎉\nquatro\ncinco\n".utf8), "E5 colar duas linhas sobre duas linhas")
+check(sameAsFresh(vpP, docP), "E5 colar duas linhas sobre duas linhas: a tela mostra as duas linhas novas")
+vpP.deleteBackward(nil); draw(vpP)
+vpP.undo(nil); draw(vpP)
+vpP.redo(nil); draw(vpP)
+vpP.applySelection(TextSelection(anchor: docP.lineStartByte(2), head: docP.lineStartByte(2) + 5)); draw(vpP)
+vpP.insertText("Z", replacementRange: NSRange(location: NSNotFound, length: 0)); draw(vpP)
+vpP.blinkTimer?.invalidate()
+let shownP = screenPixels(vpP)
+let finalP = text(docP), headP = docP.selection.head
+let (wcR, vpR, docR) = openController(write("referencia.txt", finalP))
+vpR.applySelection(.caret(headP)); vpR.needsDisplay = true; draw(vpR)
+vpR.blinkTimer?.invalidate()
+let shownR = screenPixels(vpR)
+check(docR.selection == docP.selection && vpR.frame == vpP.frame, "E5 referência na mesma posição e seleção")
+check(shownP != nil && shownP == shownR, "E5 tela depois de redesenhos parciais é idêntica à de uma janela nova (\(shownP?.count ?? 0) bytes de pixels)")
+wcR.window?.close()
+// Controle: uma letra diferente muda a imagem (a comparação enxerga o texto).
+var otherP = finalP; otherP[0] = UInt8(ascii: "L")
+let (wcO, vpO, _) = openController(write("controle.txt", otherP))
+vpO.applySelection(.caret(headP)); vpO.needsDisplay = true; draw(vpO); vpO.blinkTimer?.invalidate()
+check(screenPixels(vpO) != shownR, "E5 controle: texto diferente dá imagem diferente")
+wcO.window?.close()
+// Linha alterada por várias edições sem mudar a contagem não fica com composição velha.
+check(vpP.lineCache.keys.allSatisfy { $0 < docP.lineCount }, "E5 cache de linhas só com linhas existentes")
+wcP.window?.close()
+
+// Linha longa: os segmentos mantidos depois de editar são os mesmos de uma medição nova.
+var longE5 = ""
+var unitsE5 = 0
+let piecesE5 = ["abc ", "ação ", "漢字 ", "🎉", "e\u{301}"]
+var kE5 = 0
+while unitsE5 < 60_000 { let u = piecesE5[kE5 % piecesE5.count]; longE5 += u; unitsE5 += u.count; kE5 += 1 }
+let (wcL, vpL, docL) = openController(write("longa-e5.txt", Array(("antes\n" + longE5 + "\ndepois\n").utf8)))
+@MainActor
+func segmentsAgree(_ what: String) {
+    draw(vpL)
+    let caretBefore = vpL.caretRect(at: docL.selection.head)
+    guard let kept = vpL.segmented[1]?.entries else { check(false, what + ": sem segmentos"); return }
+    vpL.segmented.removeAll(); vpL.segmentCache.removeAll()
+    let caretAfter = vpL.caretRect(at: docL.selection.head)
+    let fresh = vpL.segmented[1]?.entries ?? []
+    let n = min(kept.count, fresh.count)
+    let same = n > 0 && (0..<n).allSatisfy { i in
+        kept[i].start == fresh[i].start && kept[i].bytes == fresh[i].bytes && kept[i].window == fresh[i].window
+            && abs(kept[i].x - fresh[i].x) < 0.001 && abs(kept[i].width - fresh[i].width) < 0.001
+    }
+    check(same && abs(caretBefore.minX - caretAfter.minX) < 0.001, what + " (\(n) segmentos comparados)")
+}
+var midL = 6 + longE5.utf8.count / 2
+let bytesL = Array(longE5.utf8)
+while (bytesL[midL - 6] & 0xC0) == 0x80 { midL += 1 }
+// Volta ao início de um Character (o "e" de "e\u{301}" não pode perder o acento).
+midL = 6 + characterBoundaries(longE5).last(where: { $0 <= midL - 6 })!
+vpL.applySelection(.caret(midL)); draw(vpL)
+for ch in "digitado no meio " { vpL.insertText(String(ch), replacementRange: NSRange(location: NSNotFound, length: 0)); draw(vpL) }
+segmentsAgree("E5 linha longa: segmentos mantidos ao digitar no meio são os de uma medição nova")
+for _ in 0..<5 { vpL.deleteBackward(nil); draw(vpL) }
+segmentsAgree("E5 linha longa: segmentos mantidos ao apagar")
+vpL.insertText("\u{301}", replacementRange: NSRange(location: NSNotFound, length: 0)); draw(vpL)
+segmentsAgree("E5 linha longa: acento combinante junta-se ao caractere anterior")
+vpL.applySelection(.caret(6 + longE5.utf8.count + 17 - 5)); draw(vpL)
+vpL.insertText("fim", replacementRange: NSRange(location: NSNotFound, length: 0)); draw(vpL)
+segmentsAgree("E5 linha longa: digitar perto do fim")
+vpL.applySelection(.caret(midL)); draw(vpL)
+vpL.insertNewline(nil); draw(vpL)
+vpL.undo(nil); draw(vpL)
+segmentsAgree("E5 linha longa: Enter no meio e ⌘Z")
+wcL.window?.close()
+
+// Posição do cursor pelos runs = Core Text, em todos os limites de Character.
+let caretProbe = TextViewport()
+for sample in [line1, "abc ação 漢字 🎉 e\u{301} 한국어 \t tab", "inglês עברית العربية misto 123", String(repeating: "ação 漢字 🎉 ", count: 400)] {
+    let ct = caretProbe.compose(sample)
+    let bounds16 = characterBoundaries(sample).map { TextViewport.utf16Offset(in: sample, byteOffset: $0) }
+    let worst = bounds16.map { abs(TextViewport.caretX(ct, $0) - CTLineGetOffsetForStringIndex(ct, $0, nil)) }.max() ?? 0
+    check(worst < 0.01, "E5 cursor pelos runs igual ao Core Text (\(sample.count) caracteres, diferença máx \(String(format: "%.4f", worst)))")
+}
+
+print("\nE3+E4+E5: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

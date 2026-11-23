@@ -45,7 +45,13 @@ extension TextViewport {
         while let next = s.nextStart, (s.entries.last.map { $0.start + $0.bytes } ?? 0) <= o, s.measuredWidth <= x {
             guard let doc = document, let seg = doc.segment(line: line, start: next) else { s.nextStart = nil; break }
             let ct = compose(seg.text)
-            s.entries.append(.init(start: seg.start, bytes: seg.text.utf8.count, x: s.measuredWidth, width: Self.width(ct), units: seg.text.utf16.count))
+            let w = Self.width(ct), bytes = seg.text.utf8.count
+            // Guarda a composição do segmento procurado (o do byte `o` ou da posição
+            // `x`), que é usado logo em seguida; os demais só foram medidos.
+            if (seg.start...(seg.start + bytes)).contains(o) || (s.measuredWidth...(s.measuredWidth + w)).contains(x) {
+                segmentCache[SegmentKey(line: line, index: s.entries.count)] = ct
+            }
+            s.entries.append(.init(start: seg.start, bytes: bytes, x: s.measuredWidth, width: w, units: seg.text.utf16.count, window: seg.window))
             s.nextStart = seg.next
         }
         return s
@@ -63,13 +69,13 @@ extension TextViewport {
     /// Posição horizontal (coordenadas da linha) do byte `o` dentro da linha.
     func xOffset(line vl: VisibleLine, offset o: Int) -> CGFloat {
         if isShort(vl) {
-            return CTLineGetOffsetForStringIndex(cachedLine(vl), Self.utf16Offset(in: vl.text, byteOffset: o), nil)
+            return Self.caretX(cachedLine(vl), Self.utf16Offset(in: vl.text, byteOffset: o))
         }
         let s = measuredSegments(vl.index, untilByte: o)
         guard let i = s.entries.lastIndex(where: { $0.start <= o }) else { return 0 }
         let e = s.entries[i]
         guard let (ct, text) = segmentLine(vl.index, i, e) else { return e.x }
-        return e.x + CTLineGetOffsetForStringIndex(ct, Self.utf16Offset(in: text, byteOffset: o - e.start), nil)
+        return e.x + Self.caretX(ct, Self.utf16Offset(in: text, byteOffset: o - e.start))
     }
 
     /// Byte do documento mais próximo da posição horizontal `x` na linha `line`.
@@ -107,10 +113,7 @@ extension TextViewport {
         guard let sv = scrollView, let doc = document, let vl = doc.visibleLines(first: doc.line(ofByte: doc.selection.head), count: 1).first else { return }
         let x = xOffset(line: vl, offset: doc.selection.head - vl.startByte)
         let textWidth = bounds.width - gutterWidth - 2 * textInset
-        if x + 4 * advance > knownTextWidth {
-            knownTextWidth = x + 4 * advance
-            updateSpacerSize()
-        }
+        if growTextWidth(to: x + 4 * advance) { updateSpacerSize() }
         var origin = sv.contentView.bounds.origin
         if x < origin.x { origin.x = max(0, x - 4 * advance) } else if x > origin.x + textWidth { origin.x = x - textWidth + 4 * advance }
         let top = CGFloat(vl.index) * lineHeight
@@ -225,23 +228,54 @@ extension TextViewport {
     /// Invalida as linhas afetadas por uma ou mais alterações (edição, desfazer, refazer).
     func didChange(_ changes: [EditChange]) {
         guard let doc = document, !changes.isEmpty else { return }
+        // Linha longa: os segmentos antes do ponto editado continuam válidos (E5). Só
+        // com uma alteração: com várias (desfazer um grupo), os offsets na linha de
+        // cada uma não são os do texto final, e a linha é refeita inteira.
+        var partial: (line: Int, keep: Int)?
+        if changes.count == 1, let c = changes.first, let s = segmented[c.firstLine] {
+            partial = (c.firstLine, s.truncate(atByte: c.start - doc.lineStartByte(c.firstLine)))
+        }
+        func dropLine(_ line: Int) {
+            lineCache[line] = nil
+            if let p = partial, p.line == line {
+                if segmentCache.keys.contains(where: { $0.line == line && $0.index >= p.keep }) {
+                    segmentCache = segmentCache.filter { $0.key.line != line || $0.key.index < p.keep }
+                }
+            } else {
+                segmented[line] = nil
+                if segmentCache.keys.contains(where: { $0.line == line }) {
+                    segmentCache = segmentCache.filter { $0.key.line != line }
+                }
+            }
+        }
         if let first = changes.filter(\.lineCountChanged).map(\.firstLine).min() {
-            lineCache = lineCache.filter { $0.key < first }
-            segmented = segmented.filter { $0.key < first }
-            segmentCache = segmentCache.filter { $0.key.line < first }
+            dropLine(first)
+            lineCache = lineCache.filter { $0.key <= first }
+            segmented = segmented.filter { $0.key <= first }
+            segmentCache = segmentCache.filter { $0.key.line <= first }
             let digits = String(max(doc.lineCount, 1)).count
             gutterWidth = CGFloat(max(digits, 2)) * advance + 2 * textInset + 4
         }
+        // Sem mudar a contagem, a alteração ainda pode trocar várias linhas por outras
+        // tantas (colar "x\ny" sobre "a\nb"): todas são refeitas.
         for c in changes where !c.lineCountChanged {
-            lineCache[c.firstLine] = nil
-            segmented[c.firstLine] = nil
-            segmentCache = segmentCache.filter { $0.key.line != c.firstLine }
+            for line in c.firstLine...c.lastLine { dropLine(line) }
         }
         goalX = nil
+        let scrollBefore = frame.origin, gutterBefore = gutterWidth
         updateSpacerSize()
         restartBlink()
         scrollCaretToVisible()
-        needsDisplay = true
+        // Redesenho (E5): sem mudar a contagem de linhas, a rolagem nem a margem, só as
+        // linhas alteradas e as do cursor e da seleção (antes e depois) mudam na tela.
+        if changes.allSatisfy({ !$0.lineCountChanged }), frame.origin == scrollBefore, gutterWidth == gutterBefore {
+            var rows = changes.map { $0.firstLine...$0.lastLine }
+            if let drawn = drawnSelectionRows { rows.append(drawn) }
+            rows.append(selectionRows(doc))
+            for r in rows { setNeedsDisplay(rowsRect(r)) }
+        } else {
+            needsDisplay = true
+        }
         onChange?()
     }
 
@@ -255,7 +289,10 @@ extension TextViewport {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.caretOn.toggle()
-                self.needsDisplay = true
+                // Só a linha do cursor muda (com seleção, o cursor não é desenhado).
+                if let doc = self.document, doc.selection.isEmpty {
+                    self.setNeedsDisplay(self.rowsRect(self.selectionRows(doc)))
+                }
             }
         }
     }
