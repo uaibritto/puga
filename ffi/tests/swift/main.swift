@@ -359,5 +359,15 @@ for step in 0..<3000 {
 }
 check(diffOK, "E2 diferencial: 3 mil operações UTF-16 (edições, desfazer, refazer) idênticas a NSMutableString, com ZWJ, combinantes, hangul, devanágari, CJK, CRLF")
 
+// D1 (bloco 4): documento novo, sem arquivo.
+let untitled = CoreDocument.newUntitled()
+check(untitled.isUntitled() && untitled.contents().isEmpty && !untitled.isModified() && untitled.summary().name.isEmpty, "D1 documento novo: vazio, sem arquivo, sem alterações")
+_ = try! untitled.replaceSelection(text: "novo ç\n")
+check(saveFailure { try untitled.save() } == .Untitled && untitled.isModified() && untitled.contents() == Data("novo ç\n".utf8), "D1 salvar sem arquivo: recusado com Untitled, texto intacto")
+let untitledPath = FileManager.default.temporaryDirectory.appendingPathComponent("orka-d1-\(ProcessInfo.processInfo.processIdentifier).txt").path
+_ = try! untitled.saveAs(path: untitledPath)
+check(!untitled.isUntitled() && !untitled.isModified() && FileManager.default.contents(atPath: untitledPath) == Data("novo ç\n".utf8), "D1 Salvar como dá um arquivo ao documento novo")
+try? FileManager.default.removeItem(atPath: untitledPath)
+
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

@@ -34,6 +34,8 @@ enum DocumentOpenError: Error, Equatable {
 }
 
 enum DocumentSaveError: Error, Equatable {
+    /// Documento novo, ainda sem arquivo: só "Salvar como…" (bloco 4, D1).
+    case untitled
     case externallyModified(reason: String)
     case permissionDenied(step: String)
     case io(step: String, message: String)
@@ -57,6 +59,14 @@ final class EditorDocument {
             throw .io(String(describing: error))
         }
     }
+
+    /// Documento novo e vazio, sem arquivo (bloco 4, D1).
+    static func newUntitled() -> EditorDocument {
+        EditorDocument(core: CoreDocument.newUntitled())
+    }
+
+    /// Ainda sem arquivo (salvar exige "Salvar como…")?
+    var isUntitled: Bool { core.isUntitled() }
 
     var info: DocumentInfo {
         let s = core.summary()
@@ -124,6 +134,7 @@ extension DocumentOpenError {
 extension DocumentSaveError {
     fileprivate init(_ e: SaveFailure) {
         switch e {
+        case .Untitled: self = .untitled
         case .ExternallyModified(let reason): self = .externallyModified(reason: reason)
         case .PermissionDenied(let step): self = .permissionDenied(step: stepLabel(step))
         case .Io(let step, let message): self = .io(step: stepLabel(step), message: message)

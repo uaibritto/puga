@@ -1,6 +1,8 @@
 // Janela do documento: a superfície de texto Core Text própria (RENDERING.md) e a barra
 // de estado com as informações do bloco 1. Bloco 3: edição com cursor, seleção, desfazer
 // e refazer; salvar, "Salvar como…" e os avisos de alterações não salvas ao fechar e sair.
+// Bloco 4, D1: um documento por janela (o registro fica em AppDelegate.swift), documento
+// novo sem arquivo, abas nativas e arquivos arrastados para a janela.
 
 import AppKit
 
@@ -22,6 +24,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         )
         window.title = "Orka"
         window.isReleasedWhenClosed = false
+        // Abas nativas: as janelas de documento do Orka se agrupam entre si (a
+        // preferência do sistema decide se novas janelas abrem como abas).
+        window.tabbingIdentifier = "dev.orka.document"
         window.minSize = NSSize(width: 420, height: 240)
         super.init(window: window)
         window.delegate = self
@@ -37,6 +42,31 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
 
     var hasDocument: Bool { editorDocument != nil }
 
+    /// Chamado quando a janela fecha (o registro de documentos a esquece).
+    var onClose: (() -> Void)?
+    /// Chamado depois de um "Salvar como…" bem-sucedido (arquivos recentes).
+    var onSavedAs: ((URL) -> Void)?
+    /// Nome do documento sem arquivo ("Sem título", "Sem título 2"…).
+    private(set) var untitledName: String?
+
+    /// Número de "Sem título N" (1 para "Sem título"), enquanto não tem arquivo.
+    var untitledNumber: Int? {
+        guard let name = untitledName, editorDocument?.isUntitled == true else { return nil }
+        return name == "Sem título" ? 1 : Int(name.dropFirst("Sem título ".count))
+    }
+
+    /// Caminho real do arquivo aberto (nil sem documento ou sem arquivo).
+    var filePath: String? {
+        guard let doc = editorDocument, !doc.isUntitled else { return nil }
+        return doc.info.path
+    }
+
+    /// Documento sem arquivo, vazio e nunca editado: pode ser substituído ao abrir.
+    var isPristine: Bool {
+        guard let doc = editorDocument else { return true }
+        return doc.isUntitled && !doc.isModified && !doc.canUndo && doc.byteLength == 0
+    }
+
     /// Há alterações não salvas que o usuário ainda não decidiu descartar?
     var hasUnsavedChanges: Bool { !changesDiscarded && (editorDocument?.isModified ?? false) }
     private var changesDiscarded = false
@@ -46,40 +76,42 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: Ações
 
-    @objc func openDocument(_ sender: Any?) {
-        // Abrir outro arquivo nunca descarta alterações em silêncio.
-        confirmUnsavedChanges { [weak self] proceed in
-            if proceed { self?.presentOpenPanel() }
-        }
-    }
-
-    private func presentOpenPanel() {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            MainActor.assumeIsolated { self?.open(url: url) }
-        }
-    }
-
-    func open(url: URL) {
+    /// Abre `url` nesta janela (testes e reaproveitamento). Nunca substitui um
+    /// documento com alterações não salvas.
+    @discardableResult
+    func open(url: URL) -> Bool {
+        guard !hasUnsavedChanges else { return false }
         do {
             // Uma falha não altera o documento já aberto.
-            let doc = try EditorDocument.open(url: url)
-            editorDocument = doc
-            changesDiscarded = false
-            textView.show(doc)
-            textView.viewport.onChange = { [weak self] in self?.documentChanged() }
-            window?.makeFirstResponder(textView.viewport)
-            display(doc.info)
-            documentChanged()
-            statusLabel.stringValue = "Aberto sem alterações."
+            load(try EditorDocument.open(url: url))
+            return true
         } catch {
-            alert("Não foi possível abrir “\(url.lastPathComponent)”.", message(for: error))
+            alert("Não foi possível abrir “\(url.lastPathComponent)”.", Self.message(for: error))
+            return false
         }
+    }
+
+    /// Passa a mostrar e editar `doc`.
+    func load(_ doc: EditorDocument) {
+        editorDocument = doc
+        changesDiscarded = false
+        closingConfirmed = false
+        untitledName = nil
+        textView.show(doc)
+        textView.viewport.onChange = { [weak self] in self?.documentChanged() }
+        window?.makeFirstResponder(textView.viewport)
+        display(doc.info)
+        documentChanged()
+        statusLabel.stringValue = "Aberto sem alterações."
+    }
+
+    /// Documento novo, vazio, sem arquivo.
+    func loadUntitled(name: String) {
+        let doc = EditorDocument.newUntitled()
+        load(doc)
+        untitledName = name
+        display(doc.info)
+        statusLabel.stringValue = "Documento novo: salvar pede um nome e uma pasta."
     }
 
     /// Indicador de modificado (ponto no botão de fechar) e situação.
@@ -102,14 +134,18 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         guard let doc = editorDocument else { completion?(false); return }
         textView.viewport.commitComposition() // salvar confirma o texto marcado
         textView.viewport.endTyping() // o salvamento encerra o grupo de digitação
+        // Documento novo: salvar é "Salvar como…" (escolher nome e pasta).
+        if doc.isUntitled { presentSaveAsPanel(completion); return }
         do {
             report(try doc.save())
             completion?(true)
         } catch .externallyModified(let reason) {
             offerSaveAs(reason: reason, completion: completion)
+        } catch .untitled {
+            presentSaveAsPanel(completion)
         } catch {
             statusLabel.stringValue = "Não foi salvo. O arquivo em disco não foi alterado."
-            alert("Não foi possível salvar.", message(for: error))
+            alert("Não foi possível salvar.", Self.message(for: error))
             completion?(false)
         }
     }
@@ -145,13 +181,24 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// "Salvar como…" (⇧⌘S).
+    @objc func saveDocumentAs(_ sender: Any?) {
+        textView.viewport.commitComposition()
+        presentSaveAsPanel(nil)
+    }
+
     private func presentSaveAsPanel(_ completion: ((Bool) -> Void)?) {
         guard let window, let doc = editorDocument else { completion?(false); return }
-        let current = URL(fileURLWithPath: doc.info.path)
         let panel = NSSavePanel()
-        panel.directoryURL = current.deletingLastPathComponent()
-        let base = current.deletingPathExtension().lastPathComponent, ext = current.pathExtension
-        panel.nameFieldStringValue = ext.isEmpty ? "\(base) (cópia)" : "\(base) (cópia).\(ext)"
+        if doc.isUntitled {
+            // Documento novo: pasta padrão do painel, nome da janela.
+            panel.nameFieldStringValue = "\(untitledName ?? "Sem título").txt"
+        } else {
+            let current = URL(fileURLWithPath: doc.info.path)
+            panel.directoryURL = current.deletingLastPathComponent()
+            let base = current.deletingPathExtension().lastPathComponent, ext = current.pathExtension
+            panel.nameFieldStringValue = ext.isEmpty ? "\(base) (cópia)" : "\(base) (cópia).\(ext)"
+        }
         panel.beginSheetModal(for: window) { [weak self] response in
             MainActor.assumeIsolated {
                 guard response == .OK, let url = panel.url, let self else { completion?(false); return }
@@ -167,10 +214,12 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         textView.viewport.endTyping()
         do {
             report(try doc.saveAs(url: url))
+            untitledName = nil
+            onSavedAs?(URL(fileURLWithPath: doc.info.path))
             completion?(true)
         } catch {
             statusLabel.stringValue = "Não foi salvo."
-            alert("Não foi possível salvar como “\(url.lastPathComponent)”.", message(for: error))
+            alert("Não foi possível salvar como “\(url.lastPathComponent)”.", Self.message(for: error))
             completion?(false)
         }
     }
@@ -181,7 +230,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     func confirmUnsavedChanges(_ proceed: @escaping (Bool) -> Void) {
         guard hasUnsavedChanges, let window, let doc = editorDocument else { proceed(true); return }
         let a = NSAlert()
-        a.messageText = "Salvar as alterações em “\(doc.info.name)”?"
+        a.messageText = "Salvar as alterações em “\(untitledName ?? doc.info.name)”?"
         a.informativeText = "Se você não salvar, as alterações serão perdidas."
         a.addButton(withTitle: "Salvar")
         a.addButton(withTitle: "Não salvar")
@@ -212,7 +261,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let openButton = NSButton(title: "Abrir…", target: self, action: #selector(openDocument(_:)))
+        // Abrir é do aplicativo (abre numa janela própria): alvo pela cadeia de respostas.
+        let openButton = NSButton(title: "Abrir…", target: nil, action: #selector(AppDelegate.openDocumentWindow(_:)))
         saveButton.target = self
         saveButton.action = #selector(saveDocument(_:))
         saveButton.isEnabled = false
@@ -242,10 +292,19 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         window?.contentView = content
+        // Arquivos arrastados para a janela abrem em janelas (ou abas) próprias.
+        textView.registerForDraggedTypes([.fileURL])
     }
 
     private func display(_ info: DocumentInfo) {
         saveButton.isEnabled = true
+        if editorDocument?.isUntitled == true {
+            window?.title = untitledName ?? "Sem título"
+            window?.representedURL = nil
+            infoLabel.stringValue = "Documento novo, ainda sem arquivo."
+            infoLabel.toolTip = nil
+            return
+        }
         window?.title = info.name
         window?.representedURL = URL(fileURLWithPath: info.path)
         let size = ByteCountFormatter.string(fromByteCount: Int64(info.sizeBytes), countStyle: .file)
@@ -261,7 +320,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         a.beginSheetModal(for: window)
     }
 
-    private func message(for error: Error) -> String {
+    static func message(for error: Error) -> String {
         switch error {
         case let e as DocumentOpenError:
             switch e {
@@ -275,6 +334,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             }
         case let e as DocumentSaveError:
             switch e {
+            case .untitled:
+                return "O documento ainda não tem arquivo: use “Salvar como…”."
             case .externallyModified(let reason):
                 return "O arquivo foi alterado fora do Orka (\(reason)). Para não apagar essa alteração, nada foi gravado."
             case .permissionDenied(let step): return "Sem permissão (etapa: \(step)). O arquivo em disco não foi alterado."
@@ -298,10 +359,41 @@ extension DocumentWindowController {
         }
         return false
     }
+
+    func windowWillClose(_ notification: Notification) {
+        onClose?()
+    }
+
+    /// Botão "+" da barra de abas nativa: documento novo como aba desta janela.
+    @objc override func newWindowForTab(_ sender: Any?) {
+        (NSApp.delegate as? AppDelegate)?.newTab(in: self)
+    }
 }
 
 extension DocumentWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(saveDocument(_:)) ? hasDocument : true
+        switch item.action {
+        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)): hasDocument
+        default: true
+        }
+    }
+}
+
+// MARK: - Arquivos arrastados para a janela
+
+extension TextScrollView {
+    private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
+        (info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    @objc override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    @objc override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(sender)
+        guard !urls.isEmpty, let app = NSApp.delegate as? AppDelegate else { return false }
+        app.open(urls)
+        return true
     }
 }

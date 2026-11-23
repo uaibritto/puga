@@ -51,6 +51,8 @@ pub enum SaveStage {
 /// temporário ficou para trás (a remoção do temporário é conferida nos testes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveError {
+    /// Documento novo, ainda sem arquivo: só "Salvar como…" (bloco 4, D1).
+    Untitled,
     /// O arquivo mudou fora do Orka desde a abertura (ou o último salvamento).
     ExternallyModified { reason: String },
     PermissionDenied { stage: SaveStage },
@@ -104,6 +106,9 @@ pub struct Document {
     snapshot: Rope,
     bom: bool,
     disk: DiskState,
+    /// Documento novo, ainda sem arquivo (bloco 4, D1): `target` vazio até o primeiro
+    /// "Salvar como…".
+    untitled: bool,
     /// Seleção, histórico de desfazer e revisão (bloco 3, `edit.rs`).
     pub(crate) edit: crate::edit::EditState,
 }
@@ -162,8 +167,28 @@ impl Document {
             rope,
             bom,
             disk: DiskState { dev: meta.dev(), ino: meta.ino(), size: bytes.len() as u64 },
+            untitled: false,
             edit: crate::edit::EditState::default(),
         })
+    }
+
+    /// Documento novo e vazio, sem arquivo (UTF-8, sem BOM). Salvar exige
+    /// "Salvar como…"; até lá nada é gravado em lugar nenhum.
+    pub fn new_untitled() -> Document {
+        Document {
+            target: PathBuf::new(),
+            snapshot: Rope::new(),
+            rope: Rope::new(),
+            bom: false,
+            disk: DiskState { dev: 0, ino: 0, size: 0 },
+            untitled: true,
+            edit: crate::edit::EditState::default(),
+        }
+    }
+
+    /// Ainda sem arquivo?
+    pub fn is_untitled(&self) -> bool {
+        self.untitled
     }
 
     pub fn info(&self) -> DocumentInfo {
@@ -204,6 +229,9 @@ impl Document {
         // Um grupo de desfazer aberto termina no salvamento: o que vier depois é outra
         // unidade (senão "modificado" não acompanharia o conteúdo).
         self.end_undo_group();
+        if self.untitled {
+            return Err(SaveError::Untitled);
+        }
         // 1. Alteração externa, imediatamente antes de gravar. Uma alteração entre esta
         //    verificação e a troca (etapa 5) não é detectável: limitação documentada.
         self.verify_unchanged()?;
@@ -313,6 +341,7 @@ impl Document {
 
         // A partir daqui o arquivo novo está no lugar: o disco tem o conteúdo da rope.
         self.target = dest.to_path_buf();
+        self.untitled = false;
         self.snapshot = self.rope.clone();
         self.edit.mark_saved();
         self.disk = DiskState { dev: new_meta.dev(), ino: new_meta.ino(), size: new_meta.len() };
@@ -328,6 +357,9 @@ impl Document {
     /// O arquivo em disco ainda é o que o Orka abriu ou salvou por último?
     /// Compara identidade, tamanho e todos os bytes com o instantâneo.
     pub fn verify_unchanged(&self) -> Result<(), SaveError> {
+        if self.untitled {
+            return Err(SaveError::Untitled);
+        }
         let modified = |reason: &str| SaveError::ExternallyModified { reason: reason.into() };
         let mut file = match File::open(&self.target) {
             Ok(f) => f,

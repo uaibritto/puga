@@ -1,0 +1,265 @@
+// Aplicativo e documentos (bloco 4, D1): um documento independente por janela, com o
+// próprio histórico de edição; abas nativas do macOS (agrupamento de janelas do
+// sistema); Novo, Abrir (também pelo Finder, pelo Dock e arrastando), Abrir recente;
+// fechar e sair nunca descartam alterações em silêncio.
+//
+// - Um arquivo já aberto não é aberto de novo: a janela dele vem para a frente (duas
+//   cópias independentes do mesmo arquivo poderiam sobrescrever uma à outra).
+// - Abrir com uma janela "Sem título" intocada na frente reaproveita essa janela.
+// - Arquivos recentes: a lista pública do NSDocumentController (a mesma do Dock), sem
+//   NSDocument.
+
+import AppKit
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Documentos abertos, na ordem em que foram abertos.
+    private(set) var controllers: [DocumentWindowController] = []
+
+    /// Lista de recentes (injetável nos testes).
+    var recentURLs: () -> [URL] = { NSDocumentController.shared.recentDocumentURLs }
+    var noteRecent: (URL) -> Void = { NSDocumentController.shared.noteNewRecentDocumentURL($0) }
+    var clearRecents: () -> Void = { NSDocumentController.shared.clearRecentDocuments(nil) }
+    /// Apresenta um alerta sem janela de documento (injetável nos testes).
+    var presentAlert: (NSAlert) -> Void = { _ = $0.runModal() }
+    /// Painel de abrir (injetável nos testes): devolve os arquivos escolhidos.
+    var chooseFiles: (@escaping @MainActor ([URL]) -> Void) -> Void = { done in
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.begin { response in
+            MainActor.assumeIsolated { done(response == .OK ? panel.urls : []) }
+        }
+    }
+
+    let recentMenu = NSMenu(title: "Abrir recente")
+
+    // MARK: Ciclo do aplicativo
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = buildMenu()
+        NSApp.activate()
+    }
+
+    /// Sem arquivos para abrir no lançamento: um documento novo.
+    func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { true }
+
+    func applicationOpenUntitledFile(_ sender: NSApplication) -> Bool {
+        newDocument()
+        return true
+    }
+
+    /// Finder ("Abrir com", duplo clique), arrastar para o ícone no Dock.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        open(urls)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    /// Sair nunca descarta alterações em silêncio: pergunta documento a documento;
+    /// "Cancelar" em qualquer um mantém o aplicativo aberto.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for wc in controllers { wc.textView.viewport.commitComposition() } // o texto marcado conta como alteração
+        let pending = controllers.filter(\.hasUnsavedChanges)
+        guard !pending.isEmpty else { return .terminateNow }
+        reviewUnsaved(pending[...]) { ok in NSApp.reply(toApplicationShouldTerminate: ok) }
+        return .terminateLater
+    }
+
+    /// Pergunta, um de cada vez, pelos documentos com alterações não salvas.
+    func reviewUnsaved(_ pending: ArraySlice<DocumentWindowController>, _ done: @escaping (Bool) -> Void) {
+        guard let wc = pending.first else { done(true); return }
+        wc.window?.makeKeyAndOrderFront(nil)
+        wc.confirmUnsavedChanges { [weak self] ok in
+            guard ok else { done(false); return }
+            self?.reviewUnsaved(pending.dropFirst(), done)
+        }
+    }
+
+    // MARK: Documentos
+
+    /// Janela nova para `doc` (em cascata a partir da janela da frente).
+    private func makeController() -> DocumentWindowController {
+        let previous = NSApp.keyWindow ?? controllers.last?.window
+        let wc = DocumentWindowController()
+        if let previous, let window = wc.window {
+            window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX, y: previous.frame.maxY)))
+        }
+        wc.onClose = { [weak self, weak wc] in
+            guard let self, let wc else { return }
+            self.controllers.removeAll { $0 === wc }
+        }
+        wc.onSavedAs = { [weak self] url in self?.noteRecent(url) }
+        controllers.append(wc)
+        return wc
+    }
+
+    /// Menor número livre para "Sem título N" entre as janelas abertas.
+    private func nextUntitledName() -> String {
+        let used = Set(controllers.compactMap(\.untitledNumber))
+        var n = 1
+        while used.contains(n) { n += 1 }
+        return n == 1 ? "Sem título" : "Sem título \(n)"
+    }
+
+    /// Documento novo, vazio e sem arquivo.
+    @discardableResult
+    func newDocument() -> DocumentWindowController {
+        let name = nextUntitledName()
+        let wc = makeController()
+        wc.loadUntitled(name: name)
+        wc.window?.makeKeyAndOrderFront(nil)
+        return wc
+    }
+
+    @objc func newDocumentWindow(_ sender: Any?) { newDocument() }
+
+    /// Documento novo como aba da janela `parent` (botão "+" da barra de abas).
+    @discardableResult
+    func newTab(in parent: DocumentWindowController) -> DocumentWindowController {
+        let name = nextUntitledName()
+        let wc = makeController()
+        wc.loadUntitled(name: name)
+        if let parentWindow = parent.window, let window = wc.window {
+            parentWindow.addTabbedWindow(window, ordered: .above)
+        }
+        wc.window?.makeKeyAndOrderFront(nil)
+        return wc
+    }
+
+    @objc func openDocumentWindow(_ sender: Any?) {
+        chooseFiles { [weak self] urls in self?.open(urls) }
+    }
+
+    func open(_ urls: [URL]) {
+        for url in urls { open(url: url) }
+    }
+
+    /// Caminho real (symlinks resolvidos), para reconhecer um arquivo já aberto.
+    private static func realPath(_ url: URL) -> String {
+        guard let p = realpath(url.path, nil) else { return url.standardizedFileURL.path }
+        defer { free(p) }
+        return String(cString: p)
+    }
+
+    /// Abre `url` numa janela própria. Se já está aberto, traz a janela para a frente.
+    /// Uma falha não cria janela vazia.
+    @discardableResult
+    func open(url: URL) -> DocumentWindowController? {
+        let path = Self.realPath(url)
+        if let existing = controllers.first(where: { $0.filePath == path }) {
+            existing.window?.makeKeyAndOrderFront(nil)
+            return existing
+        }
+        let doc: EditorDocument
+        do {
+            doc = try EditorDocument.open(url: url)
+        } catch {
+            let a = NSAlert()
+            a.messageText = "Não foi possível abrir “\(url.lastPathComponent)”."
+            a.informativeText = DocumentWindowController.message(for: error)
+            if let window = NSApp.keyWindow, window.attachedSheet == nil {
+                a.beginSheetModal(for: window)
+            } else {
+                presentAlert(a)
+            }
+            return nil
+        }
+        // Uma janela "Sem título" intocada na frente é reaproveitada.
+        let front = controllers.first { $0.window?.isKeyWindow == true } ?? controllers.last
+        let wc = (front?.isPristine == true ? front : nil) ?? makeController()
+        wc.load(doc)
+        wc.window?.makeKeyAndOrderFront(nil)
+        noteRecent(URL(fileURLWithPath: doc.info.path))
+        return wc
+    }
+
+    @objc func openRecentDocument(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        open(url: url)
+    }
+
+    @objc func clearRecentDocuments(_ sender: Any?) {
+        clearRecents()
+    }
+
+    // MARK: Menus
+
+    private func buildMenu() -> NSMenu {
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Sobre o Orka", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Ocultar o Orka", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Encerrar o Orka", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        main.addItem(appItem)
+
+        let fileItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "Arquivo")
+        fileMenu.addItem(withTitle: "Novo", action: #selector(newDocumentWindow(_:)), keyEquivalent: "n")
+        fileMenu.addItem(withTitle: "Abrir…", action: #selector(openDocumentWindow(_:)), keyEquivalent: "o")
+        let recentItem = fileMenu.addItem(withTitle: "Abrir recente", action: nil, keyEquivalent: "")
+        recentMenu.delegate = self
+        recentItem.submenu = recentMenu
+        fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "Fechar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenu.addItem(withTitle: "Salvar", action: #selector(DocumentWindowController.saveDocument(_:)), keyEquivalent: "s")
+        let saveAs = fileMenu.addItem(withTitle: "Salvar como…", action: #selector(DocumentWindowController.saveDocumentAs(_:)), keyEquivalent: "s")
+        saveAs.keyEquivalentModifierMask = [.command, .shift]
+        fileItem.submenu = fileMenu
+        main.addItem(fileItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Editar")
+        editMenu.addItem(withTitle: "Desfazer", action: #selector(TextViewport.undo(_:)), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Refazer", action: #selector(TextViewport.redo(_:)), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Recortar", action: #selector(TextViewport.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copiar", action: #selector(TextViewport.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Colar", action: #selector(TextViewport.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Selecionar tudo", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        main.addItem(editItem)
+
+        // Menu Janela: o AppKit acrescenta a lista de janelas e os comandos das abas
+        // nativas (mostrar a barra de abas, mesclar janelas, mover aba para nova janela).
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Janela")
+        windowMenu.addItem(withTitle: "Minimizar", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Trazer tudo para a frente", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowItem.submenu = windowMenu
+        main.addItem(windowItem)
+        NSApp.windowsMenu = windowMenu
+
+        return main
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    /// "Abrir recente": refeito a cada abertura do menu, a partir da lista do sistema.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === recentMenu else { return }
+        menu.removeAllItems()
+        let urls = recentURLs()
+        for url in urls {
+            let item = menu.addItem(withTitle: FileManager.default.displayName(atPath: url.path), action: #selector(openRecentDocument(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = url
+            item.toolTip = url.path
+        }
+        if !urls.isEmpty { menu.addItem(.separator()) }
+        let clear = menu.addItem(withTitle: "Limpar menu", action: urls.isEmpty ? nil : #selector(clearRecentDocuments(_:)), keyEquivalent: "")
+        clear.target = self
+    }
+}

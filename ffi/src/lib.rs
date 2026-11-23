@@ -241,6 +241,8 @@ pub enum OpenFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
 pub enum SaveFailure {
+    /// Documento novo, ainda sem arquivo: só "Salvar como…".
+    Untitled,
     ExternallyModified { reason: String },
     PermissionDenied { step: SaveStep },
     Io { step: SaveStep, message: String },
@@ -292,6 +294,7 @@ impl From<SaveStage> for SaveStep {
 impl From<SaveError> for SaveFailure {
     fn from(e: SaveError) -> Self {
         match e {
+            SaveError::Untitled => Self::Untitled,
             SaveError::ExternallyModified { reason } => Self::ExternallyModified { reason },
             SaveError::PermissionDenied { stage } => Self::PermissionDenied { step: stage.into() },
             SaveError::Io { stage, message } => Self::Io { step: stage.into(), message },
@@ -355,6 +358,17 @@ impl CoreDocument {
     pub fn open(path: String) -> Result<Arc<Self>, OpenFailure> {
         let doc = Document::open(Path::new(&path))?;
         Ok(Arc::new(Self { inner: Mutex::new(doc) }))
+    }
+
+    /// Documento novo e vazio, sem arquivo (bloco 4, D1).
+    #[uniffi::constructor]
+    pub fn new_untitled() -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(Document::new_untitled()) })
+    }
+
+    /// Ainda sem arquivo (só "Salvar como…")?
+    pub fn is_untitled(&self) -> bool {
+        self.doc().is_untitled()
     }
 
     pub fn summary(&self) -> DocumentSummary {
