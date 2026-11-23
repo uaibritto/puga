@@ -6,6 +6,7 @@ mod document;
 mod edit;
 mod position;
 mod recovery;
+mod search;
 pub mod sys;
 pub mod text;
 mod viewport;
@@ -14,5 +15,6 @@ pub use document::{DiskStatus, Document, DocumentInfo, Durability, OpenError, Sa
 pub use recovery::{RECOVERY_EXTENSION, RecoveredDocument, RecoveryError, RecoverySnapshot, is_recovery_temp, prepare_recovery_dir, read_recovery, recovery_path};
 pub use edit::{EditError, EditResult, HISTORY_LIMIT_BYTES, Selection};
 pub use position::{PositionError, Rounding};
+pub use search::{ReplaceError, ReplaceSummary, SearchError, SearchQuery, SearchResults, SearchSnapshot};
 pub use text::{Encoding, LineEndings};
 pub use viewport::{LineSlice, ViewLine, Viewport, ViewportError};

@@ -493,3 +493,67 @@ extension EditorDocument {
         }
     }
 }
+
+
+// MARK: - Busca e substituição (bloco 4, D3)
+
+/// O que procurar (busca literal, sem expressões regulares).
+struct SearchOptions: Equatable, Sendable {
+    var text = ""
+    var caseSensitive = false
+    var wholeWord = false
+
+    fileprivate var data: SearchQueryData { SearchQueryData(needle: text, caseSensitive: caseSensitive, wholeWord: wholeWord) }
+}
+
+/// Ocorrências numa revisão do documento: `ranges` em pares início/fim (bytes).
+struct SearchHits: Equatable, Sendable {
+    let revision: Int
+    let total: Int
+    let ranges: [Int]
+    var count: Int { ranges.count / 2 }
+    /// Todas as ocorrências estão em `ranges`?
+    var isComplete: Bool { count == total }
+    func range(_ i: Int) -> Range<Int> { ranges[2 * i]..<ranges[2 * i + 1] }
+}
+
+/// Cópia instantânea do texto para buscar em outra thread.
+struct SearchSnapshotHandle: Sendable {
+    fileprivate let copy: SearchCopy
+    var revision: Int { Int(copy.revision()) }
+
+    /// Todas as ocorrências (até `limit` guardadas); nil se cancelada ou vazia.
+    func findAll(_ options: SearchOptions, limit: Int) -> SearchHits? {
+        guard let r = try? copy.findAll(query: options.data, limit: UInt64(limit)) else { return nil }
+        // Pares de u64 little-endian, copiados de uma vez (arm64 é little-endian).
+        let ranges = r.ranges.withUnsafeBytes { raw in Array(raw.bindMemory(to: UInt64.self)).map { Int(UInt64(littleEndian: $0)) } }
+        return SearchHits(revision: Int(r.revision), total: Int(r.total), ranges: ranges)
+    }
+
+    func findNext(_ options: SearchOptions, from: Int, backwards: Bool, wrap: Bool = true) -> Range<Int>? {
+        guard let r = try? copy.findNext(query: options.data, from: UInt64(max(0, from)), backwards: backwards, wrap: wrap) else { return nil }
+        return Int(r.start)..<Int(r.end)
+    }
+
+    func cancel() { copy.cancel() }
+}
+
+extension EditorDocument {
+    /// Revisão (muda a cada alteração, inclusive desfazer e refazer).
+    var revision: Int { Int(core.revision()) }
+
+    func searchSnapshot() -> SearchSnapshotHandle { SearchSnapshotHandle(copy: core.searchCopy()) }
+
+    /// Substitui as ocorrências (pares início/fim da revisão `revision`) por `text`, numa
+    /// única unidade de desfazer. Devolve quantas e a primeira linha alterada, ou nil se
+    /// o documento mudou depois da busca (nada é alterado).
+    func replace(ranges: [Int], with text: String, revision: Int) -> (count: Int, change: EditChange?)? {
+        var packed = Data(count: ranges.count * 8)
+        packed.withUnsafeMutableBytes { raw in
+            let words = raw.bindMemory(to: UInt64.self)
+            for (i, v) in ranges.enumerated() { words[i] = UInt64(v).littleEndian }
+        }
+        guard let r = try? core.replaceRanges(ranges: packed, text: text, expectedRevision: UInt64(revision)) else { return nil }
+        return (Int(r.count), r.edit.map(EditChange.init))
+    }
+}

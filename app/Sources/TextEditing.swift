@@ -247,6 +247,14 @@ extension TextViewport {
     /// Invalida as linhas afetadas por uma ou mais alterações (edição, desfazer, refazer).
     func didChange(_ changes: [EditChange]) {
         guard let doc = document, !changes.isEmpty else { return }
+        // Muitas alterações (substituir tudo e o desfazer dele, D3): tudo a partir da
+        // primeira linha alterada é refeito, sem percorrer cada uma.
+        // Um trecho que troca muitas linhas sem mudar a contagem (substituir tudo):
+        // idem, em vez de refazer linha a linha.
+        if changes.count > 64 || changes.contains(where: { !$0.lineCountChanged && $0.lastLine - $0.firstLine > 256 }) {
+            didChangeBroadly(from: changes.map(\.firstLine).min() ?? 0)
+            return
+        }
         // Linha longa: os segmentos antes do ponto editado continuam válidos (E5). Só
         // com uma alteração: com várias (desfazer um grupo), os offsets na linha de
         // cada uma não são os do texto final, e a linha é refeita inteira.
@@ -303,6 +311,25 @@ extension TextViewport {
         restartBlink()
         scrollCaretToVisible()
         // As camadas comparam o plano de cada linha: só as que mudaram são redesenhadas.
+        needsDisplay = true
+        onChange?()
+        postValueChanged()
+    }
+
+    /// Invalida tudo a partir da linha `first` (substituir tudo, D3): as camadas comparam
+    /// o plano de cada linha e só redesenham as que mudaram.
+    func didChangeBroadly(from first: Int) {
+        guard let doc = document else { return }
+        lineCache = lineCache.filter { $0.key < first }
+        lineInfo = lineInfo.filter { $0.key < first }
+        segmented = segmented.filter { $0.key < first }
+        segmentCache = segmentCache.filter { $0.key.line < first }
+        let digits = String(max(doc.lineCount, 1)).count
+        gutterWidth = CGFloat(max(digits, 2)) * advance + 2 * textInset + 4
+        goalX = nil
+        updateSpacerSize()
+        restartBlink()
+        scrollCaretToVisible()
         needsDisplay = true
         onChange?()
         postValueChanged()

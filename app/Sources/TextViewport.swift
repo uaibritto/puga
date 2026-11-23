@@ -90,6 +90,16 @@ final class TextViewport: NSView {
     var numberPool: [LineLayer] = []
     var selectionLayers: [Int: LineLayer] = [:]
     var selectionPool: [LineLayer] = []
+    // Busca (D3): ocorrências destacadas, numa camada própria atrás da seleção.
+    let matchContainer: CALayer = LineLayer()
+    var matchLayers: [Int: LineLayer] = [:]
+    var matchPool: [LineLayer] = []
+    /// Ocorrências a destacar (nil: nenhuma). Só desenhadas na revisão da busca.
+    var searchHighlights: SearchHits? {
+        didSet { if searchHighlights != oldValue { needsDisplay = true } }
+    }
+    /// Cor do destaque das ocorrências (a do sistema para resultados de busca).
+    static var matchColor: NSColor { NSColor.findHighlightColor.withAlphaComponent(0.45) }
     var numberCache: [Int: CTLine] = [:]
     /// Algo mudou desde a última reconciliação (o AppKit chama `updateLayer` de novo no
     /// envio do quadro; sem mudança, não há o que refazer).

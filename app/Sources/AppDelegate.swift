@@ -297,6 +297,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Colar", action: #selector(TextViewport.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Selecionar tudo", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        // Busca e substituição (D3).
+        editMenu.addItem(.separator())
+        let findItem = editMenu.addItem(withTitle: "Buscar", action: nil, keyEquivalent: "")
+        let findMenu = NSMenu(title: "Buscar")
+        findMenu.addItem(withTitle: "Buscar…", action: #selector(DocumentWindowController.showFindBar(_:)), keyEquivalent: "f")
+        let replaceItem = findMenu.addItem(withTitle: "Buscar e substituir…", action: #selector(DocumentWindowController.showReplaceBar(_:)), keyEquivalent: "f")
+        replaceItem.keyEquivalentModifierMask = [.command, .option]
+        findMenu.addItem(withTitle: "Buscar próxima", action: #selector(DocumentWindowController.findNextMatch(_:)), keyEquivalent: "g")
+        let previousItem = findMenu.addItem(withTitle: "Buscar anterior", action: #selector(DocumentWindowController.findPreviousMatch(_:)), keyEquivalent: "g")
+        previousItem.keyEquivalentModifierMask = [.command, .shift]
+        findMenu.addItem(withTitle: "Usar seleção para buscar", action: #selector(DocumentWindowController.useSelectionForFind(_:)), keyEquivalent: "e")
+        findItem.submenu = findMenu
         editItem.submenu = editMenu
         main.addItem(editItem)
 

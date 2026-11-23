@@ -65,10 +65,32 @@ struct Change {
     inserted: String,
 }
 
+/// Muitas trocas de uma vez (substituir tudo, D3): guarda o texto antes e depois (cópias
+/// da rope, que compartilham o que não mudou) em vez de cada troca. Desfazer e refazer
+/// trocam a rope inteira, em tempo constante, e descrevem a mudança como um único
+/// trecho `start..old_end` → `start..new_end`.
+#[derive(Clone)]
+pub(crate) struct Bulk {
+    pub(crate) before: crop::Rope,
+    pub(crate) after: crop::Rope,
+    pub(crate) start: usize,
+    pub(crate) old_end: usize,
+    pub(crate) new_end: usize,
+    /// Bytes de texto trocados (removidos + inseridos), para o limite do histórico.
+    pub(crate) size: usize,
+}
+
+impl std::fmt::Debug for Bulk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Bulk({}..{} → ..{})", self.start, self.old_end, self.new_end)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Transaction {
     id: u64,
     changes: Vec<Change>,
+    bulk: Option<Bulk>,
     before: Selection,
     after: Selection,
 }
@@ -81,7 +103,10 @@ impl Change {
 
 impl Transaction {
     fn size(&self) -> usize {
-        self.changes.iter().map(Change::size).sum()
+        self.changes.iter().map(Change::size).sum::<usize>() + self.bulk.as_ref().map_or(0, |b| b.size)
+    }
+    fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.bulk.is_none()
     }
 }
 
@@ -117,7 +142,7 @@ impl EditState {
     /// Estado atual: a última transação com alterações (um grupo aberto e ainda
     /// vazio não conta como modificação).
     fn current_id(&self) -> u64 {
-        self.undo.iter().rev().find(|t| !t.changes.is_empty()).map_or(self.base_id, |t| t.id)
+        self.undo.iter().rev().find(|t| !t.is_empty()).map_or(self.base_id, |t| t.id)
     }
     pub(crate) fn mark_saved(&mut self) {
         self.saved_id = self.current_id();
@@ -145,7 +170,7 @@ impl Document {
     }
 
     pub fn can_undo(&self) -> bool {
-        self.edit.undo.last().is_some_and(|t| !t.changes.is_empty())
+        self.edit.undo.last().is_some_and(|t| !t.is_empty())
     }
 
     pub fn can_redo(&self) -> bool {
@@ -217,7 +242,7 @@ impl Document {
     pub fn end_undo_group(&mut self) {
         if self.edit.group_open {
             self.edit.group_open = false;
-            if self.edit.undo.last().is_some_and(|t| t.changes.is_empty()) {
+            if self.edit.undo.last().is_some_and(|t| t.is_empty()) {
                 self.edit.undo.pop();
             }
         }
@@ -228,6 +253,9 @@ impl Document {
         self.end_undo_group();
         let t = self.edit.undo.pop()?;
         let mut results = Vec::with_capacity(t.changes.len());
+        if let Some(b) = &t.bulk {
+            results.push(self.swap_rope(b.before.clone(), b.start, b.new_end, b.old_end));
+        }
         for c in t.changes.iter().rev() {
             results.push(self.apply(c.start, c.inserted.len(), &c.removed));
         }
@@ -241,6 +269,9 @@ impl Document {
         self.end_undo_group();
         let t = self.edit.redo.pop()?;
         let mut results = Vec::with_capacity(t.changes.len());
+        if let Some(b) = &t.bulk {
+            results.push(self.swap_rope(b.after.clone(), b.start, b.old_end, b.new_end));
+        }
         for c in &t.changes {
             results.push(self.apply(c.start, c.removed.len(), &c.inserted));
         }
@@ -273,7 +304,7 @@ impl Document {
             let t = self.edit.undo.remove(0);
             self.edit.history_bytes -= t.size();
             self.edit.dropped += 1;
-            if !t.changes.is_empty() {
+            if !t.is_empty() {
                 self.edit.base_id = t.id;
             }
         }
@@ -287,7 +318,45 @@ impl Document {
     fn push_transaction(&mut self, changes: Vec<Change>, before: Selection, after: Selection) {
         self.edit.next_id += 1;
         let id = self.edit.next_id;
-        self.edit.undo.push(Transaction { id, changes, before, after });
+        self.edit.undo.push(Transaction { id, changes, bulk: None, before, after });
+    }
+
+    /// Registra uma troca em massa já aplicada à rope (D3) como uma unidade de desfazer.
+    pub(crate) fn push_bulk(&mut self, bulk: Bulk, before: Selection, after: Selection) -> EditResult {
+        self.end_undo_group();
+        self.edit.revision += 1;
+        let result = Self::describe(&bulk.before, &bulk.after, bulk.start, bulk.old_end, bulk.new_end, self.edit.revision);
+        self.edit.history_bytes += bulk.size;
+        let redo_bytes: usize = self.edit.redo.iter().map(Transaction::size).sum();
+        self.edit.history_bytes -= redo_bytes;
+        self.edit.redo.clear();
+        self.edit.next_id += 1;
+        let id = self.edit.next_id;
+        self.edit.undo.push(Transaction { id, changes: Vec::new(), bulk: Some(bulk), before, after });
+        self.edit.selection = after;
+        self.enforce_history_limit();
+        result
+    }
+
+    /// Troca a rope inteira (desfazer ou refazer uma troca em massa).
+    fn swap_rope(&mut self, to: crop::Rope, start: usize, cur_end: usize, new_end: usize) -> EditResult {
+        let from = std::mem::replace(&mut self.rope, to);
+        self.edit.revision += 1;
+        Self::describe(&from, &self.rope, start, cur_end, new_end, self.edit.revision)
+    }
+
+    /// A mudança de `old[start..old_end]` para `new[start..new_end]` como um único trecho.
+    fn describe(old: &crop::Rope, new: &crop::Rope, start: usize, old_end: usize, new_end: usize, revision: u64) -> EditResult {
+        let breaks = |r: &crop::Rope, a: usize, b: usize| -> u64 { r.byte_slice(a..b).chunks().map(|c| c.bytes().filter(|&x| x == b'\n').count() as u64).sum() };
+        EditResult {
+            revision,
+            start: start as u64,
+            removed_len: (old_end - start) as u64,
+            inserted_len: (new_end - start) as u64,
+            first_line: old.line_of_byte(start) as u64,
+            removed_line_breaks: breaks(old, start, old_end),
+            inserted_line_breaks: breaks(new, start, new_end),
+        }
     }
 
     /// Única operação que muda o texto. Os limites já foram validados.

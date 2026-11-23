@@ -530,6 +530,7 @@ func referencePixels(_ vp: TextViewport) -> [UInt8]? {
     vp.effectiveAppearance.performAsCurrentDrawingAppearance {
         bg = NSColor.textBackgroundColor.cgColor; fg = NSColor.textColor.cgColor; selC = NSColor.selectedTextBackgroundColor.cgColor
         num = NSColor.secondaryLabelColor.cgColor; sep = NSColor.separatorColor.cgColor
+        referenceMatchColor = TextViewport.matchColor.cgColor
     }
     guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                               space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -550,6 +551,8 @@ func referencePixels(_ vp: TextViewport) -> [UInt8]? {
     }
     return Array(UnsafeBufferPointer(start: ctx.data!.assumingMemoryBound(to: UInt8.self), count: w * h * 4))
 }
+
+nonisolated(unsafe) var referenceMatchColor: CGColor?
 
 @MainActor
 func paintReference(_ vp: TextViewport, _ doc: EditorDocument, _ ctx: CGContext, phase: Int, bg: CGColor, fg: CGColor, selC: CGColor, num: CGColor, sep: CGColor) {
@@ -586,6 +589,21 @@ func paintReference(_ vp: TextViewport, _ doc: EditorDocument, _ ctx: CGContext,
     let sel = doc.selection
     var all: [Int: [(CTLine, CGFloat, Int, String)]] = [:]
     for vl in lines { all[vl.index] = pieces(vl) }
+    // D3: ocorrências da busca, atrás da seleção (só na revisão da busca).
+    if phase == 0, let h = vp.searchHighlights, h.revision == doc.revision, let mc = referenceMatchColor {
+        ctx.setFillColor(mc)
+        for i in 0..<h.count {
+            let r = h.range(i)
+            for vl in lines where r.upperBound > vl.startByte && r.lowerBound <= vl.startByte + vl.byteLength {
+                let ps = all[vl.index]!
+                let a = max(r.lowerBound, vl.startByte) - vl.startByte
+                let b = min(r.upperBound, vl.startByte + vl.byteLength) - vl.startByte
+                let x1 = xAt(ps, a)
+                let x2 = r.upperBound > vl.startByte + vl.byteLength ? xAt(ps, vl.byteLength) + vp.advance / 2 : xAt(ps, b)
+                if x2 > x1 { ctx.fill(CGRect(x: originX + x1, y: CGFloat(vl.index) * lh - scrollY, width: x2 - x1, height: lh)) }
+            }
+        }
+    }
     if phase == 0 && !sel.isEmpty {
         ctx.setFillColor(selC)
         for vl in lines where sel.range.upperBound >= vl.startByte && sel.range.lowerBound <= vl.startByte + vl.byteLength {
@@ -666,7 +684,7 @@ func matchesReference(_ vp: TextViewport, _ what: String) {
                 CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
             }
             let rep = NSBitmapImageRep(cgImage: img)
-            try? rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dirOut)/\(what.prefix(12))-\(name).png"))
+            try? rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dirOut)/\(what.replacingOccurrences(of: " ", with: "_"))-\(name).png"))
         }
     }
     // Tolerância de 1 nível: arredondamento da composição na borda fracionária da margem.
@@ -695,7 +713,32 @@ vpF.scrollView?.contentView.scroll(to: NSPoint(x: 0, y: 30 * vpF.lineHeight)); v
 matchesReference(vpF, "R3 rolagem vertical")
 vpF.applySelection(.caret(docF.lineStartByte(70) + 100)); draw(vpF)
 matchesReference(vpF, "R3 rolagem horizontal até o cursor")
+// D3: destaque das ocorrências da busca (camada própria) = referência.
+vpF.scrollView?.contentView.scroll(to: .zero); vpF.scrollView?.reflectScrolledClipView(vpF.scrollView!.contentView)
+@MainActor func highlight(_ needle: String) {
+    let snap = docF.searchSnapshot()
+    vpF.searchHighlights = snap.findAll(SearchOptions(text: needle), limit: 10_000)
+    draw(vpF)
+}
+highlight("abc")
+vpF.applySelection(.caret(0)); draw(vpF)
+matchesReference(vpF, "D3 destaque das ocorrências")
+highlight("ção")
+matchesReference(vpF, "D3 destaque com acentos e CRLF")
+vpF.applySelection(TextSelection(anchor: docF.lineStartByte(6), head: docF.lineStartByte(6) + 20)); draw(vpF)
+highlight("abc")
+matchesReference(vpF, "D3 destaque sob a seleção")
+highlight("abc \nlinha")
+check((vpF.searchHighlights?.count ?? 0) > 10, "D3 há ocorrências que atravessam a quebra de linha")
+matchesReference(vpF, "D3 ocorrência que atravessa a quebra de linha")
+// Na aparência escura, com o cursor (a borda fracionária de uma seleção translúcida
+// difere em até 3 níveis da referência: anterior à D3, ver o registro).
+vpF.applySelection(.caret(0))
+highlight("abc")
 wcF.window?.appearance = NSAppearance(named: .darkAqua); draw(vpF)
+matchesReference(vpF, "D3 destaque na aparência escura")
+vpF.searchHighlights = nil
+draw(vpF)
 matchesReference(vpF, "R3 aparência escura")
 wcF.window?.appearance = nil
 wcF.window?.close()

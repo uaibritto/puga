@@ -23,6 +23,7 @@ final class LineLayer: CALayer {
     enum Content: Equatable {
         case tile(TilePlan)
         case selection(SelectionPlan)
+        case matches(MatchPlan)
         case underline(UnderlinePlan)
         case number(NumberPlan)
         case gutter(GutterPlan)
@@ -39,6 +40,8 @@ final class LineLayer: CALayer {
         let background: CGColor
         let text: CGColor
         let selection: CGColor
+        /// Destaque das ocorrências da busca (D3).
+        let match: CGColor
         let number: CGColor
         let separator: CGColor
     }
@@ -88,6 +91,14 @@ final class LineLayer: CALayer {
     struct SelectionPlan: Equatable {
         var x: CGFloat
         var width: CGFloat
+        var size: CGSize
+        var colors: Colors
+        var scale: CGFloat
+    }
+
+    /// Destaque das ocorrências da busca numa linha (D3), em coordenadas desta camada.
+    struct MatchPlan: Equatable {
+        var spans: [ClosedRange<CGFloat>]
         var size: CGSize
         var colors: Colors
         var scale: CGFloat
@@ -164,6 +175,13 @@ final class LineLayer: CALayer {
             ctx.clear(CGRect(origin: .zero, size: p.size))
             ctx.setFillColor(p.colors.selection)
             ctx.fill(CGRect(x: p.x, y: 0, width: p.width, height: p.size.height))
+        case .matches(let p):
+            // Opaca, com o fundo: a cor translúcida do destaque é misturada aqui, como
+            // no desenho direto (numa camada transparente, a composição mudaria a cor).
+            ctx.setFillColor(p.colors.background)
+            ctx.fill(CGRect(origin: .zero, size: p.size))
+            ctx.setFillColor(p.colors.match)
+            for s in p.spans { ctx.fill(CGRect(x: s.lowerBound, y: 0, width: s.upperBound - s.lowerBound, height: p.size.height)) }
         case .number(let p):
             ctx.setFillColor(p.colors.background)
             ctx.fill(CGRect(origin: .zero, size: p.size))
@@ -203,7 +221,7 @@ extension TextViewport {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         guard let root = layer, textContainer.superlayer == nil else { return }
-        for l in [selectionContainer, textContainer, compositionLayer, caretLayer, gutterLayer, numberContainer] { root.addSublayer(l) }
+        for l in [matchContainer, selectionContainer, textContainer, compositionLayer, caretLayer, gutterLayer, numberContainer] { root.addSublayer(l) }
         compositionLayer.isOpaque = false
         compositionLayer.isHidden = true
         gutterLayer.isOpaque = false
@@ -216,6 +234,7 @@ extension TextViewport {
         lineNumbers.removeAll()
         for l in numberLayers.values { l.content = nil }
         for l in selectionLayers.values { l.content = nil }
+        for l in matchLayers.values { l.content = nil }
         gutterLayer.content = nil
         needsDisplay = true
     }
@@ -225,6 +244,8 @@ extension TextViewport {
         for (_, l) in tileLayers { l.isHidden = true; textPool.append(l) }
         for (_, l) in numberLayers { l.isHidden = true; numberPool.append(l) }
         for (_, l) in selectionLayers { l.isHidden = true; selectionPool.append(l) }
+        for (_, l) in matchLayers { l.isHidden = true; matchPool.append(l) }
+        matchLayers.removeAll()
         tileLayers.removeAll()
         numberLayers.removeAll()
         selectionLayers.removeAll()
@@ -253,6 +274,7 @@ extension TextViewport {
         lineTiles.removeAll()
         lineNumbers.removeAll()
         selectionLayers = shift(selectionLayers, &selectionPool)
+        matchLayers = shift(matchLayers, &matchPool)
     }
 
     private func dequeueTile(_ key: TileKey) -> LineLayer {
@@ -293,7 +315,8 @@ extension TextViewport {
         var c: LineLayer.Colors!
         effectiveAppearance.performAsCurrentDrawingAppearance {
             c = LineLayer.Colors(background: NSColor.textBackgroundColor.cgColor, text: NSColor.textColor.cgColor,
-                                 selection: NSColor.selectedTextBackgroundColor.cgColor, number: NSColor.secondaryLabelColor.cgColor,
+                                 selection: NSColor.selectedTextBackgroundColor.cgColor, match: TextViewport.matchColor.cgColor,
+                                 number: NSColor.secondaryLabelColor.cgColor,
                                  separator: NSColor.separatorColor.cgColor)
         }
         cachedColors = (effectiveAppearance.name, c)
@@ -312,7 +335,7 @@ extension TextViewport {
         let scale = window?.backingScaleFactor ?? 2
         let colors = resolvedColors()
         root.backgroundColor = colors.background
-        for c in [selectionContainer, textContainer, numberContainer] where c.frame != bounds { c.frame = bounds }
+        for c in [matchContainer, selectionContainer, textContainer, numberContainer] where c.frame != bounds { c.frame = bounds }
 
         let gutterSize = CGSize(width: ceil(gutterWidth * scale) / scale, height: bounds.height)
         gutterLayer.update(.gutter(.init(width: gutterWidth, size: gutterSize, colors: colors, scale: scale)),
@@ -478,6 +501,9 @@ extension TextViewport {
         for (k, l) in numberLayers where !used.contains(k) { l.isHidden = true; numberPool.append(l); numberLayers[k] = nil }
         for (k, l) in selectionLayers where !selected.contains(k) { l.isHidden = true; selectionPool.append(l); selectionLayers[k] = nil }
 
+        // Ocorrências da busca (D3): camada própria, atrás da seleção e do texto.
+        updateMatchLayers(doc, lines, visibleRange, ox0: ox0, scrollY: scrollY, colors: colors, scale: scale)
+
         // Texto marcado: sublinhados dos segmentos, à frente do texto.
         updateCompositionLayer(compGeom, ox0: ox0, scrollY: scrollY, colors: colors, scale: scale)
 
@@ -514,6 +540,57 @@ extension TextViewport {
         if stats.deferred {
             DispatchQueue.main.async { [weak self] in self?.needsDisplay = true }
         }
+    }
+
+    /// Destaque das ocorrências da busca nas linhas visíveis (D3). Só vale para a revisão
+    /// em que a busca foi feita: depois de uma edição, some até a nova busca terminar
+    /// (nunca um destaque no lugar errado).
+    private func updateMatchLayers(_ doc: EditorDocument, _ lines: [VisibleLine], _ visibleRange: Range<Int>, ox0: CGFloat, scrollY: CGFloat, colors: LineLayer.Colors, scale: CGFloat) {
+        var spans: [Int: [ClosedRange<CGFloat>]] = [:]
+        if let h = searchHighlights, h.revision == doc.revision, h.count > 0, let firstLine = lines.first, let lastLine = lines.last {
+            let visStart = doc.lineStartByte(firstLine.index)
+            let visEnd = lastLine.index + 1 < doc.lineCount ? doc.lineStartByte(lastLine.index + 1) : doc.byteLength + 1
+            // Primeira ocorrência que termina depois do início visível (busca binária).
+            var lo = 0, hi = h.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if h.range(mid).upperBound <= visStart { lo = mid + 1 } else { hi = mid }
+            }
+            var byLine: [Int: VisibleLine] = [:]
+            for vl in lines { byLine[vl.index] = vl }
+            var starts: [Int: Int] = [:]
+            func start(_ l: Int) -> Int {
+                if let s = starts[l] { return s }
+                let s = doc.lineStartByte(l)
+                starts[l] = s
+                return s
+            }
+            var i = lo
+            while i < h.count, h.range(i).lowerBound < visEnd {
+                let r = h.range(i)
+                i += 1
+                let l1 = max(firstLine.index, doc.line(ofByte: r.lowerBound))
+                let l2 = min(lastLine.index, doc.line(ofByte: r.upperBound))
+                guard l1 <= l2 else { continue }
+                for l in l1...l2 {
+                    guard let vl = byLine[l] else { continue }
+                    let ls = start(l)
+                    let a = max(r.lowerBound, ls) - ls
+                    let b = min(r.upperBound, ls + vl.byteLength) - ls
+                    let x1 = xOffset(line: vl, offset: a)
+                    // Ocorrência que continua na linha de baixo: inclui meio avanço.
+                    let x2 = r.upperBound > ls + vl.byteLength ? xOffset(line: vl, offset: vl.byteLength) + advance / 2 : xOffset(line: vl, offset: b)
+                    if x2 > x1 { spans[l, default: []].append((ox0 + x1)...(ox0 + x2)) }
+                }
+            }
+        }
+        for (l, s) in spans {
+            let size = CGSize(width: bounds.width, height: lineHeight)
+            let layer = dequeue(l, &matchLayers, &matchPool, into: matchContainer, opaque: true)
+            layer.update(.matches(.init(spans: s, size: size, colors: colors, scale: scale)),
+                         frame: CGRect(origin: CGPoint(x: 0, y: pixelRound(CGFloat(l) * lineHeight - scrollY, scale)), size: size), scale: scale)
+        }
+        for (k, l) in matchLayers where spans[k] == nil { l.isHidden = true; matchPool.append(l); matchLayers[k] = nil }
     }
 
     /// Camada dos sublinhados do texto marcado: a linha inteira, redesenhada só quando os

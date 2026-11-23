@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use orka_core::{
     DiskStatus, Document, DocumentInfo, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, RecoveryError,
-    RecoverySnapshot, Rounding, SaveError, SaveReport, SaveStage, Selection, Viewport, ViewportError,
+    RecoverySnapshot, ReplaceError, Rounding, SaveError, SaveReport, SaveStage, SearchError, SearchQuery, SearchSnapshot, Selection, Viewport, ViewportError,
 };
 
 uniffi::setup_scaffolding!();
@@ -443,6 +443,125 @@ pub fn recovery_file_extension() -> String {
     orka_core::RECOVERY_EXTENSION.to_string()
 }
 
+// ───────────── busca e substituição (bloco 4, D3) ─────────────
+
+/// O que procurar (busca literal).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SearchQueryData {
+    pub needle: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+}
+
+impl From<SearchQueryData> for SearchQuery {
+    fn from(q: SearchQueryData) -> Self {
+        SearchQuery { needle: q.needle, case_sensitive: q.case_sensitive, whole_word: q.whole_word }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum SearchFailure {
+    Cancelled,
+    EmptyQuery,
+}
+
+impl std::fmt::Display for SearchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for SearchFailure {}
+
+impl From<SearchError> for SearchFailure {
+    fn from(e: SearchError) -> Self {
+        match e {
+            SearchError::Cancelled => Self::Cancelled,
+            SearchError::EmptyQuery => Self::EmptyQuery,
+        }
+    }
+}
+
+/// Ocorrências: `ranges` empacotado em bytes (ADR 0002), pares `[início, fim, …]` de
+/// u64 little-endian (offsets de byte do texto). Um milhão de ocorrências atravessa
+/// como um único bloco, não como dois milhões de valores.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SearchResultsData {
+    pub revision: u64,
+    pub total: u64,
+    pub ranges: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ByteRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Cópia instantânea do texto para busca em outra thread.
+#[derive(uniffi::Object)]
+pub struct SearchCopy {
+    inner: SearchSnapshot,
+}
+
+#[uniffi::export]
+impl SearchCopy {
+    pub fn revision(&self) -> u64 {
+        self.inner.revision()
+    }
+
+    /// Cancela as buscas em andamento nesta cópia.
+    pub fn cancel(&self) {
+        self.inner.cancel();
+    }
+
+    pub fn find_all(&self, query: SearchQueryData, limit: u64) -> Result<SearchResultsData, SearchFailure> {
+        let r = self.inner.find_all(&query.into(), limit as usize)?;
+        let mut packed = Vec::with_capacity(r.ranges.len() * 16);
+        for x in &r.ranges {
+            packed.extend_from_slice(&x.start.to_le_bytes());
+            packed.extend_from_slice(&x.end.to_le_bytes());
+        }
+        Ok(SearchResultsData { revision: r.revision, total: r.total, ranges: packed })
+    }
+
+    pub fn find_next(&self, query: SearchQueryData, from: u64, backwards: bool, wrap: bool) -> Result<Option<ByteRange>, SearchFailure> {
+        Ok(self.inner.find_next(&query.into(), from, backwards, wrap)?.map(|r| ByteRange { start: r.start, end: r.end }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum ReplaceFailure {
+    StaleRevision { expected: u64, actual: u64 },
+    Unordered,
+    Edit { failure: EditFailure },
+}
+
+impl std::fmt::Display for ReplaceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ReplaceFailure {}
+
+impl From<ReplaceError> for ReplaceFailure {
+    fn from(e: ReplaceError) -> Self {
+        match e {
+            ReplaceError::StaleRevision { expected, actual } => Self::StaleRevision { expected, actual },
+            ReplaceError::Unordered => Self::Unordered,
+            ReplaceError::Edit(e) => Self::Edit { failure: e.into() },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReplaceOutcome {
+    pub count: u64,
+    pub revision: u64,
+    pub first_line: u64,
+    /// A mudança como um único trecho (ausente se nada foi trocado).
+    pub edit: Option<EditOutcome>,
+}
+
 // ───────────── objeto exportado ─────────────
 
 /// Documento aberto. O UniFFI compartilha objetos por `Arc` com métodos `&self`,
@@ -503,6 +622,23 @@ impl CoreDocument {
     /// pode rodar em outra thread.
     pub fn recovery_copy(&self) -> Arc<RecoveryCopy> {
         Arc::new(RecoveryCopy { inner: self.doc().recovery_snapshot() })
+    }
+
+    /// Cópia instantânea para busca (D3): barata; buscar pode rodar em outra thread.
+    pub fn search_copy(&self) -> Arc<SearchCopy> {
+        Arc::new(SearchCopy { inner: self.doc().search_snapshot() })
+    }
+
+    /// Substitui os intervalos `ranges` (empacotados como em `SearchResultsData`, da
+    /// busca na revisão `expected_revision`) por `text`, numa única unidade de desfazer.
+    pub fn replace_ranges(&self, ranges: Vec<u8>, text: String, expected_revision: u64) -> Result<ReplaceOutcome, ReplaceFailure> {
+        if !ranges.len().is_multiple_of(16) {
+            return Err(ReplaceFailure::Unordered);
+        }
+        let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or([0; 8]));
+        let rs: Vec<std::ops::Range<u64>> = ranges.chunks(16).map(|p| word(&p[..8])..word(&p[8..])).collect();
+        let r = self.doc().replace_ranges(&rs, &text, expected_revision)?;
+        Ok(ReplaceOutcome { count: r.count, revision: r.revision, first_line: r.first_line, edit: r.edit.map(Into::into) })
     }
 
     /// O arquivo em disco mudou fora do Orka? Só lê.

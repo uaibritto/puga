@@ -41,6 +41,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         }
     }
     private var watcher: FileWatcher?
+    /// Busca e substituição (D3), criada no primeiro uso.
+    private(set) var searchController: SearchController?
+    var search: SearchController {
+        if let s = searchController { return s }
+        let s = SearchController(viewport: textView.viewport, scrollView: textView)
+        searchController = s
+        return s
+    }
 
     init() {
         let window = NSWindow(
@@ -130,6 +138,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         display(doc.info)
         show(notice)
         restartWatcher()
+        searchController?.documentReplaced()
         documentChanged()
         if !doc.isModified { statusLabel.stringValue = "Aberto sem alterações." }
     }
@@ -158,6 +167,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     /// cópia de recuperação.
     func documentChanged() {
         recovery?.documentChanged(modified: hasUnsavedChanges)
+        searchController?.documentEdited()
         refreshStatus()
     }
 
@@ -442,7 +452,9 @@ extension DocumentWindowController {
 extension DocumentWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)): hasDocument
+        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)), #selector(showFindBar(_:)), #selector(showReplaceBar(_:)): hasDocument
+        case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)): hasDocument && !SearchController.lastOptions.text.isEmpty
+        case #selector(useSelectionForFind(_:)): hasDocument && editorDocument?.selection.isEmpty == false
         default: true
         }
     }
@@ -624,5 +636,26 @@ extension DocumentWindowController {
         closingConfirmed = true
         show(nil)
         window?.close()
+    }
+}
+
+
+// MARK: - Busca e substituição (bloco 4, D3)
+
+extension DocumentWindowController {
+    /// ⌘F
+    @objc func showFindBar(_ sender: Any?) { search.show(replace: false) }
+    /// ⌥⌘F
+    @objc func showReplaceBar(_ sender: Any?) { search.show(replace: true) }
+    /// ⌘G
+    @objc func findNextMatch(_ sender: Any?) { prepareSearch(); search.findNext(backwards: false) }
+    /// ⇧⌘G
+    @objc func findPreviousMatch(_ sender: Any?) { prepareSearch(); search.findNext(backwards: true) }
+    /// ⌘E
+    @objc func useSelectionForFind(_ sender: Any?) { search.useSelection() }
+
+    /// ⌘G com a barra fechada usa a última busca (de qualquer janela).
+    private func prepareSearch() {
+        if !search.isVisible, search.options != SearchController.lastOptions { search.optionsChanged(SearchController.lastOptions) }
     }
 }

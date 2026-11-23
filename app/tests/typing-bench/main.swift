@@ -29,6 +29,14 @@ func pct(_ v: [Double]) -> String {
     return String(format: "p50 %6.2f  p95 %6.2f  p99 %6.2f  máx %6.2f ms", at(0.5), at(0.95), at(0.99), s.last! * 1000)
 }
 
+final class SearchCount: @unchecked Sendable {
+    private var n = 0
+    private let lock = NSLock()
+    func add() { lock.withLock { n += 1 } }
+    func take() -> Int { lock.withLock { defer { n = 0 }; return n } }
+}
+let benchSearches = SearchCount()
+let benchSearchQueue = DispatchQueue(label: "bench-busca")
 let benchStore = RecoveryStore(directory: dir.appendingPathComponent("Recovery"))
 _ = benchStore.prepare()
 
@@ -44,10 +52,19 @@ func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 3
     if let m = ProcessInfo.processInfo.environment["ORKA_BENCH_RECOVERY_MAX"].flatMap(Double.init) { tracker.maxDelay = m }
     wc.recovery = tracker
     wc.open(url: url)
+    // D3: ORKA_BENCH_SEARCH=1 mantém buscas rodando em segundo plano durante a medição
+    // (barra aberta, "texto" sem diferenciar maiúsculas, uma busca nova a cada ~1 s,
+    // além das refeitas depois de cada edição).
+    let searchOn = ProcessInfo.processInfo.environment["ORKA_BENCH_SEARCH"] != nil
+    if searchOn {
+        wc.search.show(replace: false)
+        wc.search.optionsChanged(SearchOptions(text: "texto"))
+    }
     let vp = wc.textView.viewport
     wc.window?.makeKeyAndOrderFront(nil)
     wc.window?.makeFirstResponder(vp)
     let doc = vp.document!
+    vp.window?.makeFirstResponder(vp)
     vp.applySelection(.caret(caret(doc)))
     vp.display(); CATransaction.flush()
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
@@ -58,6 +75,11 @@ func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 3
         let wait = last + 1.0 / 60 - CACurrentMediaTime()
         if wait > 0 { RunLoop.main.run(until: Date().addingTimeInterval(wait)) }
         last = CACurrentMediaTime()
+        if searchOn && i % 30 == 0 {
+            // Busca completa numa fila própria, sem cancelamento pelas teclas.
+            let snap = doc.searchSnapshot()
+            benchSearchQueue.async { if snap.findAll(SearchOptions(text: "texto"), limit: 1_000_000) != nil { benchSearches.add() } }
+        }
         var s = Sample()
         let t0 = CACurrentMediaTime()
         vp.insertText(String(chars[i % chars.count]), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -85,6 +107,7 @@ func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 3
     let avg = { (k: KeyPath<Sample, Int>) in Double(samples.map { $0[keyPath: k] }.reduce(0, +)) / Double(samples.count) }
     print(String(format: "    por quadro: %.1f linhas desenhadas, %.1f linhas compostas, %.1f segmentos compostos, %.1f segmentos medidos", avg(\.drawn), avg(\.lines), avg(\.segments), avg(\.measured)))
     print("    cópias de recuperação gravadas durante a medição: \(tracker.completedWrites.count)")
+    if searchOn { benchSearchQueue.sync {}; print("    buscas completas concluídas durante a medição: \(benchSearches.take())") }
     tracker.discard()
     benchStore.queue.sync {}
     wc.window?.close()

@@ -404,5 +404,27 @@ let s3 = diskDoc.diskStatus()
 if case .modified = s2 { check(s1 == .unchanged && s3 == .missing, "D2 situação do disco: sem mudança, alterado, apagado") } else { check(false, "D2 situação do disco: sem mudança, alterado, apagado") }
 try? FileManager.default.removeItem(atPath: recDir)
 
+// D3 (bloco 4): busca numa cópia instantânea, substituir tudo e desfazer, pela fronteira.
+let sDoc = CoreDocument.newUntitled()
+_ = try! sDoc.replaceSelection(text: "Ação e ação\r\n日本 🙂 AÇÃO")
+let sCopy = sDoc.searchCopy()
+let sq = SearchQueryData(needle: "ação", caseSensitive: false, wholeWord: true)
+let sAll = try! sCopy.findAll(query: sq, limit: 100)
+let sPairs: [UInt64] = stride(from: 0, to: sAll.ranges.count, by: 8).map { i in sAll.ranges[i..<(i + 8)].reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) } }
+check(sAll.total == 3 && sPairs == [0, 6, 9, 15, 29, 35] && sAll.revision == sDoc.revision(), "D3 busca sem diferenciar maiúsculas, palavra inteira: pares início/fim em bytes, empacotados")
+let sNext = try! sCopy.findNext(query: sq, from: 1, backwards: false, wrap: true)
+let sPrev = try! sCopy.findNext(query: sq, from: 0, backwards: true, wrap: true)
+check(sNext == ByteRange(start: 9, end: 15) && sPrev == ByteRange(start: 29, end: 35), "D3 próxima e anterior (com volta)")
+let sOriginal = sDoc.contents()
+let sOut = try! sDoc.replaceRanges(ranges: sAll.ranges, text: "x", expectedRevision: sAll.revision)
+check(sOut.count == 3 && sDoc.contents() == Data("x e x\r\n日本 🙂 x".utf8) && sOut.edit?.start == 0 && sOut.edit?.removedLen == 35 && sOut.edit?.insertedLen == 20, "D3 substituir tudo, descrito como um único trecho")
+_ = sDoc.undo()
+check(sDoc.contents() == sOriginal, "D3 um desfazer devolve os bytes originais")
+let stale: ReplaceFailure? = { do { _ = try sDoc.replaceRanges(ranges: sAll.ranges, text: "y", expectedRevision: sAll.revision); return nil } catch let e as ReplaceFailure { return e } catch { return nil } }()
+if case .StaleRevision = stale { check(sDoc.contents() == sOriginal, "D3 revisão antiga: recusado, nada muda") } else { check(false, "D3 revisão antiga: recusado, nada muda") }
+sCopy.cancel()
+let cancelled: SearchFailure? = { do { _ = try sCopy.findAll(query: sq, limit: 1); return nil } catch let e as SearchFailure { return e } catch { return nil } }()
+check(cancelled == .Cancelled, "D3 busca cancelada")
+
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)
