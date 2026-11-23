@@ -2,9 +2,9 @@
 
 Fotografia curta do que está decidido, do que está em andamento e do que bloqueia o próximo passo. Detalhes ficam nos documentos referenciados.
 
-- **Atualizado em:** 2026-11-22
+- **Atualizado em:** 2026-11-23
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1 e 2 integrados em `main` (`cb4d4fc` e `691651d`):** o app exibe o texto somente para leitura, em Core Text, com rolagem vertical e horizontal. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1 e 2 integrados em `main` (`cb4d4fc` e `691651d`):** o app exibe o texto somente para leitura, em Core Text, com rolagem vertical e horizontal. O código em `poc/` continua descartável. **Bloco 3 (edição) em andamento na branch `bloco-3-edicao`, sem merge:** E1–E7 aprovados; R1 e R3 pendentes; R4 não concluído.
 
 ## Decisões aprovadas
 
@@ -38,21 +38,54 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | --- | --- | --- |
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
+| 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Em andamento na branch `bloco-3-edicao`, sem merge em `main`.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
+
+### Bloco 3, E5: registro da aprovação (2026-11-23)
+
+- **Validação manual:** aprovada pelo fundador.
+- **Problemas identificados:** nenhum.
+- **Cobertura manual:** parcial; não foi confirmado que todos os cenários do roteiro foram reproduzidos.
+- **Testes automatizados:** aprovados. Núcleo 37, fronteira 77, superfície de texto 42, edição 96 (inclui tela = desenho de referência pixel a pixel em 11 cenas, tolerância de 1 nível); clippy sem avisos; nenhum símbolo de rede.
+- **R3: pendente.** A aprovação do E5 não conclui o R3. Medido no Mac de referência (Mac mini M1, 8 GB), tecla → desenho com envio ao servidor de janelas, p99: 3,93 ms (1 MiB), 3,94 ms (100 MiB), 7,42 ms (linha de 100 mil caracteres, fim), 7,20 ms (meio). A meta original, **p99 abaixo de 2 ms**, não foi atingida e o critério de aceitação não foi alterado.
+
+### Bloco 3, E6: registro da aprovação (2026-11-23)
+
+- **Validação manual:** aprovada pelo fundador, sem problemas identificados.
+- **Cobertura manual:** parcial.
+- **Testes automatizados:** aprovados. Edição 126 (30 do E6: sequência japonesa com segmentos, seleção, cancelamento, tecla morta, pressão prolongada, intervalos de substituição, comandos, salvar, linha longa rolada, desenho só com os sublinhados a mais); núcleo 37, fronteira 77, superfície de texto 42; clippy sem avisos; nenhum símbolo de rede.
+- **R5:** implementado e aprovado na validação do E6. **R4 não concluído:** o app ainda não tem destaque de sintaxe.
+
+### Bloco 3, E7: registro da aprovação (2026-11-23)
+
+- **Validação manual com o VoiceOver:** aprovada pelo fundador.
+- **Testes automatizados:** aprovados. Bateria de acessibilidade 45 (sucessora da PoC-1: AX, NAV, SEL, LL, 100 MiB e método de entrada, pela API de acessibilidade do sistema; `app/tests/run-accessibility-tests.sh`); núcleo 37, fronteira 77, superfície de texto 42, edição 126; clippy sem avisos; nenhum símbolo de rede.
+- **R6:** implementado e aprovado na validação do E7. O `AXValue` continua só com o texto visível (decisão do bloco 2). As notificações usam chaves do NSTextView e do WebKit sem constante pública no AppKit.
+- **Linha longa:** retângulo do cursor por acessibilidade em 1,8 a 2,0 ms com o cursor posicionado; a primeira consulta num trecho ainda não medido leva cerca de 110 ms. **R1 continua pendente.**
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
 Situação depois do bloco 2: R1 e R2 estão implementados na exibição somente leitura (segmentação de linhas longas e rolagem horizontal). Os critérios que dependem de cursor, tecla e método de entrada, e R3 a R6, ficam para o bloco de edição. Todos são condição para concluir a superfície de texto.
 
+**Decisão do fundador sobre R1 e R3 (2026-11-23):**
+- R1 e R3 continuam **pendentes**, com os critérios originais inalterados (R3: tecla abaixo de 2 ms no p99; R1: linha de 100 mil caracteres dentro do orçamento do R3).
+- Não aplicar a redução dos segmentos de 4 KiB nem o formato de 8 bits nas camadas.
+- Nenhuma nova rodada de otimização sem um gargalo novo, concreto e medido, e sem autorização.
+
+Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderização incremental existe (camadas por linha, ladrilhos, rolagem sem redesenho), mas a meta de p99 abaixo de 2 ms não foi atingida (ver o registro do E5 acima). R1 depende do mesmo orçamento e também não está concluído na linha de 100 mil caracteres. R5 aprovado no E6. R6 aprovado no E7. R4 fica para quando houver destaque de sintaxe (não concluído).
+
 | ID | Requisito | Critério |
 | --- | --- | --- |
-| R1 | Segmentação de linhas muito longas | Linha de 100 mil caracteres dentro do orçamento de R3 |
-| R2 | Rolagem horizontal ou quebra visual de linha | Cursor e janela de candidatos sempre junto ao cursor visível |
-| R3 | Renderização incremental | Tecla abaixo de 2 ms (p99) |
-| R4 | Destaque preservado durante a composição | Sem perda de cor nem "piscar" |
-| R5 | Segmentos e sublinhados do método de entrada | Conforme os atributos de `setMarkedText` |
-| R6 | Acessibilidade preservada e validada | Bateria automática passando a cada mudança |
+| R1 | Segmentação de linhas muito longas | Linha de 100 mil caracteres dentro do orçamento de R3. **Pendente:** p99 da tecla de 7,2–7,6 ms na linha de 100 mil caracteres; primeira consulta de acessibilidade num trecho ainda não medido, cerca de 110 ms |
+| R2 | Rolagem horizontal ou quebra visual de linha | Cursor e janela de candidatos sempre junto ao cursor visível. **Implementado:** rolagem horizontal (bloco 2); cursor visível depois de editar e mover (E3) e `firstRect` junto ao texto marcado também em linha longa rolada (E6), cobertos por testes automatizados. Sem aprovação manual formal deste critério |
+| R3 | Renderização incremental | Tecla abaixo de 2 ms (p99). **Pendente:** p99 medido de 3,9 ms (1 e 100 MiB) e 7,2–7,4 ms (linha de 100 mil caracteres) |
+| R4 | Destaque preservado durante a composição | Sem perda de cor nem "piscar". **Não concluído:** o app ainda não tem destaque de sintaxe |
+| R5 | Segmentos e sublinhados do método de entrada | Conforme os atributos de `setMarkedText`. **Aprovado no E6** |
+| R6 | Acessibilidade preservada e validada | Bateria automática passando a cada mudança. **Aprovado no E7** (bateria de 45 testes; validação manual com o VoiceOver) |
 
-Critérios de conclusão adicionais: verificação no macOS 15, validação manual do VoiceOver, "pressione e segure" e conversão japonesa com teclado real.
+Critérios de conclusão adicionais:
+- verificação no macOS 15: **pendente**;
+- validação manual do VoiceOver: aprovada pelo fundador no E7;
+- "pressione e segure" e conversão japonesa com teclado real: validação manual do E6 aprovada, com cobertura parcial.
 
 ## Pendências que bloqueiam etapas seguintes
 
@@ -64,4 +97,15 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 
 ## Próximo passo recomendado
 
-O bloco de edição: cursor, seleção, digitação, desfazer e método de entrada, com R3–R6. A PoC-5 continua sem integração, e o modelo de concorrência do cliente LSP continua pendente. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
+**Bloco 3: E1–E7 aprovados na branch `bloco-3-edicao`, sem merge em `main`.** Revisão de prontidão feita; a integração em `main` aguarda autorização do fundador.
+
+Continuam em aberto, com os critérios originais:
+- **R1 e R3:** pendentes (ver a decisão do fundador acima).
+- **R4:** não concluído (não há destaque de sintaxe).
+- **Verificação no macOS 15:** pendente.
+
+Outros pontos em aberto:
+- A PoC-5 continua sem integração.
+- O modelo de concorrência do cliente LSP continua pendente.
+
+Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.

@@ -123,7 +123,7 @@ try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: roDir.path)
 // ═════ E3 (bloco 2): viewport e trechos pela fronteira ═════
 
 let fields = Int(viewportLineFields())
-check(fields == 5, "E3: campos por linha = \(fields)")
+check(fields == 6, "E3: campos por linha = \(fields)")
 
 /// Linhas de um viewport como Strings, com os metadados de cada uma.
 func lines(of v: ViewportData) -> [(text: String, byteLen: UInt64, utf16Len: UInt64, truncated: Bool)] {
@@ -244,6 +244,120 @@ do {
 } catch {
     check(false, "E3 erro: tipo inesperado \(error)")
 }
+
+// ═════ E2 (bloco 3): edição, seleção, desfazer e conversões pela fronteira ═════
+
+/// Offsets (UTF-16 → UTF-8) dos limites de escalar de `s`, mais o fim.
+func scalarBoundaries(_ s: String) -> [(u16: Int, u8: Int)] {
+    var out: [(Int, Int)] = []
+    var u16 = 0, u8 = 0
+    for sc in s.unicodeScalars {
+        out.append((u16, u8))
+        u16 += sc.utf16.count
+        u8 += sc.utf8.count
+    }
+    out.append((u16, u8))
+    return out
+}
+
+func editFailure(_ body: () throws -> Void) -> EditFailure? {
+    do { try body(); return nil } catch let e as EditFailure { return e } catch { return nil }
+}
+
+let e2Text = "a😀b\r\nç한글\u{1100}\u{1161}\u{11A8}e\u{301}👨\u{200D}👩\u{200D}👧\n𐐀\r\n漢\n"
+let e2Doc = try! CoreDocument.open(path: write("e2.txt", Array(e2Text.utf8)))
+
+// Conversões nos três modos, contra a referência do Swift, em todos os índices.
+let bounds = scalarBoundaries(e2Text)
+let u16Len = e2Text.utf16.count
+var convOK = true
+for i in 0...(u16Len + 1) {
+    if i > u16Len {
+        if editFailure({ _ = try e2Doc.byteOfUtf16(index: UInt64(i), rounding: .down) }) != .OutOfBounds(offset: UInt64(i), len: UInt64(u16Len)) { convOK = false }
+        continue
+    }
+    if let exact = bounds.first(where: { $0.u16 == i }) {
+        let b = UInt64(exact.u8)
+        if (try? e2Doc.byteOfUtf16(index: UInt64(i), rounding: .strict)) != b || e2Doc.utf16OfByte(byte: b) != UInt64(i) { convOK = false }
+    } else {
+        let lower = bounds.last(where: { $0.u16 < i })!, upper = bounds.first(where: { $0.u16 > i })!
+        if (try? e2Doc.byteOfUtf16(index: UInt64(i), rounding: .down)) != UInt64(lower.u8) { convOK = false }
+        if (try? e2Doc.byteOfUtf16(index: UInt64(i), rounding: .up)) != UInt64(upper.u8) { convOK = false }
+        if editFailure({ _ = try e2Doc.byteOfUtf16(index: UInt64(i), rounding: .strict) }) != .InsideSurrogatePair(index: UInt64(i)) { convOK = false }
+    }
+}
+check(convOK, "E2 conversões UTF-16 ↔ bytes: todos os \(u16Len + 2) índices nos três modos (emoji, ZWJ, hangul, 𐐀, CRLF)")
+
+// Índices dentro de pares de surrogates: edição recusada, nada muda.
+let insidePair = UInt64(2) // "a" + meio de "😀"
+let before = (e2Doc.contents(), e2Doc.revision(), e2Doc.selectionUtf16())
+check(editFailure({ _ = try e2Doc.editUtf16(start: insidePair, end: insidePair, text: "x") }) == .InsideSurrogatePair(index: insidePair), "E2 edição UTF-16 com início no meio de um par: recusada")
+check(editFailure({ _ = try e2Doc.editUtf16(start: 0, end: insidePair, text: "x") }) == .InsideSurrogatePair(index: insidePair), "E2 edição UTF-16 com fim no meio de um par: recusada")
+check(editFailure({ try e2Doc.setSelectionUtf16(anchor: insidePair, head: 0, rounding: .strict) }) == .InsideSurrogatePair(index: insidePair), "E2 seleção UTF-16 estrita no meio de um par: recusada")
+check(editFailure({ _ = try e2Doc.edit(start: 1, end: 3, text: "x") }) == .NotCharBoundary(offset: 3), "E2 edição em bytes no meio do 😀: NotCharBoundary")
+check(editFailure({ _ = try e2Doc.edit(start: 5, end: 2, text: "x") }) == .InvalidRange(start: 5, end: 2), "E2 intervalo invertido: InvalidRange")
+check(editFailure({ _ = try e2Doc.edit(start: 0, end: 9999, text: "x") }) == .OutOfBounds(offset: 9999, len: UInt64(e2Text.utf8.count)), "E2 fora do texto: OutOfBounds")
+check((e2Doc.contents(), e2Doc.revision(), e2Doc.selectionUtf16()) == before, "E2 operações inválidas: conteúdo, revisão e seleção inalterados")
+try! e2Doc.setSelectionUtf16(anchor: insidePair, head: insidePair, rounding: .down)
+check(e2Doc.selectionUtf16() == SelectionData(anchor: 1, head: 1), "E2 seleção UTF-16 arredondada para baixo no meio de um par")
+
+// Seleção invertida (âncora depois da cabeça) e substituição.
+try! e2Doc.setSelectionUtf16(anchor: 4, head: 1, rounding: .strict) // "😀b" de trás para a frente
+check(e2Doc.selectionUtf16() == SelectionData(anchor: 4, head: 1) && e2Doc.selection() == SelectionData(anchor: 6, head: 1), "E2 seleção invertida preservada (UTF-16 4→1, bytes 6→1)")
+let rep = try! e2Doc.replaceSelection(text: "漢")
+check(String(decoding: e2Doc.contents(), as: UTF8.self) == "a漢\r\n" + e2Text.dropFirst(4) && rep.start == 1 && rep.removedLen == 5 && rep.insertedLen == 3, "E2 substituição da seleção invertida")
+check(e2Doc.selectionUtf16() == SelectionData(anchor: 2, head: 2), "E2 cursor depois do texto inserido")
+check(e2Doc.isModified() && e2Doc.canUndo() && !e2Doc.canRedo(), "E2 estado: modificado, pode desfazer")
+let undone = e2Doc.undo()
+check(undone?.count == 1 && e2Doc.contents() == Data(e2Text.utf8) && e2Doc.selectionUtf16() == SelectionData(anchor: 4, head: 1), "E2 desfazer: texto e seleção invertida restaurados")
+check(!e2Doc.isModified() && e2Doc.canRedo(), "E2 desfazer até o estado aberto: não modificado")
+check(e2Doc.redo()?.count == 1 && String(decoding: e2Doc.contents(), as: UTF8.self).hasPrefix("a漢"), "E2 refazer")
+e2Doc.beginUndoGroup()
+_ = try! e2Doc.editUtf16(start: 0, end: 0, text: "<")
+_ = try! e2Doc.editUtf16(start: 1, end: 1, text: "\u{1100}\u{1161}")
+e2Doc.endUndoGroup()
+check(e2Doc.undo()?.count == 2 && String(decoding: e2Doc.contents(), as: UTF8.self).hasPrefix("a漢"), "E2 grupo de duas edições desfeito como uma unidade")
+while e2Doc.undo() != nil {}
+check(e2Doc.undo() == nil && e2Doc.contents() == Data(e2Text.utf8), "E2 desfazer tudo volta ao original; nada mais a desfazer")
+
+// Diferencial: 3 mil operações em UTF-16 contra NSMutableString.
+nonisolated(unsafe) var rngState: UInt64 = 0x9E3779B97F4A7C15
+func rnd(_ n: Int) -> Int { rngState ^= rngState << 13; rngState ^= rngState >> 7; rngState ^= rngState << 17; return n == 0 ? 0 : Int(rngState % UInt64(n)) }
+let pieces = ["a", "ç", "漢", "😀", "\r\n", "\n", "👨\u{200D}👩\u{200D}👧", "", "e\u{301}", "\u{1100}\u{1161}\u{11A8}", "\u{0915}\u{094D}\u{0937}", "𐐀", "\r"]
+let diffDoc = try! CoreDocument.open(path: write("e2-dif.txt", Array(e2Text.utf8)))
+var states = [e2Text]
+var position = 0
+var diffOK = true
+for step in 0..<3000 {
+    var model = states[position]
+    let r = rnd(100)
+    if r < 70 {
+        let b = scalarBoundaries(model)
+        let x = b[rnd(b.count)].u16, y = b[rnd(b.count)].u16
+        let (s, e) = (min(x, y), max(x, y))
+        let piece = pieces[rnd(pieces.count)]
+        let out = try! diffDoc.editUtf16(start: UInt64(s), end: UInt64(e), text: piece)
+        let ns = NSMutableString(string: model)
+        ns.replaceCharacters(in: NSRange(location: s, length: e - s), with: piece)
+        model = ns as String
+        states.removeSubrange((position + 1)...)
+        states.append(model)
+        position += 1
+        if diffDoc.selectionUtf16() != SelectionData(anchor: UInt64(s + piece.utf16.count), head: UInt64(s + piece.utf16.count)) || out.insertedLen != UInt64(piece.utf8.count) { diffOK = false; print("     passo \(step): seleção ou resultado"); break }
+    } else if r < 85 {
+        let got = diffDoc.undo()
+        if position > 0 { position -= 1; if got == nil { diffOK = false; break } } else if got != nil { diffOK = false; break }
+    } else {
+        let got = diffDoc.redo()
+        if position + 1 < states.count { position += 1; if got == nil { diffOK = false; break } } else if got != nil { diffOK = false; break }
+    }
+    if diffDoc.contents() != Data(states[position].utf8) || diffDoc.utf16Length() != UInt64(states[position].utf16.count) {
+        diffOK = false
+        print("     passo \(step): conteúdo diverge")
+        break
+    }
+}
+check(diffOK, "E2 diferencial: 3 mil operações UTF-16 (edições, desfazer, refazer) idênticas a NSMutableString, com ZWJ, combinantes, hangul, devanágari, CJK, CRLF")
 
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

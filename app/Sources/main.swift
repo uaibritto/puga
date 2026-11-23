@@ -16,6 +16,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
+    /// Sair nunca descarta alterações em silêncio.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        windowController?.textView.viewport.commitComposition() // o texto marcado conta como alteração
+        guard let wc = windowController, wc.hasUnsavedChanges else { return .terminateNow }
+        wc.confirmUnsavedChanges { ok in NSApp.reply(toApplicationShouldTerminate: ok) }
+        return .terminateLater
+    }
+
     private func buildMenu() -> NSMenu {
         let main = NSMenu()
 
@@ -37,6 +45,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(withTitle: "Fechar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Editar")
+        editMenu.addItem(withTitle: "Desfazer", action: #selector(TextViewport.undo(_:)), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Refazer", action: #selector(TextViewport.redo(_:)), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Recortar", action: #selector(TextViewport.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copiar", action: #selector(TextViewport.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Colar", action: #selector(TextViewport.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Selecionar tudo", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        main.addItem(editItem)
 
         return main
     }

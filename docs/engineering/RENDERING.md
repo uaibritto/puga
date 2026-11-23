@@ -31,16 +31,31 @@
 - **Posição exata:** a posição horizontal de um segmento é a soma das larguras **reais** dos segmentos anteriores, medidas uma vez e guardadas por linha. Rolar até o fim de uma linha muito longa mede o prefixo uma única vez; esse custo é medido e registrado.
 - **Limite conhecido:** um texto bidirecional (árabe, hebraico) ou com junção entre letras, cortado à força num ponto sem espaço, pode ser composto de forma diferente da linha inteira. Isso só acontece em linhas acima do limite sem nenhum espaço na janela de corte.
 
-## 5. Desenho para o bloco de edição (não implementado agora)
+## 5. Desenho para o bloco de edição
 
 - **R3, renderização incremental:** uma edição invalida só as linhas afetadas no cache de `CTLine` e redesenha só a área suja. A rolagem reaproveita o que já foi rasterizado. Meta do ADR 0003: tecla abaixo de 2 ms (p99).
+  - **Implementação (bloco 3, decisão do fundador):** camadas internas da mesma `NSView`, com o Core Text desenhando o texto e sem Metal (`app/Sources/TextLayers.swift`). O texto de cada linha é dividido em ladrilhos de 256 pt, e cada ladrilho guarda os glifos que lhe cabem. A cada ciclo, a view compara o plano de cada linha (peças, posição, cores) com o anterior e só redesenha os ladrilhos cujos glifos mudaram. Rolar, Enter e apagar quebras só movem camadas já desenhadas. Seleção, cursor, números e margem têm camadas próprias.
+  - **Fidelidade:** um teste compara pixel a pixel a tela com um desenho de referência independente (um contexto por etapa, composição nova a partir do texto do núcleo), com tolerância de 1 nível de cor.
 - **R4, destaque preservado:** os estilos chegam do núcleo por linha visível, em UTF-16 (ADR 0004). Durante a composição, os estilos anteriores são mantidos deslocados até o resultado novo chegar.
 - **R5, método de entrada:** os segmentos e sublinhados vêm dos atributos de `setMarkedText`, com o segmento ativo em destaque. O `firstRect` usa a geometria dos segmentos (seção 4) e o deslocamento horizontal (seção 3), para a janela de candidatos ficar junto ao cursor também em linhas longas.
+  - **Implementação (bloco 3, E6):** `app/Sources/TextComposition.swift`.
+    - **Fora do núcleo:** o texto marcado fica fora do núcleo até ser confirmado, como na PoC-1. A view desenha a linha do cursor com o texto marcado inserido (a linha inteira, ou o segmento de uma linha longa, com os seguintes deslocados). Ela responde ao método de entrada em coordenadas virtuais: o documento com o texto marcado.
+    - **Sublinhados:** cada segmento (`NSMarkedClauseSegment`) tem o seu, numa camada própria; o ativo é grosso, e a cor e o estilo duplo vêm dos atributos.
+    - **Desfazer:** a composição inteira é uma unidade, incluindo a seleção substituída no início. Cancelar não deixa rastro.
+    - **Confirmação:** um clique, salvar, fechar, sair, perder o foco, copiar, recortar, colar, selecionar tudo e qualquer comando não tratado pelo método de entrada confirmam o texto marcado. Desfazer e refazer o descartam.
+  - **R4:** o app ainda não tem destaque de sintaxe; a regra de manter os estilos deslocados durante a composição se aplica quando o destaque entrar.
 
 ## 6. Acessibilidade
 
 - **Bloco 2 (básica):** a superfície é uma área de texto **somente leitura** para o VoiceOver, que lê as linhas visíveis. São expostos o número de caracteres, o intervalo visível, o texto de um intervalo, a linha de um índice, o intervalo de uma linha e os limites na tela de um intervalo visível. Tudo é consultado ao núcleo sob demanda, sem montar o documento inteiro como texto.
 - **Bloco de edição:** a bateria completa da PoC-1 (R6), com cursor, seleção e linhas longas.
+  - **Implementação (bloco 3, E7):** `app/Sources/TextAccessibility.swift`.
+    - **Expõe:** área de texto editável, com cursor e seleção (leitura e escrita, ajustados a limites de caractere), texto selecionado (leitura e substituição como uma unidade de desfazer) e linha do cursor.
+    - **Por índice e por ponto:** caractere (grafema) por índice e por ponto, calculado numa janela de texto em volta do índice; estilo único.
+    - **Limites na tela:** precisão de caractere, também em linhas longas, pelos segmentos.
+    - **Notificações:** valor e seleção alterados, com as informações de movimento e edição que o NSTextView e o WebKit enviam ao VoiceOver (granularidade, direção, tipo de edição e texto). Essas chaves não têm constante pública no AppKit e são usadas pelo nome.
+    - **Mantido do bloco 2:** o `AXValue` continua sendo o texto visível; o documento inteiro não é montado.
+  - **Bateria:** `app/tests/run-accessibility-tests.sh`, sucessora da PoC-1 (AX, NAV, SEL, LL, mais 100 MiB e método de entrada). Usa a API de acessibilidade do sistema no próprio processo e precisa da permissão de acessibilidade para quem a executa.
 
 ## 7. Critérios do bloco 2
 

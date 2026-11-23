@@ -3,10 +3,14 @@
 //! O texto vive numa rope `crop` (ADR 0001), encapsulada neste crate.
 
 mod document;
+mod edit;
+mod position;
 pub mod sys;
 pub mod text;
 mod viewport;
 
 pub use document::{Document, DocumentInfo, Durability, OpenError, SaveError, SaveReport, SaveStage};
+pub use edit::{EditError, EditResult, HISTORY_LIMIT_BYTES, Selection};
+pub use position::{PositionError, Rounding};
 pub use text::{Encoding, LineEndings};
 pub use viewport::{LineSlice, ViewLine, Viewport, ViewportError};

@@ -1,11 +1,11 @@
-// Janela do documento. Bloco 2: o texto aparece somente para leitura, numa superfície
-// Core Text própria (RENDERING.md); as informações do bloco 1 viram a barra de estado.
-// Sem edição, cursor, seleção nem desfazer (bloco de edição).
+// Janela do documento: a superfície de texto Core Text própria (RENDERING.md) e a barra
+// de estado com as informações do bloco 1. Bloco 3: edição com cursor, seleção, desfazer
+// e refazer; salvar, "Salvar como…" e os avisos de alterações não salvas ao fechar e sair.
 
 import AppKit
 
 @MainActor
-final class DocumentWindowController: NSWindowController {
+final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     private var editorDocument: EditorDocument?
 
     let textView = TextScrollView(frame: .zero)
@@ -24,6 +24,7 @@ final class DocumentWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 420, height: 240)
         super.init(window: window)
+        window.delegate = self
         buildContent()
         window.center()
         showWindow(nil)
@@ -36,9 +37,23 @@ final class DocumentWindowController: NSWindowController {
 
     var hasDocument: Bool { editorDocument != nil }
 
+    /// Há alterações não salvas que o usuário ainda não decidiu descartar?
+    var hasUnsavedChanges: Bool { !changesDiscarded && (editorDocument?.isModified ?? false) }
+    private var changesDiscarded = false
+    private var closingConfirmed = false
+    /// Último alerta apresentado (para os testes).
+    private(set) var lastAlert: NSAlert?
+
     // MARK: Ações
 
     @objc func openDocument(_ sender: Any?) {
+        // Abrir outro arquivo nunca descarta alterações em silêncio.
+        confirmUnsavedChanges { [weak self] proceed in
+            if proceed { self?.presentOpenPanel() }
+        }
+    }
+
+    private func presentOpenPanel() {
         guard let window else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -55,31 +70,135 @@ final class DocumentWindowController: NSWindowController {
             // Uma falha não altera o documento já aberto.
             let doc = try EditorDocument.open(url: url)
             editorDocument = doc
+            changesDiscarded = false
             textView.show(doc)
+            textView.viewport.onChange = { [weak self] in self?.documentChanged() }
+            window?.makeFirstResponder(textView.viewport)
             display(doc.info)
+            documentChanged()
             statusLabel.stringValue = "Aberto sem alterações."
         } catch {
             alert("Não foi possível abrir “\(url.lastPathComponent)”.", message(for: error))
         }
     }
 
+    /// Indicador de modificado (ponto no botão de fechar) e situação.
+    func documentChanged() {
+        let modified = editorDocument?.isModified ?? false
+        // Só quando muda: reatribuir a cada tecla faz o AppKit redesenhar o rótulo (R3).
+        if window?.isDocumentEdited != modified { window?.isDocumentEdited = modified }
+        let status = modified ? "Editado: alterações não salvas." : "Sem alterações desde o último salvamento."
+        if statusLabel.stringValue != status { statusLabel.stringValue = status }
+    }
+
     @objc func saveDocument(_ sender: Any?) {
-        guard let editorDocument else { return }
+        save(completion: nil)
+    }
+
+    /// Salva. `completion(true)` quando o conteúdo ficou gravado (também por "Salvar
+    /// como…"). Se o arquivo mudou fora do Orka, nada é sobrescrito: oferece
+    /// "Salvar como…" (decisão do fundador).
+    func save(completion: ((Bool) -> Void)?) {
+        guard let doc = editorDocument else { completion?(false); return }
+        textView.viewport.commitComposition() // salvar confirma o texto marcado
+        textView.viewport.endTyping() // o salvamento encerra o grupo de digitação
         do {
-            switch try editorDocument.save() {
-            case .complete:
-                statusLabel.stringValue = "Salvo. Durabilidade completa."
-            case .reduced(let note):
-                statusLabel.stringValue = "Salvo com durabilidade reduzida."
-                alert("Salvo com durabilidade reduzida.", note)
-            case .noGuarantee(let note):
-                statusLabel.stringValue = "Gravado, sem garantia de durabilidade."
-                alert("Gravado, sem garantia de durabilidade.", note)
-            }
-            display(editorDocument.info)
+            report(try doc.save())
+            completion?(true)
+        } catch .externallyModified(let reason) {
+            offerSaveAs(reason: reason, completion: completion)
         } catch {
             statusLabel.stringValue = "Não foi salvo. O arquivo em disco não foi alterado."
             alert("Não foi possível salvar.", message(for: error))
+            completion?(false)
+        }
+    }
+
+    private func report(_ durability: SaveDurability) {
+        switch durability {
+        case .complete:
+            statusLabel.stringValue = "Salvo. Durabilidade completa."
+        case .reduced(let note):
+            statusLabel.stringValue = "Salvo com durabilidade reduzida."
+            alert("Salvo com durabilidade reduzida.", note)
+        case .noGuarantee(let note):
+            statusLabel.stringValue = "Gravado, sem garantia de durabilidade."
+            alert("Gravado, sem garantia de durabilidade.", note)
+        }
+        if let doc = editorDocument { display(doc.info) }
+        window?.isDocumentEdited = editorDocument?.isModified ?? false
+    }
+
+    private func offerSaveAs(reason: String, completion: ((Bool) -> Void)?) {
+        guard let window else { completion?(false); return }
+        statusLabel.stringValue = "Não foi salvo: o arquivo foi alterado fora do Orka."
+        let a = NSAlert()
+        a.messageText = "O arquivo foi alterado fora do Orka."
+        a.informativeText = "(\(reason).) Para não apagar essa alteração, o arquivo não será sobrescrito. Você pode salvar as suas alterações em outro arquivo."
+        a.addButton(withTitle: "Salvar como…")
+        a.addButton(withTitle: "Cancelar")
+        lastAlert = a
+        a.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                if response == .alertFirstButtonReturn { self?.presentSaveAsPanel(completion) } else { completion?(false) }
+            }
+        }
+    }
+
+    private func presentSaveAsPanel(_ completion: ((Bool) -> Void)?) {
+        guard let window, let doc = editorDocument else { completion?(false); return }
+        let current = URL(fileURLWithPath: doc.info.path)
+        let panel = NSSavePanel()
+        panel.directoryURL = current.deletingLastPathComponent()
+        let base = current.deletingPathExtension().lastPathComponent, ext = current.pathExtension
+        panel.nameFieldStringValue = ext.isEmpty ? "\(base) (cópia)" : "\(base) (cópia).\(ext)"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard response == .OK, let url = panel.url, let self else { completion?(false); return }
+                self.saveAs(url: url, completion: completion)
+            }
+        }
+    }
+
+    /// Grava em `url` e passa a editar esse arquivo.
+    func saveAs(url: URL, completion: ((Bool) -> Void)? = nil) {
+        guard let doc = editorDocument else { completion?(false); return }
+        textView.viewport.commitComposition()
+        textView.viewport.endTyping()
+        do {
+            report(try doc.saveAs(url: url))
+            completion?(true)
+        } catch {
+            statusLabel.stringValue = "Não foi salvo."
+            alert("Não foi possível salvar como “\(url.lastPathComponent)”.", message(for: error))
+            completion?(false)
+        }
+    }
+
+    /// Antes de descartar o documento (fechar, abrir outro, sair): se há alterações
+    /// não salvas, pergunta. `proceed(true)` só se foi salvo ou o usuário escolheu
+    /// descartar.
+    func confirmUnsavedChanges(_ proceed: @escaping (Bool) -> Void) {
+        guard hasUnsavedChanges, let window, let doc = editorDocument else { proceed(true); return }
+        let a = NSAlert()
+        a.messageText = "Salvar as alterações em “\(doc.info.name)”?"
+        a.informativeText = "Se você não salvar, as alterações serão perdidas."
+        a.addButton(withTitle: "Salvar")
+        a.addButton(withTitle: "Não salvar")
+        a.addButton(withTitle: "Cancelar")
+        lastAlert = a
+        a.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                switch response {
+                case .alertFirstButtonReturn:
+                    self?.save { ok in proceed(ok) }
+                case .alertSecondButtonReturn:
+                    self?.changesDiscarded = true
+                    proceed(true)
+                default:
+                    proceed(false)
+                }
+            }
         }
     }
 
@@ -164,6 +283,20 @@ final class DocumentWindowController: NSWindowController {
         default:
             return String(describing: error)
         }
+    }
+}
+
+extension DocumentWindowController {
+    /// Fechar a janela nunca descarta alterações em silêncio.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        textView.viewport.commitComposition() // o texto marcado conta como alteração
+        if closingConfirmed || !hasUnsavedChanges { return true }
+        confirmUnsavedChanges { [weak self] proceed in
+            guard proceed, let self else { return }
+            self.closingConfirmed = true
+            self.window?.close()
+        }
+        return false
     }
 }
 

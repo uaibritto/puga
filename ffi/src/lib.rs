@@ -9,7 +9,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use orka_core::{Document, DocumentInfo, Durability, Encoding, LineEndings, LineSlice, OpenError, SaveError, SaveReport, SaveStage, Viewport, ViewportError};
+use orka_core::{
+    Document, DocumentInfo, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, Rounding, SaveError, SaveReport,
+    SaveStage, Selection, Viewport, ViewportError,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -66,7 +69,7 @@ pub struct SaveOutcome {
 /// Linhas visíveis (bloco 2, ADR 0002): texto UTF-8 concatenado em bytes e os
 /// metadados num vetor de primitivos, `LINE_FIELDS` valores por linha, nunca um
 /// registro por linha: `[início no texto, bytes entregues, bytes totais, UTF-16 total,
-/// truncada (0 ou 1)]`. A linha `i` do vetor é a linha `first_line + i`.
+/// truncada (0 ou 1), byte inicial da linha no documento]`. A linha `i` do vetor é a linha `first_line + i`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ViewportData {
     pub first_line: u64,
@@ -76,7 +79,7 @@ pub struct ViewportData {
 }
 
 /// Número de valores por linha em `ViewportData::lines`.
-pub const LINE_FIELDS: usize = 5;
+pub const LINE_FIELDS: usize = 6;
 
 /// `LINE_FIELDS` para o Swift (constantes não atravessam o UniFFI).
 #[uniffi::export]
@@ -119,7 +122,7 @@ impl From<Viewport> for ViewportData {
     fn from(v: Viewport) -> Self {
         let mut lines = Vec::with_capacity(v.lines.len() * LINE_FIELDS);
         for l in &v.lines {
-            lines.extend_from_slice(&[l.text_start as u64, l.text_len as u64, l.byte_len, l.utf16_len, l.truncated as u64]);
+            lines.extend_from_slice(&[l.text_start as u64, l.text_len as u64, l.byte_len, l.utf16_len, l.truncated as u64, l.start_byte]);
         }
         Self { first_line: v.first_line, total_lines: v.total_lines, text: v.text, lines }
     }
@@ -128,6 +131,100 @@ impl From<Viewport> for ViewportData {
 impl From<LineSlice> for LineSliceData {
     fn from(s: LineSlice) -> Self {
         Self { line: s.line, start: s.start, text: s.text, truncated: s.truncated }
+    }
+}
+
+// ───────────── edição (bloco 3, E2) ─────────────
+
+/// Seleção: âncora e cabeça (a âncora pode vir depois da cabeça).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SelectionData {
+    pub anchor: u64,
+    pub head: u64,
+}
+
+/// O que uma alteração mudou (offsets em bytes do texto, sem o BOM).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EditOutcome {
+    pub revision: u64,
+    pub start: u64,
+    pub removed_len: u64,
+    pub inserted_len: u64,
+    pub first_line: u64,
+    pub removed_line_breaks: u64,
+    pub inserted_line_breaks: u64,
+}
+
+/// Índice UTF-16 no meio de um par de surrogates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RoundingMode {
+    Down,
+    Up,
+    Strict,
+}
+
+/// Falha de edição ou de posição. Nenhuma operação que falha altera o documento.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum EditFailure {
+    OutOfBounds { offset: u64, len: u64 },
+    NotCharBoundary { offset: u64 },
+    InvalidRange { start: u64, end: u64 },
+    InsideSurrogatePair { index: u64 },
+}
+
+impl std::fmt::Display for EditFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for EditFailure {}
+
+impl From<EditError> for EditFailure {
+    fn from(e: EditError) -> Self {
+        match e {
+            EditError::OutOfBounds { offset, len } => Self::OutOfBounds { offset, len },
+            EditError::NotCharBoundary { offset } => Self::NotCharBoundary { offset },
+            EditError::InvalidRange { start, end } => Self::InvalidRange { start, end },
+        }
+    }
+}
+
+impl From<PositionError> for EditFailure {
+    fn from(e: PositionError) -> Self {
+        match e {
+            PositionError::OutOfBounds { index, len } => Self::OutOfBounds { offset: index, len },
+            PositionError::InsideSurrogatePair { index } => Self::InsideSurrogatePair { index },
+        }
+    }
+}
+
+impl From<RoundingMode> for Rounding {
+    fn from(r: RoundingMode) -> Self {
+        match r {
+            RoundingMode::Down => Rounding::Down,
+            RoundingMode::Up => Rounding::Up,
+            RoundingMode::Strict => Rounding::Strict,
+        }
+    }
+}
+
+impl From<Selection> for SelectionData {
+    fn from(s: Selection) -> Self {
+        Self { anchor: s.anchor, head: s.head }
+    }
+}
+
+impl From<EditResult> for EditOutcome {
+    fn from(r: EditResult) -> Self {
+        Self {
+            revision: r.revision,
+            start: r.start,
+            removed_len: r.removed_len,
+            inserted_len: r.inserted_len,
+            first_line: r.first_line,
+            removed_line_breaks: r.removed_line_breaks,
+            inserted_line_breaks: r.inserted_line_breaks,
+        }
     }
 }
 
@@ -274,6 +371,11 @@ impl CoreDocument {
         Ok(self.doc().save()?.into())
     }
 
+    /// "Salvar como…": grava em `path` e passa a editar esse arquivo.
+    pub fn save_as(&self, path: String) -> Result<SaveOutcome, SaveFailure> {
+        Ok(self.doc().save_as(std::path::Path::new(&path))?.into())
+    }
+
     /// Total de linhas exibidas (quebras + 1).
     pub fn display_line_count(&self) -> u64 {
         self.doc().display_line_count()
@@ -297,6 +399,98 @@ impl CoreDocument {
     /// Linha que contém o índice UTF-16 (acessibilidade); nunca falha.
     pub fn line_of_utf16(&self, index: u64) -> u64 {
         self.doc().line_of_utf16(index)
+    }
+
+    // ───── edição (bloco 3, E2): uma chamada por ação, sem lógica aqui ─────
+
+    /// Substitui os bytes `start..end` por `text`.
+    pub fn edit(&self, start: u64, end: u64, text: String) -> Result<EditOutcome, EditFailure> {
+        Ok(self.doc().edit(start..end, &text)?.into())
+    }
+
+    /// Substitui o intervalo UTF-16 `start..end` por `text`. Índices no meio de um par
+    /// de surrogates são recusados; nada muda.
+    pub fn edit_utf16(&self, start: u64, end: u64, text: String) -> Result<EditOutcome, EditFailure> {
+        let mut doc = self.doc();
+        if start > end {
+            return Err(EditFailure::InvalidRange { start, end });
+        }
+        let s = doc.byte_of_utf16(start, Rounding::Strict)?;
+        let e = doc.byte_of_utf16(end, Rounding::Strict)?;
+        Ok(doc.edit(s..e, &text)?.into())
+    }
+
+    /// Substitui a seleção por `text` (digitar, colar, apagar a seleção com "").
+    pub fn replace_selection(&self, text: String) -> Result<EditOutcome, EditFailure> {
+        Ok(self.doc().replace_selection(&text)?.into())
+    }
+
+    pub fn selection(&self) -> SelectionData {
+        self.doc().selection().into()
+    }
+
+    /// Seleção em índices UTF-16.
+    pub fn selection_utf16(&self) -> SelectionData {
+        let doc = self.doc();
+        let s = doc.selection();
+        SelectionData { anchor: doc.utf16_of_byte(s.anchor), head: doc.utf16_of_byte(s.head) }
+    }
+
+    pub fn set_selection(&self, anchor: u64, head: u64) -> Result<(), EditFailure> {
+        Ok(self.doc().set_selection(anchor, head)?)
+    }
+
+    /// Define a seleção em índices UTF-16, com o arredondamento escolhido para
+    /// índices no meio de um par de surrogates.
+    pub fn set_selection_utf16(&self, anchor: u64, head: u64, rounding: RoundingMode) -> Result<(), EditFailure> {
+        let mut doc = self.doc();
+        let a = doc.byte_of_utf16(anchor, rounding.into())?;
+        let h = doc.byte_of_utf16(head, rounding.into())?;
+        Ok(doc.set_selection(a, h)?)
+    }
+
+    pub fn begin_undo_group(&self) {
+        self.doc().begin_undo_group();
+    }
+
+    pub fn end_undo_group(&self) {
+        self.doc().end_undo_group();
+    }
+
+    /// Desfaz a última unidade; `None` se não houver o que desfazer.
+    pub fn undo(&self) -> Option<Vec<EditOutcome>> {
+        self.doc().undo().map(|v| v.into_iter().map(Into::into).collect())
+    }
+
+    /// Refaz a última unidade desfeita; `None` se não houver.
+    pub fn redo(&self) -> Option<Vec<EditOutcome>> {
+        self.doc().redo().map(|v| v.into_iter().map(Into::into).collect())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.doc().can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.doc().can_redo()
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.doc().is_modified()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.doc().revision()
+    }
+
+    /// Offset de byte de um índice UTF-16.
+    pub fn byte_of_utf16(&self, index: u64, rounding: RoundingMode) -> Result<u64, EditFailure> {
+        Ok(self.doc().byte_of_utf16(index, rounding.into())?)
+    }
+
+    /// Índice UTF-16 de um offset de byte (arredonda para o início do caractere).
+    pub fn utf16_of_byte(&self, byte: u64) -> u64 {
+        self.doc().utf16_of_byte(byte)
     }
 
     /// Trecho de uma linha longa a partir de `start` (limite de caractere).
