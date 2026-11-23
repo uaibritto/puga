@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-23
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1 e 2 integrados em `main` (`cb4d4fc` e `691651d`):** o app exibe o texto somente para leitura, em Core Text, com rolagem vertical e horizontal. O código em `poc/` continua descartável. **Bloco 3 (edição) em andamento na branch `bloco-3-edicao`, sem merge:** E1–E5 aprovados; R3 pendente.
+- **Fase:** 1 — Esqueleto. **Blocos 1 e 2 integrados em `main` (`cb4d4fc` e `691651d`):** o app exibe o texto somente para leitura, em Core Text, com rolagem vertical e horizontal. O código em `poc/` continua descartável. **Bloco 3 (edição) em andamento na branch `bloco-3-edicao`, sem merge:** E1–E6 aprovados; E7 (acessibilidade, R6) em andamento; R1 e R3 pendentes.
 
 ## Decisões aprovadas
 
@@ -38,7 +38,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | --- | --- | --- |
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
-| 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Em andamento na branch `bloco-3-edicao`, sem merge em `main`.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 e E7 não iniciados |
+| 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Em andamento na branch `bloco-3-edicao`, sem merge em `main`.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 (acessibilidade, R6) em andamento |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -50,9 +50,16 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
+### Bloco 3, E6: registro da aprovação (2026-11-23)
+
+- **Validação manual:** aprovada pelo fundador, sem problemas identificados.
+- **Cobertura manual:** parcial.
+- **Testes automatizados:** aprovados. Edição 126 (30 do E6: sequência japonesa com segmentos, seleção, cancelamento, tecla morta, pressão prolongada, intervalos de substituição, comandos, salvar, linha longa rolada, desenho só com os sublinhados a mais); núcleo 37, fronteira 77, superfície de texto 42; clippy sem avisos; nenhum símbolo de rede.
+- **R5:** implementado e aprovado na validação do E6. **R4 não concluído:** o app ainda não tem destaque de sintaxe.
+
 Situação depois do bloco 2: R1 e R2 estão implementados na exibição somente leitura (segmentação de linhas longas e rolagem horizontal). Os critérios que dependem de cursor, tecla e método de entrada, e R3 a R6, ficam para o bloco de edição. Todos são condição para concluir a superfície de texto.
 
-Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderização incremental existe (camadas por linha, ladrilhos, rolagem sem redesenho), mas a meta de p99 abaixo de 2 ms não foi atingida (ver o registro do E5 acima). R1 depende do mesmo orçamento e também não está concluído na linha de 100 mil caracteres. R4–R6 ficam para o E6 e o E7.
+Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderização incremental existe (camadas por linha, ladrilhos, rolagem sem redesenho), mas a meta de p99 abaixo de 2 ms não foi atingida (ver o registro do E5 acima). R1 depende do mesmo orçamento e também não está concluído na linha de 100 mil caracteres. R5 aprovado no E6. R4 fica para quando houver destaque de sintaxe (não concluído). R6 é o E7.
 
 | ID | Requisito | Critério |
 | --- | --- | --- |
@@ -75,4 +82,4 @@ Critérios de conclusão adicionais: verificação no macOS 15, validação manu
 
 ## Próximo passo recomendado
 
-**Aguardando decisão do fundador** sobre o R3 (pendente) e sobre o início do E6 (método de entrada, R4 e R5). As opções técnicas medidas para o R3 ficam no relatório do E5: formato de 8 bits nas camadas (cerca de 0,5 ms a menos no envio, com mudança visível na suavização dos glifos) e segmentos menores na composição (mexe no limite aprovado do R1). Nenhuma foi aplicada. Sem merge em `main`. A PoC-5 continua sem integração, e o modelo de concorrência do cliente LSP continua pendente. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
+**E7 (acessibilidade, R6) autorizado em 2026-11-23 e em andamento.** R1 e R3 continuam pendentes, com os critérios inalterados; R4 não concluído. As opções técnicas medidas para o R3 ficam no relatório do E5: formato de 8 bits nas camadas (cerca de 0,5 ms a menos no envio, com mudança visível na suavização dos glifos) e segmentos menores na composição (mexe no limite aprovado do R1). Nenhuma foi aplicada. Sem merge em `main`. A PoC-5 continua sem integração, e o modelo de concorrência do cliente LSP continua pendente. Nenhuma etapa posterior começa sem respeitar as dependências e os critérios acima.
