@@ -1,6 +1,11 @@
 // Janela do documento: a superfície de texto Core Text própria (RENDERING.md) e a barra
 // de estado com as informações do bloco 1. Bloco 3: edição com cursor, seleção, desfazer
 // e refazer; salvar, "Salvar como…" e os avisos de alterações não salvas ao fechar e sair.
+// Bloco 4, D1: um documento por janela (o registro fica em AppDelegate.swift), documento
+// novo sem arquivo, abas nativas e arquivos arrastados para a janela.
+// Bloco 4, D2: cópia de recuperação (Recovery.swift), restauração com a faixa "Recuperado
+// após falha", e alteração externa (FileWatcher.swift): recarrega sozinho sem edições
+// locais; com edições, oferece "Recarregar" e "Manter minha versão".
 
 import AppKit
 
@@ -11,7 +16,42 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     let textView = TextScrollView(frame: .zero)
     private let infoLabel = NSTextField(labelWithString: "Nenhum arquivo aberto.")
     private let statusLabel = NSTextField(labelWithString: "")
+    /// Linha, coluna e tamanho da seleção (D4).
+    let positionLabel = NSTextField(labelWithString: "")
+    private var pendingPosition: DispatchWorkItem?
     private let saveButton = NSButton(title: "Salvar", target: nil, action: nil)
+    /// Faixa de aviso (recuperado, alterado ou apagado fora do Orka).
+    let noticeBar = NoticeBar()
+
+    /// Aviso mostrado na faixa.
+    enum Notice: Equatable {
+        case recovered(originalChanged: Bool)
+        case externallyModified(reason: String)
+        case missing
+    }
+    private(set) var notice: Notice?
+    /// Recarregamentos automáticos por alteração externa (testes).
+    private(set) var reloadCount = 0
+
+    /// Cópia de recuperação deste documento (D2).
+    var recovery: RecoveryTracker? {
+        didSet {
+            recovery?.snapshot = { [weak self] in
+                guard let self, let doc = self.editorDocument, self.hasUnsavedChanges else { return nil }
+                return (doc.recoverySnapshot(), self.untitledName ?? "")
+            }
+            recovery?.onStateChange = { [weak self] in self?.refreshStatus() }
+        }
+    }
+    private var watcher: FileWatcher?
+    /// Busca e substituição (D3), criada no primeiro uso.
+    private(set) var searchController: SearchController?
+    var search: SearchController {
+        if let s = searchController { return s }
+        let s = SearchController(viewport: textView.viewport, host: findHost, collapsed: findCollapsed)
+        searchController = s
+        return s
+    }
 
     init() {
         let window = NSWindow(
@@ -22,6 +62,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         )
         window.title = "Orka"
         window.isReleasedWhenClosed = false
+        // Abas nativas: as janelas de documento do Orka se agrupam entre si (a
+        // preferência do sistema decide se novas janelas abrem como abas).
+        window.tabbingIdentifier = "dev.orka.document"
         window.minSize = NSSize(width: 420, height: 240)
         super.init(window: window)
         window.delegate = self
@@ -37,6 +80,31 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
 
     var hasDocument: Bool { editorDocument != nil }
 
+    /// Chamado quando a janela fecha (o registro de documentos a esquece).
+    var onClose: (() -> Void)?
+    /// Chamado depois de um "Salvar como…" bem-sucedido (arquivos recentes).
+    var onSavedAs: ((URL) -> Void)?
+    /// Nome do documento sem arquivo ("Sem título", "Sem título 2"…).
+    private(set) var untitledName: String?
+
+    /// Número de "Sem título N" (1 para "Sem título"), enquanto não tem arquivo.
+    var untitledNumber: Int? {
+        guard let name = untitledName, editorDocument?.isUntitled == true else { return nil }
+        return name == "Sem título" ? 1 : Int(name.dropFirst("Sem título ".count))
+    }
+
+    /// Caminho real do arquivo aberto (nil sem documento ou sem arquivo).
+    var filePath: String? {
+        guard let doc = editorDocument, !doc.isUntitled else { return nil }
+        return doc.info.path
+    }
+
+    /// Documento sem arquivo, vazio e nunca editado: pode ser substituído ao abrir.
+    var isPristine: Bool {
+        guard let doc = editorDocument else { return true }
+        return doc.isUntitled && !doc.isModified && !doc.canUndo && doc.byteLength == 0
+    }
+
     /// Há alterações não salvas que o usuário ainda não decidiu descartar?
     var hasUnsavedChanges: Bool { !changesDiscarded && (editorDocument?.isModified ?? false) }
     private var changesDiscarded = false
@@ -46,48 +114,76 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: Ações
 
-    @objc func openDocument(_ sender: Any?) {
-        // Abrir outro arquivo nunca descarta alterações em silêncio.
-        confirmUnsavedChanges { [weak self] proceed in
-            if proceed { self?.presentOpenPanel() }
-        }
-    }
-
-    private func presentOpenPanel() {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            MainActor.assumeIsolated { self?.open(url: url) }
-        }
-    }
-
-    func open(url: URL) {
+    /// Abre `url` nesta janela (testes e reaproveitamento). Nunca substitui um
+    /// documento com alterações não salvas.
+    @discardableResult
+    func open(url: URL) -> Bool {
+        guard !hasUnsavedChanges else { return false }
         do {
             // Uma falha não altera o documento já aberto.
-            let doc = try EditorDocument.open(url: url)
-            editorDocument = doc
-            changesDiscarded = false
-            textView.show(doc)
-            textView.viewport.onChange = { [weak self] in self?.documentChanged() }
-            window?.makeFirstResponder(textView.viewport)
-            display(doc.info)
-            documentChanged()
-            statusLabel.stringValue = "Aberto sem alterações."
+            load(try EditorDocument.open(url: url))
+            return true
         } catch {
-            alert("Não foi possível abrir “\(url.lastPathComponent)”.", message(for: error))
+            alert("Não foi possível abrir “\(url.lastPathComponent)”.", Self.message(for: error))
+            return false
         }
     }
 
-    /// Indicador de modificado (ponto no botão de fechar) e situação.
+    /// Passa a mostrar e editar `doc`.
+    func load(_ doc: EditorDocument, notice: Notice? = nil) {
+        editorDocument = doc
+        changesDiscarded = false
+        closingConfirmed = false
+        untitledName = nil
+        textView.show(doc)
+        textView.viewport.onChange = { [weak self] in self?.documentChanged() }
+        textView.viewport.onSelectionChange = { [weak self] in self?.schedulePositionUpdate() }
+        window?.makeFirstResponder(textView.viewport)
+        display(doc.info)
+        show(notice)
+        restartWatcher()
+        searchController?.documentReplaced()
+        documentChanged()
+        if !doc.isModified { statusLabel.stringValue = "Aberto sem alterações." }
+    }
+
+    /// Documento restaurado de uma cópia de recuperação (D2): continua não salvo, com a
+    /// faixa "Recuperado após falha".
+    func loadRecovered(_ r: RecoveredDocument) {
+        load(r.document, notice: .recovered(originalChanged: r.originalChanged))
+        if r.isUntitled {
+            untitledName = r.label.isEmpty ? "Sem título" : r.label
+            display(r.document.info)
+        }
+        statusLabel.stringValue = "Recuperado após falha: alterações não salvas."
+    }
+
+    /// Documento novo, vazio, sem arquivo.
+    func loadUntitled(name: String) {
+        let doc = EditorDocument.newUntitled()
+        load(doc)
+        untitledName = name
+        display(doc.info)
+        statusLabel.stringValue = "Documento novo: salvar pede um nome e uma pasta."
+    }
+
+    /// Indicador de modificado (ponto no botão de fechar) e situação; agenda ou apaga a
+    /// cópia de recuperação.
     func documentChanged() {
+        recovery?.documentChanged(modified: hasUnsavedChanges)
+        searchController?.documentEdited()
+        refreshStatus()
+        schedulePositionUpdate()
+    }
+
+    private func refreshStatus() {
         let modified = editorDocument?.isModified ?? false
         // Só quando muda: reatribuir a cada tecla faz o AppKit redesenhar o rótulo (R3).
         if window?.isDocumentEdited != modified { window?.isDocumentEdited = modified }
-        let status = modified ? "Editado: alterações não salvas." : "Sem alterações desde o último salvamento."
+        var status = modified ? "Editado: alterações não salvas." : "Sem alterações desde o último salvamento."
+        if modified, let e = recovery?.lastError {
+            status += " Atenção: a cópia de recuperação não foi gravada (\(RecoveryStore.describe(e)))."
+        }
         if statusLabel.stringValue != status { statusLabel.stringValue = status }
     }
 
@@ -102,14 +198,18 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         guard let doc = editorDocument else { completion?(false); return }
         textView.viewport.commitComposition() // salvar confirma o texto marcado
         textView.viewport.endTyping() // o salvamento encerra o grupo de digitação
+        // Documento novo: salvar é "Salvar como…" (escolher nome e pasta).
+        if doc.isUntitled { presentSaveAsPanel(completion); return }
         do {
             report(try doc.save())
             completion?(true)
         } catch .externallyModified(let reason) {
             offerSaveAs(reason: reason, completion: completion)
+        } catch .untitled {
+            presentSaveAsPanel(completion)
         } catch {
             statusLabel.stringValue = "Não foi salvo. O arquivo em disco não foi alterado."
-            alert("Não foi possível salvar.", message(for: error))
+            alert("Não foi possível salvar.", Self.message(for: error))
             completion?(false)
         }
     }
@@ -127,6 +227,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         }
         if let doc = editorDocument { display(doc.info) }
         window?.isDocumentEdited = editorDocument?.isModified ?? false
+        // Salvo: a cópia de recuperação não é mais necessária.
+        recovery?.documentChanged(modified: hasUnsavedChanges)
+        if case .recovered = notice, !hasUnsavedChanges { show(nil) }
     }
 
     private func offerSaveAs(reason: String, completion: ((Bool) -> Void)?) {
@@ -145,13 +248,24 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// "Salvar como…" (⇧⌘S).
+    @objc func saveDocumentAs(_ sender: Any?) {
+        textView.viewport.commitComposition()
+        presentSaveAsPanel(nil)
+    }
+
     private func presentSaveAsPanel(_ completion: ((Bool) -> Void)?) {
         guard let window, let doc = editorDocument else { completion?(false); return }
-        let current = URL(fileURLWithPath: doc.info.path)
         let panel = NSSavePanel()
-        panel.directoryURL = current.deletingLastPathComponent()
-        let base = current.deletingPathExtension().lastPathComponent, ext = current.pathExtension
-        panel.nameFieldStringValue = ext.isEmpty ? "\(base) (cópia)" : "\(base) (cópia).\(ext)"
+        if doc.isUntitled {
+            // Documento novo: pasta padrão do painel, nome da janela.
+            panel.nameFieldStringValue = "\(untitledName ?? "Sem título").txt"
+        } else {
+            let current = URL(fileURLWithPath: doc.info.path)
+            panel.directoryURL = current.deletingLastPathComponent()
+            let base = current.deletingPathExtension().lastPathComponent, ext = current.pathExtension
+            panel.nameFieldStringValue = ext.isEmpty ? "\(base) (cópia)" : "\(base) (cópia).\(ext)"
+        }
         panel.beginSheetModal(for: window) { [weak self] response in
             MainActor.assumeIsolated {
                 guard response == .OK, let url = panel.url, let self else { completion?(false); return }
@@ -167,10 +281,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         textView.viewport.endTyping()
         do {
             report(try doc.saveAs(url: url))
+            untitledName = nil
+            if notice != nil { show(nil) }
+            restartWatcher()
+            onSavedAs?(URL(fileURLWithPath: doc.info.path))
             completion?(true)
         } catch {
             statusLabel.stringValue = "Não foi salvo."
-            alert("Não foi possível salvar como “\(url.lastPathComponent)”.", message(for: error))
+            alert("Não foi possível salvar como “\(url.lastPathComponent)”.", Self.message(for: error))
             completion?(false)
         }
     }
@@ -181,7 +299,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     func confirmUnsavedChanges(_ proceed: @escaping (Bool) -> Void) {
         guard hasUnsavedChanges, let window, let doc = editorDocument else { proceed(true); return }
         let a = NSAlert()
-        a.messageText = "Salvar as alterações em “\(doc.info.name)”?"
+        a.messageText = "Salvar as alterações em “\(untitledName ?? doc.info.name)”?"
         a.informativeText = "Se você não salvar, as alterações serão perdidas."
         a.addButton(withTitle: "Salvar")
         a.addButton(withTitle: "Não salvar")
@@ -194,6 +312,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
                     self?.save { ok in proceed(ok) }
                 case .alertSecondButtonReturn:
                     self?.changesDiscarded = true
+                    self?.recovery?.discard() // descartado: a cópia de recuperação também
                     proceed(true)
                 default:
                     proceed(false)
@@ -212,7 +331,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let openButton = NSButton(title: "Abrir…", target: self, action: #selector(openDocument(_:)))
+        // Abrir é do aplicativo (abre numa janela própria): alvo pela cadeia de respostas.
+        let openButton = NSButton(title: "Abrir…", target: nil, action: #selector(AppDelegate.openDocumentWindow(_:)))
         saveButton.target = self
         saveButton.action = #selector(saveDocument(_:))
         saveButton.isEnabled = false
@@ -221,31 +341,58 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             b.bezelStyle = .push
         }
 
-        let bar = NSStackView(views: [infoLabel, statusLabel, openButton, saveButton])
+        positionLabel.textColor = .secondaryLabelColor
+        positionLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        positionLabel.setAccessibilityLabel("Posição do cursor")
+        let bar = NSStackView(views: [infoLabel, statusLabel, positionLabel, openButton, saveButton])
         bar.orientation = .horizontal
         bar.spacing = 12
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         bar.setHuggingPriority(.defaultHigh, for: .vertical)
 
         let content = NSView()
-        for v in [textView, bar] as [NSView] {
+        for v in [noticeBar, findHost, textView, bar] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
+        // A faixa de aviso fica acima do texto; escondida, não ocupa espaço.
+        noticeHeight = noticeBar.heightAnchor.constraint(equalToConstant: 0)
+        noticeHeight?.isActive = true
         NSLayoutConstraint.activate([
+            noticeBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            noticeBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            noticeBar.topAnchor.constraint(equalTo: content.topAnchor),
             textView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            textView.topAnchor.constraint(equalTo: content.topAnchor),
+            findHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            findHost.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            findHost.topAnchor.constraint(equalTo: noticeBar.bottomAnchor),
+            findCollapsed,
+            textView.topAnchor.constraint(equalTo: findHost.bottomAnchor),
             textView.bottomAnchor.constraint(equalTo: bar.topAnchor),
             bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
         window?.contentView = content
+        // Arquivos arrastados para a janela abrem em janelas (ou abas) próprias.
+        textView.registerForDraggedTypes([.fileURL])
     }
+
+    private var noticeHeight: NSLayoutConstraint?
+    /// Espaço da barra de busca (D3), acima do texto; fechado enquanto ela não aparece.
+    private let findHost = NSView()
+    private lazy var findCollapsed = findHost.heightAnchor.constraint(equalToConstant: 0)
 
     private func display(_ info: DocumentInfo) {
         saveButton.isEnabled = true
+        if editorDocument?.isUntitled == true {
+            window?.title = untitledName ?? "Sem título"
+            window?.representedURL = nil
+            infoLabel.stringValue = "Documento novo, ainda sem arquivo."
+            infoLabel.toolTip = nil
+            return
+        }
         window?.title = info.name
         window?.representedURL = URL(fileURLWithPath: info.path)
         let size = ByteCountFormatter.string(fromByteCount: Int64(info.sizeBytes), countStyle: .file)
@@ -261,7 +408,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         a.beginSheetModal(for: window)
     }
 
-    private func message(for error: Error) -> String {
+    static func message(for error: Error) -> String {
         switch error {
         case let e as DocumentOpenError:
             switch e {
@@ -275,6 +422,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             }
         case let e as DocumentSaveError:
             switch e {
+            case .untitled:
+                return "O documento ainda não tem arquivo: use “Salvar como…”."
             case .externallyModified(let reason):
                 return "O arquivo foi alterado fora do Orka (\(reason)). Para não apagar essa alteração, nada foi gravado."
             case .permissionDenied(let step): return "Sem permissão (etapa: \(step)). O arquivo em disco não foi alterado."
@@ -298,10 +447,336 @@ extension DocumentWindowController {
         }
         return false
     }
+
+    func windowWillClose(_ notification: Notification) {
+        watcher?.stop()
+        watcher = nil
+        // A janela só fecha depois de salvar ou descartar (perguntado antes). Se ainda
+        // houver alterações (fechamento sem pergunta, pelo próprio app), a cópia é
+        // atualizada em vez de apagada: nunca se perde texto não salvo em silêncio.
+        if hasUnsavedChanges { recovery?.flush() } else { recovery?.discard() }
+        onClose?()
+    }
+
+    /// Botão "+" da barra de abas nativa: documento novo como aba desta janela.
+    @objc override func newWindowForTab(_ sender: Any?) {
+        (NSApp.delegate as? AppDelegate)?.newTab(in: self)
+    }
 }
 
 extension DocumentWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(saveDocument(_:)) ? hasDocument : true
+        switch item.action {
+        case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)), #selector(showFindBar(_:)), #selector(showReplaceBar(_:)): hasDocument
+        case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)): hasDocument && !SearchController.lastOptions.text.isEmpty
+        case #selector(useSelectionForFind(_:)): hasDocument && editorDocument?.selection.isEmpty == false
+        case #selector(goToLine(_:)): hasDocument
+        default: true
+        }
+    }
+}
+
+// MARK: - Arquivos arrastados para a janela
+
+extension TextScrollView {
+    private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
+        (info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    @objc override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    @objc override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(sender)
+        guard !urls.isEmpty, let app = NSApp.delegate as? AppDelegate else { return false }
+        app.open(urls)
+        return true
+    }
+}
+
+// MARK: - Recuperação e alteração externa (bloco 4, D2)
+
+extension DocumentWindowController {
+    /// Mostra (ou esconde, com nil) a faixa de aviso.
+    func show(_ n: Notice?) {
+        notice = n
+        guard let n else {
+            noticeBar.hide()
+            noticeHeight?.isActive = true
+            return
+        }
+        switch n {
+        case .recovered(let originalChanged):
+            var text = "Recuperado após falha: este texto não salvo foi restaurado da cópia de recuperação."
+            if originalChanged { text += " O arquivo em disco mudou depois da cópia; para não sobrescrevê-lo, salvar vai pedir outro arquivo." }
+            noticeBar.show(text, buttons: [("Manter", { [weak self] in self?.show(nil) }),
+                                           ("Descartar", { [weak self] in self?.confirmDiscardRecovered() })])
+        case .externallyModified(let reason):
+            noticeBar.show("O arquivo foi alterado fora do Orka (\(reason)). As suas alterações não salvas continuam aqui.",
+                           buttons: [("Recarregar", { [weak self] in self?.confirmReload() }),
+                                     ("Manter minha versão", { [weak self] in self?.keepMyVersion() })])
+        case .missing:
+            noticeBar.show("O arquivo foi apagado ou movido fora do Orka. O texto continua aberto aqui.",
+                           buttons: [("Salvar como…", { [weak self] in self?.saveDocumentAs(nil) }),
+                                     ("Ignorar", { [weak self] in self?.show(nil) })])
+        }
+        noticeHeight?.isActive = false
+    }
+
+    /// Observa o arquivo do documento (nenhum para documento sem arquivo).
+    func restartWatcher() {
+        watcher?.stop()
+        watcher = nil
+        guard let path = filePath else { return }
+        let w = FileWatcher(path: path)
+        w.onChange = { [weak self] in self?.checkDisk() }
+        w.start()
+        watcher = w
+    }
+
+    /// Compara o arquivo em disco com o que o Orka conhece e reage: sem edições locais,
+    /// recarrega; com edições, avisa e pergunta. Nunca grava nada.
+    func checkDisk() {
+        guard let doc = editorDocument, !doc.isUntitled else { return }
+        watcher?.rearmIfNeeded()
+        switch doc.diskState {
+        case .unchanged:
+            if notice == .missing { show(nil) }
+            if case .externallyModified = notice { show(nil) }
+        case .modified(let reason):
+            // Recuperado com o arquivo já mudado: a faixa de recuperado já diz isso.
+            if notice == .recovered(originalChanged: true) { return }
+            if hasUnsavedChanges || textView.viewport.hasMarkedText() {
+                // Também substitui a faixa de recuperado: o texto continua aqui, não salvo.
+                show(.externallyModified(reason: reason))
+            } else {
+                reloadFromDisk()
+            }
+        case .missing:
+            show(.missing)
+        case .unreadable:
+            break // sem como concluir agora; o próximo evento tenta de novo
+        }
+    }
+
+    /// Relê o arquivo do disco nesta janela, mantendo cursor e rolagem o mais perto
+    /// possível (mesma linha e coluna, limitadas ao texto novo).
+    func reloadFromDisk() {
+        guard let doc = editorDocument, let path = filePath else { return }
+        let viewport = textView.viewport
+        viewport.commitComposition()
+        let sel = doc.selection
+        let place = { (b: Int) -> (Int, Int) in let l = doc.line(ofByte: b); return (l, b - doc.lineStartByte(l)) }
+        let (anchor, head) = (place(sel.anchor), place(sel.head))
+        let origin = textView.contentView.bounds.origin
+        let fresh: EditorDocument
+        do {
+            fresh = try EditorDocument.open(url: URL(fileURLWithPath: path))
+        } catch {
+            statusLabel.stringValue = "O arquivo mudou fora do Orka, mas não foi possível relê-lo: \(Self.message(for: error))"
+            return
+        }
+        recovery?.discard()
+        load(fresh)
+        let clamp = { (p: (Int, Int)) -> Int in
+            let line = max(0, min(p.0, fresh.lineCount - 1))
+            let b = fresh.lineStartByte(line) + min(p.1, fresh.lineContentLength(line))
+            return fresh.byte(ofUTF16: fresh.utf16(ofByte: b)) // limite de caractere
+        }
+        fresh.setSelection(TextSelection(anchor: clamp(anchor), head: clamp(head)))
+        let clip = textView.contentView
+        let maxY = max(0, (textView.documentView?.frame.height ?? 0) - clip.bounds.height)
+        let maxX = max(0, (textView.documentView?.frame.width ?? 0) - clip.bounds.width)
+        clip.scroll(to: NSPoint(x: min(origin.x, maxX), y: min(origin.y, maxY)))
+        textView.reflectScrolledClipView(clip)
+        viewport.needsDisplay = true
+        reloadCount += 1
+        statusLabel.stringValue = "Recarregado: o arquivo foi alterado fora do Orka."
+    }
+
+    private func confirmReload() {
+        guard let window, let doc = editorDocument else { return }
+        let a = NSAlert()
+        a.messageText = "Recarregar “\(doc.info.name)” do disco?"
+        a.informativeText = "As alterações não salvas neste documento serão descartadas e substituídas pela versão do disco."
+        a.addButton(withTitle: "Recarregar")
+        a.addButton(withTitle: "Cancelar")
+        lastAlert = a
+        a.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                if response == .alertFirstButtonReturn { self?.reloadFromDisk() }
+            }
+        }
+    }
+
+    private func keepMyVersion() {
+        guard let doc = editorDocument else { return }
+        do {
+            try doc.adoptDiskVersion()
+            show(nil)
+            statusLabel.stringValue = "Mantida a sua versão: salvar vai gravar por cima da alteração feita fora do Orka."
+        } catch {
+            show(nil)
+            alert("A sua versão continua aqui, mas a versão do disco não pôde ser lida.",
+                  "\(Self.message(for: error)) Para não sobrescrever o arquivo, salvar vai oferecer “Salvar como…”.")
+        }
+    }
+
+    private func confirmDiscardRecovered() {
+        guard let window else { return }
+        let a = NSAlert()
+        a.messageText = "Descartar o texto recuperado?"
+        a.informativeText = filePath == nil
+            ? "O texto recuperado será apagado e a janela será fechada. Isso não pode ser desfeito."
+            : "O texto recuperado será apagado e a janela voltará a mostrar o arquivo como está no disco. Isso não pode ser desfeito."
+        a.addButton(withTitle: "Descartar")
+        a.addButton(withTitle: "Cancelar")
+        lastAlert = a
+        a.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                if response == .alertFirstButtonReturn { self?.discardRecovered() }
+            }
+        }
+    }
+
+    /// Descarta o texto recuperado (escolha explícita, já confirmada).
+    func discardRecovered() {
+        recovery?.discard()
+        if let path = filePath, let doc = try? EditorDocument.open(url: URL(fileURLWithPath: path)) {
+            load(doc)
+            statusLabel.stringValue = "Texto recuperado descartado."
+            return
+        }
+        changesDiscarded = true
+        closingConfirmed = true
+        show(nil)
+        window?.close()
+    }
+}
+
+
+// MARK: - Busca e substituição (bloco 4, D3)
+
+extension DocumentWindowController {
+    /// ⌘F
+    @objc func showFindBar(_ sender: Any?) { search.show(replace: false) }
+    /// ⌥⌘F
+    @objc func showReplaceBar(_ sender: Any?) { search.show(replace: true) }
+    /// ⌘G
+    @objc func findNextMatch(_ sender: Any?) { prepareSearch(); search.findNext(backwards: false) }
+    /// ⇧⌘G
+    @objc func findPreviousMatch(_ sender: Any?) { prepareSearch(); search.findNext(backwards: true) }
+    /// ⌘E
+    @objc func useSelectionForFind(_ sender: Any?) { search.useSelection() }
+
+    /// ⌘G com a barra fechada usa a última busca (de qualquer janela).
+    private func prepareSearch() {
+        if !search.isVisible, search.options != SearchController.lastOptions { search.optionsChanged(SearchController.lastOptions) }
+    }
+}
+
+
+// MARK: - Ir para a linha e posição do cursor (bloco 4, D4)
+
+extension DocumentWindowController {
+    /// Linha e coluna (contadas por caractere, a partir de 1) e o tamanho da seleção,
+    /// atualizados logo depois de uma pausa: nunca no caminho da tecla (R3).
+    func schedulePositionUpdate() {
+        pendingPosition?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.updatePosition() }
+        }
+        pendingPosition = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+    }
+
+    /// Até onde contar caracteres; além disso, a posição é dada em bytes.
+    static let characterCountLimit = 4 << 20
+
+    func updatePosition() {
+        pendingPosition = nil
+        guard let doc = editorDocument else { positionLabel.stringValue = ""; return }
+        let sel = doc.selection
+        let line = doc.line(ofByte: sel.head)
+        let start = doc.lineStartByte(line)
+        var text: String
+        if let column = Self.characters(in: doc, line: line, bytes: sel.head - start) {
+            text = "Linha \(line + 1), coluna \(column + 1)"
+        } else {
+            text = "Linha \(line + 1), byte \(sel.head - start + 1) da linha"
+        }
+        if !sel.isEmpty {
+            let n = sel.range.count
+            if n <= Self.characterCountLimit {
+                let count = doc.text(byteRange: sel.range).count
+                text += count == 1 ? " · 1 caractere selecionado" : " · \(count) caracteres selecionados"
+            } else {
+                text += " · \(n) bytes selecionados"
+            }
+        }
+        if positionLabel.stringValue != text { positionLabel.stringValue = text }
+    }
+
+    /// Caracteres (`Character`) nos primeiros `bytes` bytes da linha, lidos por segmentos
+    /// (linhas longas não são montadas inteiras); nil acima do limite.
+    static func characters(in doc: EditorDocument, line: Int, bytes: Int) -> Int? {
+        guard bytes <= characterCountLimit else { return nil }
+        var count = 0, start = 0
+        while start < bytes, let seg = doc.segment(line: line, start: start, maxBytes: 64 * 1024, preferBreak: false) {
+            let segBytes = seg.text.utf8.count
+            if start + segBytes <= bytes {
+                count += seg.text.count
+                guard let next = seg.next else { break }
+                start = next
+            } else {
+                let prefix = seg.text.utf8.prefix(bytes - start)
+                count += String(decoding: prefix, as: UTF8.self).count
+                break
+            }
+        }
+        return count
+    }
+
+    /// ⌘L: pergunta a linha e vai até ela.
+    @objc func goToLine(_ sender: Any?) {
+        guard let window, let doc = editorDocument else { return }
+        let a = NSAlert()
+        a.messageText = "Ir para a linha"
+        a.informativeText = "Número da linha (1 a \(doc.lineCount)):"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        field.placeholderString = "Linha"
+        field.setAccessibilityLabel("Número da linha")
+        a.accessoryView = field
+        a.addButton(withTitle: "Ir")
+        a.addButton(withTitle: "Cancelar")
+        a.window.initialFirstResponder = field
+        lastAlert = a
+        a.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard response == .alertFirstButtonReturn, let n = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) else { return }
+                self?.goTo(line: n)
+            }
+        }
+    }
+
+    /// Leva o cursor ao início da linha `n` (a partir de 1, limitada ao documento) e a
+    /// mostra no meio da área visível se estava fora dela.
+    func goTo(line n: Int) {
+        guard let doc = editorDocument else { return }
+        let vp = textView.viewport
+        let line = max(1, min(n, doc.lineCount)) - 1
+        let clip = textView.contentView
+        let top = CGFloat(line) * vp.lineHeight
+        let visible = clip.bounds
+        if top < visible.minY || top + vp.lineHeight > visible.maxY {
+            let maxY = max(0, (textView.documentView?.frame.height ?? 0) - visible.height)
+            let scale = window?.backingScaleFactor ?? 2
+            let y = min(maxY, max(0, top - (visible.height - vp.lineHeight) / 2))
+            clip.scroll(to: NSPoint(x: 0, y: (y * scale).rounded() / scale))
+            textView.reflectScrolledClipView(clip)
+        }
+        vp.applySelection(.caret(doc.lineStartByte(line)))
+        window?.makeFirstResponder(vp)
     }
 }

@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orka_core::{
-    Document, DocumentInfo, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, Rounding, SaveError, SaveReport,
-    SaveStage, Selection, Viewport, ViewportError,
+    DiskStatus, Document, DocumentInfo, Indentation, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, RecoveryError,
+    RecoverySnapshot, ReplaceError, Rounding, SaveError, SaveReport, SaveStage, SearchError, SearchQuery, SearchSnapshot, Selection, Viewport, ViewportError,
 };
 
 uniffi::setup_scaffolding!();
@@ -241,6 +241,8 @@ pub enum OpenFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
 pub enum SaveFailure {
+    /// Documento novo, ainda sem arquivo: só "Salvar como…".
+    Untitled,
     ExternallyModified { reason: String },
     PermissionDenied { step: SaveStep },
     Io { step: SaveStep, message: String },
@@ -292,6 +294,7 @@ impl From<SaveStage> for SaveStep {
 impl From<SaveError> for SaveFailure {
     fn from(e: SaveError) -> Self {
         match e {
+            SaveError::Untitled => Self::Untitled,
             SaveError::ExternallyModified { reason } => Self::ExternallyModified { reason },
             SaveError::PermissionDenied { stage } => Self::PermissionDenied { step: stage.into() },
             SaveError::Io { stage, message } => Self::Io { step: stage.into(), message },
@@ -331,6 +334,262 @@ impl From<DocumentInfo> for DocumentSummary {
     }
 }
 
+// ───────────── recuperação e alteração externa (bloco 4, D2) ─────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum RecoveryFailure {
+    Unsafe { reason: String },
+    Corrupt { reason: String },
+    NoSpace,
+    Io { message: String },
+}
+
+impl std::fmt::Display for RecoveryFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for RecoveryFailure {}
+
+impl From<RecoveryError> for RecoveryFailure {
+    fn from(e: RecoveryError) -> Self {
+        match e {
+            RecoveryError::Unsafe { reason } => Self::Unsafe { reason },
+            RecoveryError::Corrupt { reason } => Self::Corrupt { reason },
+            RecoveryError::NoSpace => Self::NoSpace,
+            RecoveryError::Io { message } => Self::Io { message },
+        }
+    }
+}
+
+/// Situação do arquivo em disco.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DiskCheck {
+    Unchanged,
+    Modified { reason: String },
+    Missing,
+    Unreadable { message: String },
+}
+
+impl From<DiskStatus> for DiskCheck {
+    fn from(s: DiskStatus) -> Self {
+        match s {
+            DiskStatus::Unchanged => Self::Unchanged,
+            DiskStatus::Modified { reason } => Self::Modified { reason },
+            DiskStatus::Missing => Self::Missing,
+            DiskStatus::Unreadable { message } => Self::Unreadable { message },
+        }
+    }
+}
+
+/// Cópia instantânea de um documento para a recuperação. Imutável: pode ser gravada
+/// em outra thread enquanto o documento continua sendo editado.
+#[derive(uniffi::Object)]
+pub struct RecoveryCopy {
+    inner: RecoverySnapshot,
+}
+
+#[uniffi::export]
+impl RecoveryCopy {
+    /// Grava a cópia em `dir` com o nome do documento `id` (gravação atômica).
+    pub fn write(&self, dir: String, id: String, label: String) -> Result<(), RecoveryFailure> {
+        self.inner.write(Path::new(&dir), &id, &label)?;
+        Ok(())
+    }
+}
+
+/// Documento lido de uma cópia de recuperação.
+#[derive(uniffi::Record)]
+pub struct RecoveredFile {
+    pub document: Arc<CoreDocument>,
+    pub id: String,
+    pub label: String,
+    pub untitled: bool,
+    pub path: String,
+    pub created_unix_ms: u64,
+    pub original_changed: bool,
+}
+
+/// Lê e valida uma cópia de recuperação.
+#[uniffi::export]
+pub fn read_recovery_file(path: String) -> Result<RecoveredFile, RecoveryFailure> {
+    let r = orka_core::read_recovery(Path::new(&path))?;
+    Ok(RecoveredFile {
+        document: Arc::new(CoreDocument { inner: Mutex::new(r.document) }),
+        id: r.id,
+        label: r.label,
+        untitled: r.untitled,
+        path: r.target.to_string_lossy().into_owned(),
+        created_unix_ms: r.created_ms,
+        original_changed: r.original_changed,
+    })
+}
+
+/// Cria e confere a pasta de recuperação (dono, 0700, sem link simbólico).
+#[uniffi::export]
+pub fn prepare_recovery_directory(dir: String) -> Result<(), RecoveryFailure> {
+    Ok(orka_core::prepare_recovery_dir(Path::new(&dir))?)
+}
+
+/// Nome de um temporário de gravação interrompida (removível).
+#[uniffi::export]
+pub fn is_recovery_temp_name(name: String) -> bool {
+    orka_core::is_recovery_temp(&name)
+}
+
+/// Extensão das cópias de recuperação.
+#[uniffi::export]
+pub fn recovery_file_extension() -> String {
+    orka_core::RECOVERY_EXTENSION.to_string()
+}
+
+// ───────────── busca e substituição (bloco 4, D3) ─────────────
+
+/// O que procurar (busca literal).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SearchQueryData {
+    pub needle: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+}
+
+impl From<SearchQueryData> for SearchQuery {
+    fn from(q: SearchQueryData) -> Self {
+        SearchQuery { needle: q.needle, case_sensitive: q.case_sensitive, whole_word: q.whole_word }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum SearchFailure {
+    Cancelled,
+    EmptyQuery,
+}
+
+impl std::fmt::Display for SearchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for SearchFailure {}
+
+impl From<SearchError> for SearchFailure {
+    fn from(e: SearchError) -> Self {
+        match e {
+            SearchError::Cancelled => Self::Cancelled,
+            SearchError::EmptyQuery => Self::EmptyQuery,
+        }
+    }
+}
+
+/// Ocorrências: `ranges` empacotado em bytes (ADR 0002), pares `[início, fim, …]` de
+/// u64 little-endian (offsets de byte do texto). Um milhão de ocorrências atravessa
+/// como um único bloco, não como dois milhões de valores.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SearchResultsData {
+    pub revision: u64,
+    pub total: u64,
+    pub ranges: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ByteRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Cópia instantânea do texto para busca em outra thread.
+#[derive(uniffi::Object)]
+pub struct SearchCopy {
+    inner: SearchSnapshot,
+}
+
+#[uniffi::export]
+impl SearchCopy {
+    pub fn revision(&self) -> u64 {
+        self.inner.revision()
+    }
+
+    /// Cancela as buscas em andamento nesta cópia.
+    pub fn cancel(&self) {
+        self.inner.cancel();
+    }
+
+    pub fn find_all(&self, query: SearchQueryData, limit: u64) -> Result<SearchResultsData, SearchFailure> {
+        let r = self.inner.find_all(&query.into(), limit as usize)?;
+        let mut packed = Vec::with_capacity(r.ranges.len() * 16);
+        for x in &r.ranges {
+            packed.extend_from_slice(&x.start.to_le_bytes());
+            packed.extend_from_slice(&x.end.to_le_bytes());
+        }
+        Ok(SearchResultsData { revision: r.revision, total: r.total, ranges: packed })
+    }
+
+    pub fn find_next(&self, query: SearchQueryData, from: u64, backwards: bool, wrap: bool) -> Result<Option<ByteRange>, SearchFailure> {
+        Ok(self.inner.find_next(&query.into(), from, backwards, wrap)?.map(|r| ByteRange { start: r.start, end: r.end }))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum ReplaceFailure {
+    StaleRevision { expected: u64, actual: u64 },
+    Unordered,
+    Edit { failure: EditFailure },
+}
+
+impl std::fmt::Display for ReplaceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ReplaceFailure {}
+
+impl From<ReplaceError> for ReplaceFailure {
+    fn from(e: ReplaceError) -> Self {
+        match e {
+            ReplaceError::StaleRevision { expected, actual } => Self::StaleRevision { expected, actual },
+            ReplaceError::Unordered => Self::Unordered,
+            ReplaceError::Edit(e) => Self::Edit { failure: e.into() },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ReplaceOutcome {
+    pub count: u64,
+    pub revision: u64,
+    pub first_line: u64,
+    /// A mudança como um único trecho (ausente se nada foi trocado).
+    pub edit: Option<EditOutcome>,
+}
+
+// ───────────── indentação (bloco 4, D4) ─────────────
+
+/// Estilo de indentação: um tab, ou `width` espaços por nível.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct IndentationData {
+    pub use_tabs: bool,
+    pub width: u8,
+}
+
+impl From<Indentation> for IndentationData {
+    fn from(i: Indentation) -> Self {
+        Self { use_tabs: i.use_tabs, width: i.width }
+    }
+}
+
+impl From<IndentationData> for Indentation {
+    fn from(i: IndentationData) -> Self {
+        Indentation { use_tabs: i.use_tabs, width: i.width }
+    }
+}
+
+/// Linhas abrangidas pela seleção.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct LineSpan {
+    pub first: u64,
+    pub last: u64,
+}
+
 // ───────────── objeto exportado ─────────────
 
 /// Documento aberto. O UniFFI compartilha objetos por `Arc` com métodos `&self`,
@@ -357,6 +616,17 @@ impl CoreDocument {
         Ok(Arc::new(Self { inner: Mutex::new(doc) }))
     }
 
+    /// Documento novo e vazio, sem arquivo (bloco 4, D1).
+    #[uniffi::constructor]
+    pub fn new_untitled() -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(Document::new_untitled()) })
+    }
+
+    /// Ainda sem arquivo (só "Salvar como…")?
+    pub fn is_untitled(&self) -> bool {
+        self.doc().is_untitled()
+    }
+
     pub fn summary(&self) -> DocumentSummary {
         self.doc().info().into()
     }
@@ -374,6 +644,76 @@ impl CoreDocument {
     /// "Salvar como…": grava em `path` e passa a editar esse arquivo.
     pub fn save_as(&self, path: String) -> Result<SaveOutcome, SaveFailure> {
         Ok(self.doc().save_as(std::path::Path::new(&path))?.into())
+    }
+
+    /// Cópia instantânea para a recuperação após falha (D2): barata; gravar é caro e
+    /// pode rodar em outra thread.
+    pub fn recovery_copy(&self) -> Arc<RecoveryCopy> {
+        Arc::new(RecoveryCopy { inner: self.doc().recovery_snapshot() })
+    }
+
+    /// Cópia instantânea para busca (D3): barata; buscar pode rodar em outra thread.
+    pub fn search_copy(&self) -> Arc<SearchCopy> {
+        Arc::new(SearchCopy { inner: self.doc().search_snapshot() })
+    }
+
+    /// Substitui os intervalos `ranges` (empacotados como em `SearchResultsData`, da
+    /// busca na revisão `expected_revision`) por `text`, numa única unidade de desfazer.
+    pub fn replace_ranges(&self, ranges: Vec<u8>, text: String, expected_revision: u64) -> Result<ReplaceOutcome, ReplaceFailure> {
+        if !ranges.len().is_multiple_of(16) {
+            return Err(ReplaceFailure::Unordered);
+        }
+        let word = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap_or([0; 8]));
+        let rs: Vec<std::ops::Range<u64>> = ranges.chunks(16).map(|p| word(&p[..8])..word(&p[8..])).collect();
+        let r = self.doc().replace_ranges(&rs, &text, expected_revision)?;
+        Ok(ReplaceOutcome { count: r.count, revision: r.revision, first_line: r.first_line, edit: r.edit.map(Into::into) })
+    }
+
+    /// Estilo de indentação do arquivo (amostra das primeiras linhas).
+    pub fn detect_indentation(&self) -> IndentationData {
+        self.doc().detect_indentation().into()
+    }
+
+    /// Linhas abrangidas pela seleção.
+    pub fn selected_lines(&self) -> LineSpan {
+        let (first, last) = self.doc().selected_lines();
+        LineSpan { first, last }
+    }
+
+    /// Indenta (ou desindenta) as linhas `first..=last`, numa unidade de desfazer;
+    /// devolve as alterações (vazio: nada mudou).
+    pub fn indent_lines(&self, first: u64, last: u64, outdent: bool, style: IndentationData) -> Vec<EditOutcome> {
+        self.doc().indent_lines(first, last, outdent, style.into()).into_iter().map(Into::into).collect()
+    }
+
+    /// Enter com indentação automática (chaves), numa unidade de desfazer.
+    pub fn insert_newline(&self, newline: String) -> Result<EditOutcome, EditFailure> {
+        Ok(self.doc().insert_newline(&newline)?.into())
+    }
+
+    /// Digitar `}`, `]` ou `)` numa linha só com indentação: tira um nível (ou nada).
+    pub fn type_closer(&self, ch: String) -> Option<EditOutcome> {
+        let mut chars = ch.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => self.doc().type_closer(c).map(Into::into),
+            _ => None,
+        }
+    }
+
+    /// Indentação do início da linha até o cursor (o Enter a repete).
+    pub fn leading_indentation(&self) -> String {
+        self.doc().leading_indentation()
+    }
+
+    /// O arquivo em disco mudou fora do Orka? Só lê.
+    pub fn disk_status(&self) -> DiskCheck {
+        self.doc().disk_status().into()
+    }
+
+    /// "Manter minha versão": a versão atual do disco passa a ser a conhecida; o texto
+    /// do editor não muda e continua não salvo. Nada é gravado.
+    pub fn adopt_disk_version(&self) -> Result<(), OpenFailure> {
+        Ok(self.doc().adopt_disk_version()?)
     }
 
     /// Total de linhas exibidas (quebras + 1).
@@ -539,6 +879,49 @@ mod fault_injection {
         }
         fn fsync_dir(&self, dir: &Path) -> io::Result<()> {
             if self.0 == InjectedFault::DirectorySyncFails { Err(io::Error::other("falha injetada")) } else { RealSys.fsync_dir(dir) }
+        }
+    }
+
+    /// Falha simulada na gravação da cópia de recuperação (D2).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+    pub enum InjectedRecoveryFault {
+        NoSpace,
+        WriteFails,
+        RenameFails,
+    }
+
+    struct RecoveryFaultSys(InjectedRecoveryFault);
+
+    impl Sys for RecoveryFaultSys {
+        fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+            match self.0 {
+                InjectedRecoveryFault::NoSpace => Err(io::Error::from_raw_os_error(28)),
+                InjectedRecoveryFault::WriteFails => Err(io::Error::other("falha injetada")),
+                InjectedRecoveryFault::RenameFails => RealSys.write_all(file, bytes),
+            }
+        }
+        fn full_fsync(&self, file: &File) -> Result<(), FullSyncError> {
+            RealSys.full_fsync(file)
+        }
+        fn fsync(&self, file: &File) -> io::Result<()> {
+            RealSys.fsync(file)
+        }
+        fn copy_metadata(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealSys.copy_metadata(from, to)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if self.0 == InjectedRecoveryFault::RenameFails { Err(io::Error::other("falha injetada")) } else { RealSys.rename(from, to) }
+        }
+        fn fsync_dir(&self, dir: &Path) -> io::Result<()> {
+            RealSys.fsync_dir(dir)
+        }
+    }
+
+    #[uniffi::export]
+    impl RecoveryCopy {
+        pub fn write_with_injected_fault(&self, dir: String, id: String, label: String, fault: InjectedRecoveryFault) -> Result<(), RecoveryFailure> {
+            self.inner.write_with(&RecoveryFaultSys(fault), Path::new(&dir), &id, &label)?;
+            Ok(())
         }
     }
 

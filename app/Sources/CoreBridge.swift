@@ -34,6 +34,8 @@ enum DocumentOpenError: Error, Equatable {
 }
 
 enum DocumentSaveError: Error, Equatable {
+    /// Documento novo, ainda sem arquivo: só "Salvar como…" (bloco 4, D1).
+    case untitled
     case externallyModified(reason: String)
     case permissionDenied(step: String)
     case io(step: String, message: String)
@@ -47,6 +49,10 @@ final class EditorDocument {
         self.core = core
     }
 
+    fileprivate convenience init(coreDocument: CoreDocument) {
+        self.init(core: coreDocument)
+    }
+
     /// Abre o arquivo sem modificá-lo.
     static func open(url: URL) throws(DocumentOpenError) -> EditorDocument {
         do {
@@ -57,6 +63,14 @@ final class EditorDocument {
             throw .io(String(describing: error))
         }
     }
+
+    /// Documento novo e vazio, sem arquivo (bloco 4, D1).
+    static func newUntitled() -> EditorDocument {
+        EditorDocument(core: CoreDocument.newUntitled())
+    }
+
+    /// Ainda sem arquivo (salvar exige "Salvar como…")?
+    var isUntitled: Bool { core.isUntitled() }
 
     var info: DocumentInfo {
         let s = core.summary()
@@ -124,6 +138,7 @@ extension DocumentOpenError {
 extension DocumentSaveError {
     fileprivate init(_ e: SaveFailure) {
         switch e {
+        case .Untitled: self = .untitled
         case .ExternallyModified(let reason): self = .externallyModified(reason: reason)
         case .PermissionDenied(let step): self = .permissionDenied(step: stepLabel(step))
         case .Io(let step, let message): self = .io(step: stepLabel(step), message: message)
@@ -371,5 +386,218 @@ extension EditorDocument {
 
     func redo() -> [EditChange]? {
         core.redo()?.map(EditChange.init)
+    }
+}
+
+
+// MARK: - Recuperação após falha e alteração externa (bloco 4, D2)
+
+/// Situação do arquivo em disco em relação ao que o Orka abriu ou salvou por último.
+enum DiskState: Equatable {
+    case unchanged
+    case modified(reason: String)
+    case missing
+    case unreadable(String)
+}
+
+enum RecoveryError: Error, Equatable {
+    /// Pasta ou caminho inseguro: nada gravado nem lido.
+    case unsafe(String)
+    /// Cópia danificada ou incompleta: não é recuperada.
+    case corrupt(String)
+    /// Disco cheio: a cópia anterior continua intacta.
+    case noSpace
+    case io(String)
+
+    fileprivate init(_ e: RecoveryFailure) {
+        switch e {
+        case .Unsafe(let reason): self = .unsafe(reason)
+        case .Corrupt(let reason): self = .corrupt(reason)
+        case .NoSpace: self = .noSpace
+        case .Io(let message): self = .io(message)
+        }
+    }
+
+    fileprivate static func wrap(_ error: Error) -> RecoveryError {
+        (error as? RecoveryFailure).map(RecoveryError.init) ?? .io(String(describing: error))
+    }
+}
+
+/// Cópia instantânea de um documento, gravável em outra thread.
+struct RecoverySnapshotHandle: Sendable {
+    fileprivate let copy: RecoveryCopy
+
+    func write(directory: URL, id: String, label: String) throws(RecoveryError) {
+        do { try copy.write(dir: directory.path, id: id, label: label) } catch { throw RecoveryError.wrap(error) }
+    }
+}
+
+/// Documento lido de uma cópia de recuperação.
+struct RecoveredDocument {
+    let document: EditorDocument
+    let id: String
+    let label: String
+    let isUntitled: Bool
+    let path: String
+    let created: Date
+    /// O arquivo em disco mudou depois da cópia: salvar pede outro arquivo.
+    let originalChanged: Bool
+}
+
+enum RecoveryFiles {
+    static var fileExtension: String { recoveryFileExtension() }
+
+    /// Cria e confere a pasta (do usuário, 0700, sem link simbólico).
+    static func prepare(_ directory: URL) throws(RecoveryError) {
+        do { try prepareRecoveryDirectory(dir: directory.path) } catch { throw RecoveryError.wrap(error) }
+    }
+
+    /// Temporário de uma gravação interrompida.
+    static func isTemporary(_ name: String) -> Bool { isRecoveryTempName(name: name) }
+
+    /// Lê e valida uma cópia.
+    static func read(_ url: URL) throws(RecoveryError) -> RecoveredDocument {
+        do {
+            let r = try readRecoveryFile(path: url.path)
+            return RecoveredDocument(document: EditorDocument(coreDocument: r.document), id: r.id, label: r.label, isUntitled: r.untitled, path: r.path,
+                                     created: Date(timeIntervalSince1970: TimeInterval(r.createdUnixMs) / 1000), originalChanged: r.originalChanged)
+        } catch {
+            throw RecoveryError.wrap(error)
+        }
+    }
+}
+
+extension EditorDocument {
+    /// Cópia instantânea para a recuperação (barata; gravar é caro).
+    func recoverySnapshot() -> RecoverySnapshotHandle { RecoverySnapshotHandle(copy: core.recoveryCopy()) }
+
+    /// O arquivo em disco mudou fora do Orka? Só lê.
+    var diskState: DiskState {
+        switch core.diskStatus() {
+        case .unchanged: .unchanged
+        case .modified(let reason): .modified(reason: reason)
+        case .missing: .missing
+        case .unreadable(let message): .unreadable(message)
+        }
+    }
+
+    /// "Manter minha versão": a versão atual do disco passa a ser a conhecida; o texto
+    /// continua o do editor, não salvo. Nada é gravado.
+    func adoptDiskVersion() throws(DocumentOpenError) {
+        do {
+            try core.adoptDiskVersion()
+        } catch let e as OpenFailure {
+            throw DocumentOpenError(e)
+        } catch {
+            throw .io(String(describing: error))
+        }
+    }
+}
+
+
+// MARK: - Busca e substituição (bloco 4, D3)
+
+/// O que procurar (busca literal, sem expressões regulares).
+struct SearchOptions: Equatable, Sendable {
+    var text = ""
+    var caseSensitive = false
+    var wholeWord = false
+
+    fileprivate var data: SearchQueryData { SearchQueryData(needle: text, caseSensitive: caseSensitive, wholeWord: wholeWord) }
+}
+
+/// Ocorrências numa revisão do documento: `ranges` em pares início/fim (bytes).
+struct SearchHits: Equatable, Sendable {
+    let revision: Int
+    let total: Int
+    let ranges: [Int]
+    var count: Int { ranges.count / 2 }
+    /// Todas as ocorrências estão em `ranges`?
+    var isComplete: Bool { count == total }
+    func range(_ i: Int) -> Range<Int> { ranges[2 * i]..<ranges[2 * i + 1] }
+}
+
+/// Cópia instantânea do texto para buscar em outra thread.
+struct SearchSnapshotHandle: Sendable {
+    fileprivate let copy: SearchCopy
+    var revision: Int { Int(copy.revision()) }
+
+    /// Todas as ocorrências (até `limit` guardadas); nil se cancelada ou vazia.
+    func findAll(_ options: SearchOptions, limit: Int) -> SearchHits? {
+        guard let r = try? copy.findAll(query: options.data, limit: UInt64(limit)) else { return nil }
+        // Pares de u64 little-endian, copiados de uma vez (arm64 é little-endian).
+        let ranges = r.ranges.withUnsafeBytes { raw in Array(raw.bindMemory(to: UInt64.self)).map { Int(UInt64(littleEndian: $0)) } }
+        return SearchHits(revision: Int(r.revision), total: Int(r.total), ranges: ranges)
+    }
+
+    func findNext(_ options: SearchOptions, from: Int, backwards: Bool, wrap: Bool = true) -> Range<Int>? {
+        guard let r = try? copy.findNext(query: options.data, from: UInt64(max(0, from)), backwards: backwards, wrap: wrap) else { return nil }
+        return Int(r.start)..<Int(r.end)
+    }
+
+    func cancel() { copy.cancel() }
+}
+
+extension EditorDocument {
+    /// Revisão (muda a cada alteração, inclusive desfazer e refazer).
+    var revision: Int { Int(core.revision()) }
+
+    func searchSnapshot() -> SearchSnapshotHandle { SearchSnapshotHandle(copy: core.searchCopy()) }
+
+    /// Substitui as ocorrências (pares início/fim da revisão `revision`) por `text`, numa
+    /// única unidade de desfazer. Devolve quantas e a primeira linha alterada, ou nil se
+    /// o documento mudou depois da busca (nada é alterado).
+    func replace(ranges: [Int], with text: String, revision: Int) -> (count: Int, change: EditChange?)? {
+        var packed = Data(count: ranges.count * 8)
+        packed.withUnsafeMutableBytes { raw in
+            let words = raw.bindMemory(to: UInt64.self)
+            for (i, v) in ranges.enumerated() { words[i] = UInt64(v).littleEndian }
+        }
+        guard let r = try? core.replaceRanges(ranges: packed, text: text, expectedRevision: UInt64(revision)) else { return nil }
+        return (Int(r.count), r.edit.map(EditChange.init))
+    }
+}
+
+
+// MARK: - Indentação (bloco 4, D4)
+
+/// Estilo de indentação: um tab, ou `width` espaços por nível.
+struct IndentStyle: Equatable {
+    var useTabs: Bool
+    var width: Int
+}
+
+extension EditorDocument {
+    /// Estilo do arquivo, pela amostra das primeiras linhas.
+    func detectIndentation() -> IndentStyle {
+        let i = core.detectIndentation()
+        return IndentStyle(useTabs: i.useTabs, width: Int(i.width))
+    }
+
+    /// Linhas abrangidas pela seleção (um fim na coluna 0 não inclui a linha).
+    var selectedLines: ClosedRange<Int> {
+        let s = core.selectedLines()
+        return Int(s.first)...Int(s.last)
+    }
+
+    /// Indenta (ou desindenta) as linhas, numa unidade de desfazer; a seleção passa a
+    /// cobrir as linhas inteiras. Devolve o que mudou (vazio: nada).
+    func indentLines(_ lines: ClosedRange<Int>, outdent: Bool, style: IndentStyle) -> [EditChange] {
+        core.indentLines(first: UInt64(lines.lowerBound), last: UInt64(lines.upperBound), outdent: outdent,
+                         style: IndentationData(useTabs: style.useTabs, width: UInt8(style.width))).map(EditChange.init)
+    }
+
+    /// Indentação do início da linha até o cursor (o Enter a repete).
+    var leadingIndentation: String { core.leadingIndentation() }
+
+    /// Enter com indentação automática (regras das chaves no núcleo), numa unidade de
+    /// desfazer.
+    func insertNewline() -> EditChange? {
+        (try? core.insertNewline(newline: newline)).map(EditChange.init)
+    }
+
+    /// Digitar um fechamento numa linha só com indentação tira um nível; nil se não é o caso.
+    func typeCloser(_ ch: String) -> EditChange? {
+        core.typeCloser(ch: ch).map(EditChange.init)
     }
 }

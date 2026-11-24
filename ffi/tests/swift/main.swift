@@ -359,5 +359,85 @@ for step in 0..<3000 {
 }
 check(diffOK, "E2 diferencial: 3 mil operações UTF-16 (edições, desfazer, refazer) idênticas a NSMutableString, com ZWJ, combinantes, hangul, devanágari, CJK, CRLF")
 
+// D1 (bloco 4): documento novo, sem arquivo.
+let untitled = CoreDocument.newUntitled()
+check(untitled.isUntitled() && untitled.contents().isEmpty && !untitled.isModified() && untitled.summary().name.isEmpty, "D1 documento novo: vazio, sem arquivo, sem alterações")
+_ = try! untitled.replaceSelection(text: "novo ç\n")
+check(saveFailure { try untitled.save() } == .Untitled && untitled.isModified() && untitled.contents() == Data("novo ç\n".utf8), "D1 salvar sem arquivo: recusado com Untitled, texto intacto")
+let untitledPath = FileManager.default.temporaryDirectory.appendingPathComponent("orka-d1-\(ProcessInfo.processInfo.processIdentifier).txt").path
+_ = try! untitled.saveAs(path: untitledPath)
+check(!untitled.isUntitled() && !untitled.isModified() && FileManager.default.contents(atPath: untitledPath) == Data("novo ç\n".utf8), "D1 Salvar como dá um arquivo ao documento novo")
+try? FileManager.default.removeItem(atPath: untitledPath)
+
+// D2 (bloco 4): cópia de recuperação e situação do disco, pela fronteira.
+let recDir = FileManager.default.temporaryDirectory.appendingPathComponent("orka-d2-\(ProcessInfo.processInfo.processIdentifier)").path
+try? FileManager.default.removeItem(atPath: recDir)
+let recDoc = CoreDocument.newUntitled()
+_ = try! recDoc.replaceSelection(text: "recuperar 🙂\r\n")
+let copy = recDoc.recoveryCopy()
+_ = try! recDoc.replaceSelection(text: "depois")
+let recWritten: Bool = { do { try copy.write(dir: recDir, id: "abc-1", label: "Sem título 3"); return true } catch { return false } }()
+let recPath = recDir + "/abc-1." + recoveryFileExtension()
+let recovered = try? readRecoveryFile(path: recPath)
+check(recWritten && recovered?.document.contents() == Data("recuperar 🙂\r\n".utf8) && recovered?.untitled == true && recovered?.label == "Sem título 3" && recovered?.document.isModified() == true,
+      "D2 cópia instantânea gravada e lida pela fronteira, byte a byte, não salva")
+let perms = (try? FileManager.default.attributesOfItem(atPath: recDir)[.posixPermissions] as? Int) ?? -1
+check(perms == 0o700, "D2 pasta de recuperação 0700")
+var injected: [RecoveryFailure?] = []
+for fault in [InjectedRecoveryFault.noSpace, .writeFails, .renameFails] {
+    do { try recDoc.recoveryCopy().writeWithInjectedFault(dir: recDir, id: "abc-1", label: "", fault: fault); injected.append(nil) } catch let e as RecoveryFailure { injected.append(e) } catch { injected.append(nil) }
+}
+check(injected.first == .NoSpace && injected.allSatisfy { $0 != nil } && (try? readRecoveryFile(path: recPath))?.document.contents() == Data("recuperar 🙂\r\n".utf8),
+      "D2 falhas na gravação (disco cheio, escrita, troca): erro tipado, cópia anterior intacta")
+try! Data("lixo".utf8).write(to: URL(fileURLWithPath: recDir + "/xyz." + recoveryFileExtension()))
+let corruptResult: RecoveryFailure? = { do { _ = try readRecoveryFile(path: recDir + "/xyz." + recoveryFileExtension()); return nil } catch let e as RecoveryFailure { return e } catch { return nil } }()
+if case .Corrupt = corruptResult { check(true, "D2 cópia danificada: Corrupt") } else { check(false, "D2 cópia danificada: Corrupt") }
+check(isRecoveryTempName(name: ".abc-1.1-2-3.tmp") && !isRecoveryTempName(name: "abc-1.orkarec"), "D2 temporários reconhecidos pelo nome")
+let diskPath = recDir + "/disco.txt"
+try! Data("um\n".utf8).write(to: URL(fileURLWithPath: diskPath))
+let diskDoc = try! CoreDocument.open(path: diskPath)
+let s1 = diskDoc.diskStatus()
+try! Data("dois\n".utf8).write(to: URL(fileURLWithPath: diskPath))
+let s2 = diskDoc.diskStatus()
+try! FileManager.default.removeItem(atPath: diskPath)
+let s3 = diskDoc.diskStatus()
+if case .modified = s2 { check(s1 == .unchanged && s3 == .missing, "D2 situação do disco: sem mudança, alterado, apagado") } else { check(false, "D2 situação do disco: sem mudança, alterado, apagado") }
+try? FileManager.default.removeItem(atPath: recDir)
+
+// D3 (bloco 4): busca numa cópia instantânea, substituir tudo e desfazer, pela fronteira.
+let sDoc = CoreDocument.newUntitled()
+_ = try! sDoc.replaceSelection(text: "Ação e ação\r\n日本 🙂 AÇÃO")
+let sCopy = sDoc.searchCopy()
+let sq = SearchQueryData(needle: "ação", caseSensitive: false, wholeWord: true)
+let sAll = try! sCopy.findAll(query: sq, limit: 100)
+let sPairs: [UInt64] = stride(from: 0, to: sAll.ranges.count, by: 8).map { i in sAll.ranges[i..<(i + 8)].reversed().reduce(UInt64(0)) { $0 << 8 | UInt64($1) } }
+check(sAll.total == 3 && sPairs == [0, 6, 9, 15, 29, 35] && sAll.revision == sDoc.revision(), "D3 busca sem diferenciar maiúsculas, palavra inteira: pares início/fim em bytes, empacotados")
+let sNext = try! sCopy.findNext(query: sq, from: 1, backwards: false, wrap: true)
+let sPrev = try! sCopy.findNext(query: sq, from: 0, backwards: true, wrap: true)
+check(sNext == ByteRange(start: 9, end: 15) && sPrev == ByteRange(start: 29, end: 35), "D3 próxima e anterior (com volta)")
+let sOriginal = sDoc.contents()
+let sOut = try! sDoc.replaceRanges(ranges: sAll.ranges, text: "x", expectedRevision: sAll.revision)
+check(sOut.count == 3 && sDoc.contents() == Data("x e x\r\n日本 🙂 x".utf8) && sOut.edit?.start == 0 && sOut.edit?.removedLen == 35 && sOut.edit?.insertedLen == 20, "D3 substituir tudo, descrito como um único trecho")
+_ = sDoc.undo()
+check(sDoc.contents() == sOriginal, "D3 um desfazer devolve os bytes originais")
+let stale: ReplaceFailure? = { do { _ = try sDoc.replaceRanges(ranges: sAll.ranges, text: "y", expectedRevision: sAll.revision); return nil } catch let e as ReplaceFailure { return e } catch { return nil } }()
+if case .StaleRevision = stale { check(sDoc.contents() == sOriginal, "D3 revisão antiga: recusado, nada muda") } else { check(false, "D3 revisão antiga: recusado, nada muda") }
+sCopy.cancel()
+let cancelled: SearchFailure? = { do { _ = try sCopy.findAll(query: sq, limit: 1); return nil } catch let e as SearchFailure { return e } catch { return nil } }()
+check(cancelled == .Cancelled, "D3 busca cancelada")
+
+// D4 (bloco 4): indentação pela fronteira.
+let iDoc = CoreDocument.newUntitled()
+_ = try! iDoc.replaceSelection(text: "a {\n  b\n  c\n}\n")
+check(iDoc.detectIndentation() == IndentationData(useTabs: false, width: 2), "D4 detecção: 2 espaços")
+try! iDoc.setSelection(anchor: 4, head: 9)
+check(iDoc.selectedLines() == LineSpan(first: 1, last: 2), "D4 linhas abrangidas pela seleção")
+let iOut = iDoc.indentLines(first: 1, last: 2, outdent: false, style: IndentationData(useTabs: false, width: 2))
+check(iOut.count == 2 && iDoc.contents() == Data("a {\n    b\n    c\n}\n".utf8) && iDoc.selection() == SelectionData(anchor: 4, head: 15), "D4 indentar o bloco: linhas inteiras selecionadas")
+_ = iDoc.undo()
+check(iDoc.contents() == Data("a {\n  b\n  c\n}\n".utf8), "D4 um desfazer")
+try! iDoc.setSelection(anchor: 6, head: 6)
+check(iDoc.leadingIndentation() == "  ", "D4 indentação até o cursor")
+
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

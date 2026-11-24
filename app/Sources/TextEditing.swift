@@ -147,6 +147,7 @@ extension TextViewport {
         scrollCaretToVisible()
         needsDisplay = true
         postSelectionChanged(extend: !s.isEmpty)
+        onSelectionChange?()
     }
 
     private func move(to p: Int, extend: Bool, keepGoal: Bool = false) {
@@ -198,6 +199,14 @@ extension TextViewport {
     /// Digitação pelo teclado: agrupada por pausa (1 s) e por palavra.
     func typeText(_ text: String) {
         guard let doc = document, !text.isEmpty else { return }
+        // `}`, `]` ou `)` numa linha só com indentação: o fechamento volta um nível (D4).
+        // Fora desse caso, nada muda (nem o agrupamento da digitação, E4).
+        if text == "}" || text == "]" || text == ")", doc.selection.isEmpty, let change = doc.typeCloser(text) {
+            coalescing = nil // o núcleo fechou o grupo aberto e criou uma unidade própria
+            accessibilityEdit(.typing, text)
+            didEdit(change)
+            return
+        }
         let s = doc.selection
         joinTyping(.inserting, at: s.head, startsWord: text.first.map(Self.isWord) ?? false, selectionEmpty: s.isEmpty)
         accessibilityEdit(.typing, text)
@@ -247,6 +256,14 @@ extension TextViewport {
     /// Invalida as linhas afetadas por uma ou mais alterações (edição, desfazer, refazer).
     func didChange(_ changes: [EditChange]) {
         guard let doc = document, !changes.isEmpty else { return }
+        // Muitas alterações (substituir tudo e o desfazer dele, D3): tudo a partir da
+        // primeira linha alterada é refeito, sem percorrer cada uma.
+        // Um trecho que troca muitas linhas sem mudar a contagem (substituir tudo):
+        // idem, em vez de refazer linha a linha.
+        if changes.count > 64 || changes.contains(where: { !$0.lineCountChanged && $0.lastLine - $0.firstLine > 256 }) {
+            didChangeBroadly(from: changes.map(\.firstLine).min() ?? 0)
+            return
+        }
         // Linha longa: os segmentos antes do ponto editado continuam válidos (E5). Só
         // com uma alteração: com várias (desfazer um grupo), os offsets na linha de
         // cada uma não são os do texto final, e a linha é refeita inteira.
@@ -308,6 +325,25 @@ extension TextViewport {
         postValueChanged()
     }
 
+    /// Invalida tudo a partir da linha `first` (substituir tudo, D3): as camadas comparam
+    /// o plano de cada linha e só redesenham as que mudaram.
+    func didChangeBroadly(from first: Int) {
+        guard let doc = document else { return }
+        lineCache = lineCache.filter { $0.key < first }
+        lineInfo = lineInfo.filter { $0.key < first }
+        segmented = segmented.filter { $0.key < first }
+        segmentCache = segmentCache.filter { $0.key.line < first }
+        let digits = String(max(doc.lineCount, 1)).count
+        gutterWidth = CGFloat(max(digits, 2)) * advance + 2 * textInset + 4
+        goalX = nil
+        updateSpacerSize()
+        restartBlink()
+        scrollCaretToVisible()
+        needsDisplay = true
+        onChange?()
+        postValueChanged()
+    }
+
     // MARK: Cursor piscante
 
     func restartBlink() {
@@ -325,6 +361,11 @@ extension TextViewport {
     }
 
     override var acceptsFirstResponder: Bool { document != nil }
+
+    /// Um clique numa janela inativa já posiciona o cursor, como no NSTextView: sem isso,
+    /// o primeiro clique só ativava a janela e o cursor ficava onde estava (o Enter
+    /// seguinte quebrava a linha errada; validação manual da D4).
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { document != nil }
 
     override func becomeFirstResponder() -> Bool {
         defer { restartBlink(); needsDisplay = true }
@@ -441,9 +482,38 @@ extension TextViewport {
         let s = doc.selection
         s.isEmpty ? delete(lineBounds(s.head).start..<s.head) : delete(s.range)
     }
-    @objc override func insertNewline(_ sender: Any?) { if let d = document { insert(d.newline) } }
+    /// Enter com indentação automática (D4; regras no núcleo, `indent.rs`): repete a
+    /// indentação da linha e considera `{`, `[`, `(` e os fechamentos. Uma unidade de
+    /// desfazer.
+    @objc override func insertNewline(_ sender: Any?) {
+        guard let d = document else { return }
+        endTyping()
+        if pendingAccessibilityEdit == nil { accessibilityEdit(.insert, d.newline) }
+        didEdit(d.insertNewline())
+    }
     @objc override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
-    @objc override func insertTab(_ sender: Any?) { insert("\t") }
+    /// Tab: com várias linhas selecionadas, indenta o bloco (decisão do fundador, D4);
+    /// senão, como no E3, insere um tab no lugar da seleção.
+    @objc override func insertTab(_ sender: Any?) {
+        guard let d = document else { return }
+        let lines = d.selectedLines
+        if !d.selection.isEmpty, lines.count > 1 { indentBlock(outdent: false) } else { insert("\t") }
+    }
+
+    /// ⇧Tab: desindenta as linhas abrangidas pela seleção (a do cursor, sem seleção).
+    @objc override func insertBacktab(_ sender: Any?) { indentBlock(outdent: true) }
+
+    /// Indenta ou desindenta as linhas da seleção, numa unidade de desfazer, no estilo do
+    /// arquivo; a seleção passa a cobrir as linhas inteiras.
+    func indentBlock(outdent: Bool) {
+        guard let d = document else { return }
+        commitComposition()
+        endTyping()
+        let changes = d.indentLines(d.selectedLines, outdent: outdent, style: d.detectIndentation())
+        guard !changes.isEmpty else { return }
+        didChange(changes)
+        postSelectionChanged(extend: !d.selection.isEmpty)
+    }
 
     // MARK: Área de transferência (lida só ao colar)
 

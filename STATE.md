@@ -2,9 +2,9 @@
 
 Fotografia curta do que está decidido, do que está em andamento e do que bloqueia o próximo passo. Detalhes ficam nos documentos referenciados.
 
-- **Atualizado em:** 2026-11-23
+- **Atualizado em:** 2026-11-24
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 concluído** na branch `bloco-4-documentos`, sem integração em `main`: D1 (documentos e janelas), D2 (proteção do trabalho), D3 (busca e substituição) e D4 (conveniências de edição) aprovadas. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -39,6 +39,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
+| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Concluído na branch `bloco-4-documentos` (D1–D4 aprovadas), sem integração em `main`.** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -61,6 +62,49 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Testes automatizados:** aprovados. Bateria de acessibilidade 45 (sucessora da PoC-1: AX, NAV, SEL, LL, 100 MiB e método de entrada, pela API de acessibilidade do sistema; `app/tests/run-accessibility-tests.sh`); núcleo 37, fronteira 77, superfície de texto 42, edição 126; clippy sem avisos; nenhum símbolo de rede.
 - **R6:** implementado e aprovado na validação do E7. O `AXValue` continua só com o texto visível (decisão do bloco 2). As notificações usam chaves do NSTextView e do WebKit sem constante pública no AppKit.
 - **Linha longa:** retângulo do cursor por acessibilidade em 1,8 a 2,0 ms com o cursor posicionado; a primeira consulta num trecho ainda não medido leva cerca de 110 ms. **R1 continua pendente.**
+
+### Bloco 4, D1: registro da aprovação (2026-11-23)
+
+- **Escopo:** um documento independente por janela, com o próprio histórico de edição; abas nativas do macOS; Novo, Abrir, Abrir recente, Salvar como; abrir pelo Finder, pelo Dock e arrastando; fechar e sair perguntando documento a documento.
+- **Validação manual:** aprovada pelo fundador. O problema encontrado (arrastar para o ícone do Dock não abria o arquivo) foi corrigido em `4997c3a` (o build recriava a pasta do app e quebrava o ícone fixado no Dock) e `492dd00` (tipos de código declarados um a um e extensões sem tipo de texto declaradas pela extensão) e confirmado pelo fundador.
+- **Testes automatizados:** aprovados. Núcleo 41, fronteira 80, superfície de texto 42, edição 126, acessibilidade 45, documentos 40 (`app/tests/run-documents-tests.sh`); clippy sem avisos; nenhum símbolo de rede.
+- **Digitação (p99):** 4,00 ms (1 MiB), 4,10 ms (100 MiB), 7,6–7,7 ms (linha de 100 mil caracteres), na faixa já medida; a D1 não muda o caminho da digitação. R1 e R3 continuam pendentes.
+- **Limitações conhecidas:** abrir como aba ou janela segue a preferência do sistema, e não há item "Nova aba" (só o "+"); fechar a última janela encerra o app (bloco 1); as janelas não são restauradas ao reabrir o app; hard links por caminhos diferentes não são reconhecidos como o mesmo arquivo (a verificação ao salvar impede sobrescrever); um "Sem título" desfeito até ficar vazio conta como intocado e pode ser reaproveitado; arquivos que começam com ponto (como `.gitignore`) podem não aparecer no Dock e no "Abrir com" (abrem por ⌘O e arrastando para a janela); vídeos `.ts` também mostram o Orka no "Abrir com", como alternativa; o menu Abrir recente foi testado automaticamente com lista simulada.
+
+### Bloco 4, D2: registro da aprovação (2026-11-23)
+
+- **Decisões do fundador:** sair continua perguntando documento a documento (a recuperação não substitui isso); depois de uma falha, cada documento recuperado reabre na própria janela, marcado como alterado, com a faixa "Recuperado após falha" e as ações "Manter" e "Descartar"; a cópia é gravada 2 s depois da última alteração e, em digitação contínua, pelo menos a cada 30 s.
+- **Escopo:** cópia de recuperação (com e sem título) numa pasta privada (`Application Support/dev.orka.Orka/Recovery.noindex`, 0700, arquivos 0600, fora do Time Machine, sem rede), gravada em segundo plano a partir de uma cópia instantânea, com troca atômica; leitura validada (cópias danificadas vão para "Danificadas"); alteração externa: recarrega sem edições locais, oferece "Recarregar" e "Manter minha versão" com edições.
+- **Validação manual:** aprovada pelo fundador, sem problemas identificados.
+- **Testes automatizados:** aprovados. Núcleo 49, fronteira 86, superfície de texto 42, edição 126, acessibilidade 45, documentos 40, proteção do trabalho 51 (`app/tests/run-recovery-tests.sh`, com `kill -9` real de um processo filho, inclusive durante a recuperação); clippy sem avisos; nenhum símbolo de rede.
+- **Digitação (p99, com a cópia ligada):** 3,95 ms (1 MiB), 3,96 ms (100 MiB), 7,29–7,56 ms (linha de 100 mil caracteres); com cópias de 100 MiB gravadas a cada 1 s durante a medição, 3,59 ms. R1 e R3 continuam pendentes.
+- **Limitações conhecidas:** o histórico de desfazer não é recuperado nem mantido ao recarregar; texto em composição só entra na cópia depois de confirmado; perda máxima de cerca de 2 s (pausa) ou 30 s (digitação contínua); cópias sem criptografia própria (permissões e FileVault); o hash detecta dano acidental, não adulteração; a verificação de alteração externa relê o arquivo inteiro na thread principal quando identidade e tamanho não mudam; volumes sem eventos do sistema dependem da verificação ao voltar ao app; um documento sem alterações cujo arquivo foi apagado fecha sem perguntar; "Danificadas" fica até remoção manual; "Manter minha versão" com o disco fora de UTF-8 cai em "Salvar como".
+
+### Bloco 4, D3: registro da aprovação (2026-11-23)
+
+- **Escopo:** busca literal no núcleo Rust, sobre uma cópia instantânea, em segundo plano (sem expressões regulares: a dependência `regex` não foi autorizada); diferenciar maiúsculas e palavra inteira; barra acima do texto com ⌘F, ⌥⌘F, ⌘G, ⇧⌘G e ⌘E; destaque numa camada própria, só na revisão da busca; "Substituir" e "Substituir tudo" (uma única unidade de desfazer).
+- **Validação manual:** a primeira rodada encontrou um defeito: com ⌥⌘F, o campo "Substituir por" ficava invisível e a barra cobria o texto (a barra era posta pelo `findBarView` do `NSScrollView`, que não relia a altura). Corrigido em `e2a7b63` (barra no layout da janela) e aprovado pelo fundador na segunda rodada, sem problemas identificados.
+- **Testes automatizados:** aprovados. Núcleo 57 (3 mil buscas aleatórias iguais à busca de referência), fronteira 92, superfície de texto 42, edição 132 (destaque = desenho de referência em 5 cenas), acessibilidade 45, documentos 40, proteção do trabalho 51, busca 38 (`app/tests/run-search-tests.sh`, inclusive geometria da barra e controles de verdade); clippy sem avisos; nenhum símbolo de rede.
+- **Medições:** 100 MiB com 1,28 milhão de ocorrências: primeira ocorrência abaixo de 1 ms; contagem total de 72–78 ms (diferenciando maiúsculas) e 240–247 ms (sem diferenciar); 10 MiB com 953 mil ocorrências: "Substituir tudo" em 158 ms e ⌘Z em 4 ms. Digitação com buscas completas de 100 MiB em paralelo, p99: 3,94 ms (1 MiB), 2,73 ms (100 MiB), 7,57–8,79 ms (linha de 100 mil caracteres; a versão da D2 medida alternadamente dá 7,38–9,08 ms na mesma máquina). R1 e R3 continuam pendentes.
+- **Limitações conhecidas:** sem expressões regulares; sem normalização Unicode nem dobra completa (ß não encontra "ss"); até 1 milhão de ocorrências guardadas para destaque e navegação; o destaque some durante a digitação e volta 0,15 s depois; "Substituir tudo" roda na thread principal; a última busca fica só na memória; na aparência escura, a borda fracionária de uma seleção difere em até 3 níveis da referência de pixels (anterior à D3, não corrigido).
+
+### Bloco 4, D4: registro da aprovação (2026-11-24)
+
+- **Escopo:** Enter com indentação automática; Tab e ⇧Tab em bloco (decisão do fundador acima); detecção de tabs ou espaços e da largura por amostragem; ⌘L (ir para a linha); linha, coluna e tamanho da seleção na barra de estado, contados por caractere.
+- **Regras do Enter (pedido do fundador na validação, muda o critério original "repete exatamente a indentação" para linhas que abrem ou fecham bloco):** repete a indentação da linha até o cursor; depois de `{`, `[` ou `(`, um nível a mais no estilo detectado (sem indentação no arquivo, um tab); entre o par na mesma linha, o fechamento desce no nível de antes e o cursor fica na linha do meio; fechamento depois do cursor com texto antes dele desce um nível para fora; digitar `}`, `]` ou `)` numa linha só com indentação tira um nível. Cada operação é uma unidade de desfazer. O Orka não insere o fechamento sozinho.
+- **Tab sem seleção, ou com seleção dentro de uma linha:** continua como no E3 (insere um tab), sem decisão do fundador sobre usar o estilo detectado.
+- **Validação manual:** a primeira rodada encontrou um defeito: o primeiro clique numa janela inativa não movia o cursor (`acceptsFirstMouse`), e o Enter quebrava a linha errada. Corrigido em `dd8c0e7`. A segunda rodada pediu as regras das chaves, implementadas em `69df5c2`. Aprovada pelo fundador na terceira rodada.
+- **Testes automatizados:** aprovados. Núcleo 65, fronteira 97, superfície de texto 42, edição 132, acessibilidade 45, documentos 40, proteção do trabalho 51, busca 38, conveniências 67 (`app/tests/run-conveniences-tests.sh`, inclusive pelo caminho real da janela: clique e teclas como eventos, com a janela inativa); clippy sem avisos.
+- **Digitação (p99):** 3,99 ms (1 MiB), 3,81 ms (100 MiB), 7,31–7,39 ms (linha de 100 mil caracteres). R1 e R3 continuam pendentes.
+- **Limitações conhecidas:** a detecção olha só o começo do arquivo; as regras de chaves não conhecem a linguagem (uma chave dentro de texto ou comentário também conta); a posição na barra de estado é dada em bytes além de 4 MiB até o cursor, e seleções acima de 4 MiB são contadas em bytes; ⌥Return não faz nada na área de texto (anterior à D4, não corrigido).
+
+### Bloco 4: nota sobre o histórico de commits
+
+Algumas mensagens de commit do bloco 4 descrevem o estado inicial de uma entrega e foram superadas por correções posteriores, registradas nos commits seguintes e nos registros de aprovação acima. O histórico não foi reescrito. Vale o estado descrito neste arquivo:
+- `9d4892e` (D1) diz que o Dock abre arquivos; só funcionou com `4997c3a` (o build recriava a pasta do app) e `492dd00` (tipos de código declarados um a um).
+- `7333e51` (D3) descreve a barra de busca no `findBarView` do `NSScrollView` e 27 testes de busca; `e2a7b63` passou a barra para o layout da janela (o campo "Substituir por" ficava invisível) e a bateria para 38 testes.
+- `f84306b` (D4) diz que o Enter "repete exatamente a indentação"; `69df5c2` acrescentou as regras de chaves pedidas pelo fundador, e `dd8c0e7` corrigiu o primeiro clique numa janela inativa.
+- As contagens de testes e as medições citadas em cada mensagem valem para o momento do commit.
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
@@ -97,7 +141,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 3 integrado em `main` (`7bdecc1`). Aguardando decisão do fundador** sobre os próximos passos.
+**Bloco 4: D1–D4 aprovadas (2026-11-23 e 2026-11-24), na branch `bloco-4-documentos`, sem integração em `main`. Aguardando decisão do fundador** sobre a integração em `main` (merge só com autorização explícita).
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).

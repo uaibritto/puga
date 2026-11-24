@@ -30,7 +30,11 @@ swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx15.0 \
     -Xlinker -dead_strip -L target/release -lorka_ffi -o "$OUT/Orka"
 
 echo "==> pacote e assinatura" >&2
-rm -rf "$APP"
+# Atualiza o pacote no lugar: a pasta Orka.app não é apagada, só o conteúdo. O Dock
+# guarda o ícone fixado como um bookmark para esta pasta; recriá-la quebra o bookmark,
+# e o ícone fixado passa a recusar arquivos arrastados (bloco 4, D1).
+mkdir -p "$APP"
+rm -rf "$APP/Contents"
 mkdir -p "$APP/Contents/MacOS"
 cp "$OUT/Orka" "$APP/Contents/MacOS/Orka"
 cp app/Info.plist "$APP/Contents/Info.plist"

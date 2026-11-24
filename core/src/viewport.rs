@@ -73,7 +73,7 @@ impl Document {
     }
 
     /// Conteúdo da linha exibida `index`, sem terminador.
-    fn display_line(&self, index: u64) -> Option<RopeSlice<'_>> {
+    pub(crate) fn display_line(&self, index: u64) -> Option<RopeSlice<'_>> {
         let total = self.display_line_count();
         if index >= total {
             return None;
