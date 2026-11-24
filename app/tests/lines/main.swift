@@ -168,6 +168,91 @@ do {
     wc.window?.close()
 }
 
+// ───── 5. Correções da L1: privacidade do Colar e Enter em documentos grandes ─────
+
+/// Área de transferência própria com o texto entregue sob demanda: cada leitura do
+/// conteúdo passa pelo provedor e é contada (a abertura do menu não pode ler nada).
+final class CountingProvider: NSObject, NSPasteboardItemDataProvider {
+    nonisolated(unsafe) var reads = 0
+    let text: String
+    init(_ text: String) { self.text = text }
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        reads += 1
+        item.setString(text, forType: type)
+    }
+}
+do {
+    let (wc, vp) = open("colar.txt", "abc\n")
+    let board = NSPasteboard(name: NSPasteboard.Name("puga-colar-\(ProcessInfo.processInfo.processIdentifier)"))
+    board.clearContents()
+    let provider = CountingProvider("colado")
+    let pbItem = NSPasteboardItem()
+    pbItem.setDataProvider(provider, forTypes: [.string])
+    board.writeObjects([pbItem])
+    vp.pasteboard = board
+    let pasteItem = (NSApp.mainMenu?.items.first { $0.submenu?.title == "Editar" }?.submenu)?.items.first { $0.action == #selector(TextViewport.paste(_:)) }
+    let enabled = pasteItem.map { vp.validateMenuItem($0) } ?? false
+    check(enabled && provider.reads == 0, "abrir o menu Editar (validar \"Colar\") não lê o conteúdo da área de transferência (\(provider.reads) leituras)")
+    let emptyBoard = NSPasteboard(name: NSPasteboard.Name("puga-vazia-\(ProcessInfo.processInfo.processIdentifier)"))
+    emptyBoard.clearContents()
+    vp.pasteboard = emptyBoard
+    check(pasteItem.map { !vp.validateMenuItem($0) } ?? false, "área de transferência sem texto: \"Colar\" desabilitado")
+    vp.pasteboard = board
+    vp.applySelection(.caret(3))
+    vp.paste(nil)
+    pump()
+    check(contents(vp) == "abccolado\n" && provider.reads == 1, "Colar lê a área de transferência uma vez e cola o texto")
+    vp.applySelection(TextSelection(anchor: 0, head: 3))
+    vp.copy(nil)
+    check(board.string(forType: .string) == "abc", "Copiar continua funcionando")
+    vp.cut(nil)
+    check(contents(vp) == "colado\n", "Recortar continua funcionando")
+    board.releaseGlobally()
+    emptyBoard.releaseGlobally()
+    wc.window?.close()
+}
+
+/// Enter no meio de um documento: tempo (edição + desenho) e o texto inserido.
+@MainActor
+func enterTimes(_ name: String, _ text: String, line: Int, repeats: Int = 5) -> (times: [Double], inserted: String) {
+    let (wc, vp) = open(name, text)
+    let doc = vp.document!
+    vp.applySelection(.caret(doc.lineStartByte(line) + 1))
+    var times: [Double] = []
+    var inserted = ""
+    for _ in 0..<repeats {
+        let before = doc.byteLength
+        let t0 = CACurrentMediaTime()
+        vp.insertNewline(nil)
+        vp.displayIfNeeded()
+        CATransaction.flush()
+        times.append((CACurrentMediaTime() - t0) * 1000)
+        let head = doc.selection.head
+        inserted = String(decoding: doc.contents.subdata(in: (head - (doc.byteLength - before))..<head), as: UTF8.self)
+        pump()
+    }
+    wc.window?.close()
+    return (times, inserted)
+}
+do {
+    let lf = "linha de texto comum com ação 日本\n"
+    let crlf = "linha de texto comum com ação 日本\r\n"
+    let oneLF = String(repeating: lf, count: (1 << 20) / lf.utf8.count)
+    let bigLF = String(repeating: lf, count: (100 << 20) / lf.utf8.count)
+    let bigCRLF = String(repeating: crlf, count: (100 << 20) / crlf.utf8.count)
+    let mixed = String(repeating: lf, count: 500) + String(repeating: crlf, count: 500)
+    let r1 = enterTimes("enter-1mib.txt", oneLF, line: 1000)
+    let r100 = enterTimes("enter-100mib.txt", bigLF, line: 1_000_000)
+    let rCR = enterTimes("enter-100mib-crlf.txt", bigCRLF, line: 1_000_000)
+    let rMix = enterTimes("enter-misto.txt", mixed, line: 700)
+    let med = { (v: [Double]) in v.sorted()[v.count / 2] }
+    print(String(format: "     Enter (mediana de 5, edição + desenho): 1 MiB %.2f ms; 100 MiB LF %.2f ms; 100 MiB CRLF %.2f ms; misto %.2f ms; primeiro Enter em 100 MiB %.2f ms",
+                 med(r1.times), med(r100.times), med(rCR.times), med(rMix.times), r100.times[0]))
+    check(r1.inserted == "\n" && r100.inserted == "\n" && rCR.inserted == "\r\n" && rMix.inserted == "\n",
+          "regra do terminador preservada: LF → \\n, só CRLF → \\r\\n, misto → \\n")
+    check(med(r100.times) < 20 && med(rCR.times) < 20, String(format: "Enter em 100 MiB sem percorrer o documento: mediana %.2f ms (LF) e %.2f ms (CRLF)", med(r100.times), med(rCR.times)))
+}
+
 for wc in delegate.controllers { wc.window?.close() }
 pump()
 try? fm.removeItem(at: dir)

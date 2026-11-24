@@ -19,5 +19,5 @@ pub use indent::Indentation;
 pub use edit::{EditError, EditResult, HISTORY_LIMIT_BYTES, Selection};
 pub use position::{PositionError, Rounding};
 pub use search::{ReplaceError, ReplaceSummary, SearchError, SearchQuery, SearchResults, SearchSnapshot};
-pub use text::{Encoding, LineEndings};
+pub use text::{Encoding, LineEndings, LineStats};
 pub use viewport::{LineSlice, ViewLine, Viewport, ViewportError};

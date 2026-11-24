@@ -608,7 +608,9 @@ extension TextViewport: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)), #selector(cut(_:)): return document.map { !$0.selection.isEmpty } ?? false
-        case #selector(paste(_:)): return document != nil && pasteboard.string(forType: .string) != nil
+        // Só os tipos oferecidos, nunca o conteúdo: a área de transferência é lida
+        // apenas ao colar (privacidade).
+        case #selector(paste(_:)): return document != nil && pasteboard.availableType(from: [.string]) != nil
         case #selector(selectAll(_:)): return document != nil
         case #selector(undo(_:)): return document?.canUndo ?? false
         case #selector(redo(_:)): return document?.canRedo ?? false
