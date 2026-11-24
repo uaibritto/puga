@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-24
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 concluído** na branch `bloco-4-documentos`, sem integração em `main`: D1 (documentos e janelas), D2 (proteção do trabalho), D3 (busca e substituição) e D4 (conveniências de edição) aprovadas. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1, 2, 3 e 4 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1` e `409ae70`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4). R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -39,7 +39,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
-| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Concluído na branch `bloco-4-documentos` (D1–D4 aprovadas), sem integração em `main`.** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
+| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -98,6 +98,12 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Digitação (p99):** 3,99 ms (1 MiB), 3,81 ms (100 MiB), 7,31–7,39 ms (linha de 100 mil caracteres). R1 e R3 continuam pendentes.
 - **Limitações conhecidas:** a detecção olha só o começo do arquivo; as regras de chaves não conhecem a linguagem (uma chave dentro de texto ou comentário também conta); a posição na barra de estado é dada em bytes além de 4 MiB até o cursor, e seleções acima de 4 MiB são contadas em bytes; ⌥Return não faz nada na área de texto (anterior à D4, não corrigido).
 
+### Bloco 4: integração em `main` (2026-11-24)
+
+- **Revisão de prontidão:** veredito "pronto com ressalvas", sem bloqueios. Correções documentais em `120d0a0` (data deste arquivo, camada de destaque da busca no `RENDERING.md`, nota sobre o histórico abaixo).
+- **Integração:** merge `--no-ff` `409ae70`, com os 15 commits da branch preservados.
+- **Pendência mantida da revisão:** a validação manual do VoiceOver nos elementos novos do bloco 4 (barra de busca, faixa de aviso, posição na barra de estado) **continua pendente**; a bateria de acessibilidade cobre a superfície de texto.
+
 ### Bloco 4: nota sobre o histórico de commits
 
 Algumas mensagens de commit do bloco 4 descrevem o estado inicial de uma entrega e foram superadas por correções posteriores, registradas nos commits seguintes e nos registros de aprovação acima. O histórico não foi reescrito. Vale o estado descrito neste arquivo:
@@ -141,7 +147,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 4: D1–D4 aprovadas (2026-11-23 e 2026-11-24), na branch `bloco-4-documentos`, sem integração em `main`. Aguardando decisão do fundador** sobre a integração em `main` (merge só com autorização explícita).
+**Bloco 4 integrado em `main` (`409ae70`). Aguardando decisão do fundador** sobre os próximos passos.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
@@ -149,6 +155,7 @@ Continuam em aberto, com os critérios originais:
 - **Verificação no macOS 15:** pendente.
 
 Outros pontos em aberto:
+- Validação manual do VoiceOver nos elementos novos do bloco 4: pendente.
 - A PoC-5 continua sem integração.
 - O modelo de concorrência do cliente LSP continua pendente.
 
