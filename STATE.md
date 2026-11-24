@@ -41,7 +41,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
 | 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
-| 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Na branch `bloco-5-linhas`, sem integração em `main`.** L1 `4575c11`: **aprovada em 2026-11-24**, ver abaixo |
+| 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Concluído na branch `bloco-5-linhas`, sem integração em `main`.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -116,8 +116,9 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Gargalo encontrado (corrigido depois, ver "Bloco 5: correções da L1"):** `EditorDocument.newline` (CRLF ou LF) percorre o documento inteiro a cada consulta: 86–92 ms em 100 MiB. O Enter a consulta a cada tecla desde o E3: **Enter em 100 MiB leva cerca de 160 ms**. O duplicar da L1 não a usa (a quebra vem das linhas vizinhas).
 - **Problema de privacidade encontrado (anterior, E3; corrigido depois, ver abaixo):** a validação do item "Colar" do menu lê o conteúdo da área de transferência (`pasteboard.string(forType:)`) ao abrir o menu Editar, e não só ao colar.
 
-### Bloco 5: correções da L1 (2026-11-24, autorizadas pelo fundador; aguardando validação manual)
+### Bloco 5: correções da L1 (2026-11-24, autorizadas e aprovadas pelo fundador)
 
+- **Validação manual:** aprovada pelo fundador (funcional: "Colar" com e sem texto, Enter em 100 MiB LF e CRLF, Enter no arquivo CRLF pequeno). Foi uma validação de funcionamento, sem nova medição precisa de desempenho; os números abaixo são das medições automatizadas.
 - **Privacidade — "Colar":**
   - **Causa:** a validação do item "Colar" (`TextEditing.swift`, `validateMenuItem`) chamava `pasteboard.string(forType: .string)`: abrir o menu Editar lia o conteúdo da área de transferência.
   - **Solução:** a validação consulta só os tipos oferecidos (`availableType(from: [.string])`), sem obter os dados. A leitura acontece apenas em "Colar". Nenhum cache do conteúdo.
@@ -173,7 +174,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 5, L1 (operações de linha) aprovada em 2026-11-24, na branch `bloco-5-linhas`, sem integração em `main`. Correções da L1 (Enter em 100 MiB; leitura da área de transferência na validação do menu) implementadas na mesma branch, aguardando validação manual do fundador.** Integração em `main` só com autorização.
+**Bloco 5 concluído na branch `bloco-5-linhas`, sem integração em `main`: L1 (operações de linha) e as correções dela (privacidade do "Colar"; Enter em documentos grandes) aprovadas em 2026-11-24. Aguardando a revisão final e a autorização do fundador** para integrar em `main` e enviar ao GitHub.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
