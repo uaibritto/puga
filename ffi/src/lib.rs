@@ -700,6 +700,21 @@ impl CoreDocument {
         }
     }
 
+    /// Move as linhas da seleção uma linha para cima ou para baixo (bloco 5).
+    pub fn move_lines(&self, up: bool) -> Option<EditOutcome> {
+        self.doc().move_lines(up).map(Into::into)
+    }
+
+    /// Duplica as linhas da seleção logo abaixo; a seleção vai para a cópia.
+    pub fn duplicate_lines(&self) -> Option<EditOutcome> {
+        self.doc().duplicate_lines().map(Into::into)
+    }
+
+    /// Apaga as linhas da seleção, com o terminador.
+    pub fn delete_lines(&self) -> Option<EditOutcome> {
+        self.doc().delete_lines().map(Into::into)
+    }
+
     /// Indentação do início da linha até o cursor (o Enter a repete).
     pub fn leading_indentation(&self) -> String {
         self.doc().leading_indentation()

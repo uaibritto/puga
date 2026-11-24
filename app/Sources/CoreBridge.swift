@@ -596,6 +596,11 @@ extension EditorDocument {
         (try? core.insertNewline(newline: newline)).map(EditChange.init)
     }
 
+    /// Operações de linha (bloco 5), cada uma numa unidade de desfazer; nil se nada mudou.
+    func moveLines(up: Bool) -> EditChange? { core.moveLines(up: up).map(EditChange.init) }
+    func duplicateLines() -> EditChange? { core.duplicateLines().map(EditChange.init) }
+    func deleteLines() -> EditChange? { core.deleteLines().map(EditChange.init) }
+
     /// Digitar um fechamento numa linha só com indentação tira um nível; nil se não é o caso.
     func typeCloser(_ ch: String) -> EditChange? {
         core.typeCloser(ch: ch).map(EditChange.init)

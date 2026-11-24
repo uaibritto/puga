@@ -310,6 +310,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         findMenu.addItem(withTitle: "Usar seleção para buscar", action: #selector(DocumentWindowController.useSelectionForFind(_:)), keyEquivalent: "e")
         findItem.submenu = findMenu
         editMenu.addItem(withTitle: "Ir para a linha…", action: #selector(DocumentWindowController.goToLine(_:)), keyEquivalent: "l")
+        // Operações de linha (bloco 5), com os atalhos do Xcode (⇧⌘K: convenção de editores).
+        let linesItem = editMenu.addItem(withTitle: "Linhas", action: nil, keyEquivalent: "")
+        let linesMenu = NSMenu(title: "Linhas")
+        let up = linesMenu.addItem(withTitle: "Mover linha para cima", action: #selector(TextViewport.moveLinesUp(_:)), keyEquivalent: "[")
+        up.keyEquivalentModifierMask = [.command, .option]
+        let down = linesMenu.addItem(withTitle: "Mover linha para baixo", action: #selector(TextViewport.moveLinesDown(_:)), keyEquivalent: "]")
+        down.keyEquivalentModifierMask = [.command, .option]
+        linesMenu.addItem(withTitle: "Duplicar linha", action: #selector(TextViewport.duplicateLines(_:)), keyEquivalent: "d")
+        let delete = linesMenu.addItem(withTitle: "Apagar linha", action: #selector(TextViewport.deleteLines(_:)), keyEquivalent: "k")
+        delete.keyEquivalentModifierMask = [.command, .shift]
+        linesItem.submenu = linesMenu
         editItem.submenu = editMenu
         main.addItem(editItem)
 

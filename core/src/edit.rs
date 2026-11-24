@@ -353,6 +353,7 @@ impl Document {
     /// Troca a rope inteira (desfazer ou refazer uma troca em massa).
     fn swap_rope(&mut self, to: crop::Rope, start: usize, cur_end: usize, new_end: usize) -> EditResult {
         let from = std::mem::replace(&mut self.rope, to);
+        self.endings.set(None); // texto trocado inteiro: recontar na próxima consulta
         self.edit.revision += 1;
         Self::describe(&from, &self.rope, start, cur_end, new_end, self.edit.revision)
     }
@@ -380,7 +381,16 @@ impl Document {
             self.rope.byte_slice(start..start + remove_len).chunks().map(|c| c.bytes().filter(|&b| b == b'\n').count() as u64).sum()
         };
         let inserted_line_breaks = insert.bytes().filter(|&b| b == b'\n').count() as u64;
+        // Contagem de terminadores: tira a do trecho antigo e soma a do novo (bloco 5).
+        let old_endings = self.endings.get().map(|_| self.window_endings(start, start + remove_len));
         self.rope.replace(start..start + remove_len, insert);
+        if let (Some(mut c), Some(old)) = (self.endings.get(), old_endings) {
+            let new = self.window_endings(start, start + insert.len());
+            c.lf = c.lf + new.lf - old.lf;
+            c.crlf = c.crlf + new.crlf - old.crlf;
+            c.lone_cr = c.lone_cr + new.lone_cr - old.lone_cr;
+            self.endings.set(Some(c));
+        }
         self.edit.revision += 1;
         EditResult {
             revision: self.edit.revision,

@@ -394,6 +394,7 @@ impl Document {
         let first_line = self.rope.line_of_byte(first.start as usize) as u64;
         let before_sel = self.selection();
         let before = self.rope.clone();
+        self.endings.set(None); // trocas direto na rope: recontar na próxima consulta
         let mut size = 0usize;
         // Do fim para o começo: as posições de antes continuam valendo.
         for r in ranges.iter().rev() {

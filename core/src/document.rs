@@ -135,6 +135,11 @@ pub struct Document {
     untitled: bool,
     /// Seleção, histórico de desfazer e revisão (bloco 3, `edit.rs`).
     pub(crate) edit: crate::edit::EditState,
+    /// Contagem dos terminadores (LF, CRLF, CR isolado) do texto inteiro, calculada na
+    /// primeira consulta e mantida a cada edição pelo trecho alterado (bloco 5): o Enter
+    /// e as informações do documento não percorrem mais o documento todo. `None`:
+    /// recalcular na próxima consulta (depois de trocas que não passam por `apply`).
+    pub(crate) endings: std::cell::Cell<Option<text::LineStats>>,
 }
 
 fn open_error(e: io::Error) -> OpenError {
@@ -194,6 +199,7 @@ impl Document {
             disk: DiskState { dev: meta.dev(), ino: meta.ino(), size: bytes.len() as u64 },
             saved_hash: Arc::default(),
             disk_note: None,
+            endings: std::cell::Cell::new(None),
             untitled: false,
             edit: crate::edit::EditState::default(),
         })
@@ -211,6 +217,7 @@ impl Document {
             disk: DiskState { dev: 0, ino: 0, size: 0 },
             saved_hash: Arc::default(),
             disk_note: None,
+            endings: std::cell::Cell::new(Some(text::LineStats::default())),
             untitled: true,
             edit: crate::edit::EditState::default(),
         }
@@ -231,8 +238,48 @@ impl Document {
         self.untitled
     }
 
+    /// Terminadores do texto inteiro (da contagem mantida; percorre o texto só se ela
+    /// ainda não existe). `lines` segue a regra de `text::line_stats`.
+    pub fn ending_stats(&self) -> text::LineStats {
+        let mut s = match self.endings.get() {
+            Some(s) => s,
+            None => {
+                let s = text::line_stats(self.rope.chunks());
+                self.endings.set(Some(s));
+                s
+            }
+        };
+        let len = self.rope.byte_len();
+        let breaks = s.lf + s.crlf + s.lone_cr;
+        s.lines = if len == 0 {
+            0
+        } else if matches!(self.rope.byte(len - 1), b'\n' | b'\r') {
+            breaks
+        } else {
+            breaks + 1
+        };
+        s
+    }
+
+    /// Terminadores do trecho `a..b` com um byte de contexto de cada lado (estendido até
+    /// limites de caractere): um par `\r\n` só depende de bytes vizinhos, então a
+    /// diferença entre este trecho antes e depois de uma edição é a diferença no texto
+    /// inteiro.
+    pub(crate) fn window_endings(&self, a: usize, b: usize) -> text::LineStats {
+        let len = self.rope.byte_len();
+        let mut lo = a.saturating_sub(1);
+        while lo > 0 && !self.rope.is_char_boundary(lo) {
+            lo -= 1;
+        }
+        let mut hi = (b + 1).min(len);
+        while hi < len && !self.rope.is_char_boundary(hi) {
+            hi += 1;
+        }
+        text::line_stats(self.rope.byte_slice(lo..hi).chunks())
+    }
+
     pub fn info(&self) -> DocumentInfo {
-        let stats = text::line_stats(self.rope.chunks());
+        let stats = self.ending_stats();
         DocumentInfo {
             name: self.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             path: self.target.clone(),

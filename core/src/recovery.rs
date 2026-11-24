@@ -444,6 +444,7 @@ pub fn read_recovery(path: &Path) -> Result<RecoveredDocument, RecoveryError> {
     let rope = Rope::from(text);
     let mut doc = if untitled { Document::new_untitled() } else { Document::new_untitled_at(h.target.clone()) };
     doc.rope = rope;
+    doc.endings.set(None);
     doc.bom = bom;
     let mut original_changed = false;
     if !untitled {
