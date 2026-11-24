@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Orka</string>
-    <key>CFBundleDisplayName</key><string>Orka</string>
+    <key>CFBundleName</key><string>Puga</string>
+    <key>CFBundleDisplayName</key><string>Puga</string>
     <key>CFBundleIdentifier</key><string>dev.orka.Orka</string>
-    <key>CFBundleExecutable</key><string>Orka</string>
+    <key>CFBundleExecutable</key><string>Puga</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
@@ -15,7 +15,7 @@
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsAutomaticTermination</key><false/>
     <key>NSSupportsSuddenTermination</key><false/>
-    <!-- Bloco 4, D1: o Finder e o Dock oferecem o Orka para texto ("Abrir com",
+    <!-- Bloco 4, D1: o Finder e o Dock oferecem o Puga para texto ("Abrir com",
          arrastar para o ícone), como alternativa, sem tomar o lugar do editor padrão. -->
     <key>CFBundleDocumentTypes</key>
     <array>

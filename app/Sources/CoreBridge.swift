@@ -392,7 +392,7 @@ extension EditorDocument {
 
 // MARK: - Recuperação após falha e alteração externa (bloco 4, D2)
 
-/// Situação do arquivo em disco em relação ao que o Orka abriu ou salvou por último.
+/// Situação do arquivo em disco em relação ao que o Puga abriu ou salvou por último.
 enum DiskState: Equatable {
     case unchanged
     case modified(reason: String)
@@ -471,7 +471,7 @@ extension EditorDocument {
     /// Cópia instantânea para a recuperação (barata; gravar é caro).
     func recoverySnapshot() -> RecoverySnapshotHandle { RecoverySnapshotHandle(copy: core.recoveryCopy()) }
 
-    /// O arquivo em disco mudou fora do Orka? Só lê.
+    /// O arquivo em disco mudou fora do Puga? Só lê.
     var diskState: DiskState {
         switch core.diskStatus() {
         case .unchanged: .unchanged

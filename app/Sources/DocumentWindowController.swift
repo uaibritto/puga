@@ -20,7 +20,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     let positionLabel = NSTextField(labelWithString: "")
     private var pendingPosition: DispatchWorkItem?
     private let saveButton = NSButton(title: "Salvar", target: nil, action: nil)
-    /// Faixa de aviso (recuperado, alterado ou apagado fora do Orka).
+    /// Faixa de aviso (recuperado, alterado ou apagado fora do Puga).
     let noticeBar = NoticeBar()
 
     /// Aviso mostrado na faixa.
@@ -60,9 +60,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "Orka"
+        window.title = "Puga"
         window.isReleasedWhenClosed = false
-        // Abas nativas: as janelas de documento do Orka se agrupam entre si (a
+        // Abas nativas: as janelas de documento do Puga se agrupam entre si (a
         // preferência do sistema decide se novas janelas abrem como abas).
         window.tabbingIdentifier = "dev.orka.document"
         window.minSize = NSSize(width: 420, height: 240)
@@ -192,7 +192,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Salva. `completion(true)` quando o conteúdo ficou gravado (também por "Salvar
-    /// como…"). Se o arquivo mudou fora do Orka, nada é sobrescrito: oferece
+    /// como…"). Se o arquivo mudou fora do Puga, nada é sobrescrito: oferece
     /// "Salvar como…" (decisão do fundador).
     func save(completion: ((Bool) -> Void)?) {
         guard let doc = editorDocument else { completion?(false); return }
@@ -234,9 +234,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
 
     private func offerSaveAs(reason: String, completion: ((Bool) -> Void)?) {
         guard let window else { completion?(false); return }
-        statusLabel.stringValue = "Não foi salvo: o arquivo foi alterado fora do Orka."
+        statusLabel.stringValue = "Não foi salvo: o arquivo foi alterado fora do Puga."
         let a = NSAlert()
-        a.messageText = "O arquivo foi alterado fora do Orka."
+        a.messageText = "O arquivo foi alterado fora do Puga."
         a.informativeText = "(\(reason).) Para não apagar essa alteração, o arquivo não será sobrescrito. Você pode salvar as suas alterações em outro arquivo."
         a.addButton(withTitle: "Salvar como…")
         a.addButton(withTitle: "Cancelar")
@@ -416,8 +416,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             case .permissionDenied: return "Sem permissão para ler o arquivo."
             case .isDirectory: return "É uma pasta, não um arquivo."
             case .notRegularFile: return "Não é um arquivo comum."
-            case .invalidUTF8(let offset): return "O arquivo não é UTF-8 válido (byte \(offset)). O Orka abre só UTF-8 e não converte codificações."
-            case .unsupportedEncoding(let enc): return "Codificação \(enc) não suportada. O Orka abre só UTF-8 e não converte codificações."
+            case .invalidUTF8(let offset): return "O arquivo não é UTF-8 válido (byte \(offset)). O Puga abre só UTF-8 e não converte codificações."
+            case .unsupportedEncoding(let enc): return "Codificação \(enc) não suportada. O Puga abre só UTF-8 e não converte codificações."
             case .io(let m): return m
             }
         case let e as DocumentSaveError:
@@ -425,7 +425,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             case .untitled:
                 return "O documento ainda não tem arquivo: use “Salvar como…”."
             case .externallyModified(let reason):
-                return "O arquivo foi alterado fora do Orka (\(reason)). Para não apagar essa alteração, nada foi gravado."
+                return "O arquivo foi alterado fora do Puga (\(reason)). Para não apagar essa alteração, nada foi gravado."
             case .permissionDenied(let step): return "Sem permissão (etapa: \(step)). O arquivo em disco não foi alterado."
             case .io(let step, let m): return "Falha na etapa de \(step): \(m). O arquivo em disco não foi alterado."
             }
@@ -513,11 +513,11 @@ extension DocumentWindowController {
             noticeBar.show(text, buttons: [("Manter", { [weak self] in self?.show(nil) }),
                                            ("Descartar", { [weak self] in self?.confirmDiscardRecovered() })])
         case .externallyModified(let reason):
-            noticeBar.show("O arquivo foi alterado fora do Orka (\(reason)). As suas alterações não salvas continuam aqui.",
+            noticeBar.show("O arquivo foi alterado fora do Puga (\(reason)). As suas alterações não salvas continuam aqui.",
                            buttons: [("Recarregar", { [weak self] in self?.confirmReload() }),
                                      ("Manter minha versão", { [weak self] in self?.keepMyVersion() })])
         case .missing:
-            noticeBar.show("O arquivo foi apagado ou movido fora do Orka. O texto continua aberto aqui.",
+            noticeBar.show("O arquivo foi apagado ou movido fora do Puga. O texto continua aberto aqui.",
                            buttons: [("Salvar como…", { [weak self] in self?.saveDocumentAs(nil) }),
                                      ("Ignorar", { [weak self] in self?.show(nil) })])
         }
@@ -535,7 +535,7 @@ extension DocumentWindowController {
         watcher = w
     }
 
-    /// Compara o arquivo em disco com o que o Orka conhece e reage: sem edições locais,
+    /// Compara o arquivo em disco com o que o Puga conhece e reage: sem edições locais,
     /// recarrega; com edições, avisa e pergunta. Nunca grava nada.
     func checkDisk() {
         guard let doc = editorDocument, !doc.isUntitled else { return }
@@ -574,7 +574,7 @@ extension DocumentWindowController {
         do {
             fresh = try EditorDocument.open(url: URL(fileURLWithPath: path))
         } catch {
-            statusLabel.stringValue = "O arquivo mudou fora do Orka, mas não foi possível relê-lo: \(Self.message(for: error))"
+            statusLabel.stringValue = "O arquivo mudou fora do Puga, mas não foi possível relê-lo: \(Self.message(for: error))"
             return
         }
         recovery?.discard()
@@ -592,7 +592,7 @@ extension DocumentWindowController {
         textView.reflectScrolledClipView(clip)
         viewport.needsDisplay = true
         reloadCount += 1
-        statusLabel.stringValue = "Recarregado: o arquivo foi alterado fora do Orka."
+        statusLabel.stringValue = "Recarregado: o arquivo foi alterado fora do Puga."
     }
 
     private func confirmReload() {
@@ -615,7 +615,7 @@ extension DocumentWindowController {
         do {
             try doc.adoptDiskVersion()
             show(nil)
-            statusLabel.stringValue = "Mantida a sua versão: salvar vai gravar por cima da alteração feita fora do Orka."
+            statusLabel.stringValue = "Mantida a sua versão: salvar vai gravar por cima da alteração feita fora do Puga."
         } catch {
             show(nil)
             alert("A sua versão continua aqui, mas a versão do disco não pôde ser lida.",

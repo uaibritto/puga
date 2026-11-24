@@ -366,7 +366,7 @@ check(mm.first?.notice == .recovered(originalChanged: true) && mm.first?.noticeB
       "arquivo mudou depois da cópia: a faixa avisa")
 mm.first?.save(completion: nil)
 pump()
-check((try? String(contentsOf: moved, encoding: .utf8)) == "alterado por outro programa\n" && mm.first?.lastAlert?.messageText == "O arquivo foi alterado fora do Orka.",
+check((try? String(contentsOf: moved, encoding: .utf8)) == "alterado por outro programa\n" && mm.first?.lastAlert?.messageText == "O arquivo foi alterado fora do Puga.",
       "salvar o recuperado não sobrescreve o arquivo alterado: oferece Salvar como")
 _ = mm.first.map { answer($0, 2) }
 closeAll()
@@ -420,7 +420,7 @@ check(doc2.line(ofByte: doc2.selection.head) == 1 && doc2.selection.head == doc2
 type(we, "!")
 we.save(completion: nil)
 pump(0.6)
-check(we.reloadCount == 2 && we.notice == nil && !we.hasUnsavedChanges, "o salvamento do próprio Orka não é tratado como alteração externa")
+check(we.reloadCount == 2 && we.notice == nil && !we.hasUnsavedChanges, "o salvamento do próprio Puga não é tratado como alteração externa")
 
 // ───── 12. Alteração externa com edições locais: avisa; nada é descartado ─────
 type(we, "meu texto ")
@@ -449,7 +449,7 @@ delegate.recoveryStore?.queue.sync {}
 pump()
 check(contents(we) == Data("outra de fora\n".utf8) && !we.hasUnsavedChanges && we.notice == nil && !exists(weCopy), "Recarregar confirmado: versão do disco, sem alterações, cópia apagada")
 
-// ───── 13. Arquivo apagado fora do Orka ─────
+// ───── 13. Arquivo apagado fora do Puga ─────
 type(we, "x")
 try! fm.removeItem(at: ext)
 let missingTime = wait(1.5) { we.notice == .missing }

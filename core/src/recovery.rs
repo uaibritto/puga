@@ -401,7 +401,7 @@ pub fn read_recovery(path: &Path) -> Result<RecoveredDocument, RecoveryError> {
 
     let mut r = Reader { b: &bytes, pos: 0 };
     if r.take(8).map_err(|_| corrupt("arquivo incompleto"))? != MAGIC {
-        return Err(corrupt("não é uma cópia de recuperação do Orka"));
+        return Err(corrupt("não é uma cópia de recuperação do Puga"));
     }
     if r.u32()? != VERSION {
         return Err(corrupt("versão de formato desconhecida"));

@@ -10,7 +10,7 @@
 | `ffi/` (`orka-ffi`) | Fronteira UniFFI (ADR 0002): só conversão de tipos, sem regra de negócio; conteúdo em bytes, erros tipados |
 | `ffi/bindgen/` | Ferramenta de build que gera os bindings Swift; não entra no app |
 | `app/` | App AppKit (macOS 15). Só `CoreBridge.swift` conhece os tipos do UniFFI |
-| `scripts/build-app.sh` | Monta e assina (ad hoc) o `target/app/Orka.app` |
+| `scripts/build-app.sh` | Monta e assina (ad hoc) o `target/app/Puga.app` |
 | `poc/` | Provas de conceito descartáveis; nunca importadas pelo produto |
 
 ## Compilar e testar (tudo offline)
@@ -28,5 +28,5 @@
 4. A data de último acesso pode ser atualizada pelo macOS ao abrir.
 5. **Condição de corrida:** uma alteração externa entre a verificação e a troca pode ser sobrescrita; a janela é mínima, mas não é nula.
 6. **Durabilidade:** completa só com `F_FULLFSYNC`; com o `fsync` alternativo é reduzida e informada. O `fsync` da pasta depois da troca tem garantia menor; se falhar, o arquivo novo já está no lugar e o original não pode mais ser preservado.
-7. O macOS acrescenta por conta própria o atributo `com.apple.provenance` aos arquivos criados; o Orka não regrava atributos que já estejam iguais.
+7. O macOS acrescenta por conta própria o atributo `com.apple.provenance` aos arquivos criados; o Puga não regrava atributos que já estejam iguais.
 8. **Não testados aqui:** perda real de energia, `F_FULLFSYNC` sem suporte num volume real (testado só por injeção), volumes de rede e exFAT.

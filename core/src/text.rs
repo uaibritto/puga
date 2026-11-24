@@ -21,7 +21,7 @@ pub enum LineEndings {
     Mixed,
 }
 
-/// Codificações reconhecidas pelo BOM que o Orka recusa (sem conversão silenciosa).
+/// Codificações reconhecidas pelo BOM que o Puga recusa (sem conversão silenciosa).
 pub fn unsupported_bom(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x00\x00\xFE\xFF") {
         Some("UTF-32 BE")

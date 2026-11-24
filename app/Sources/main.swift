@@ -1,4 +1,4 @@
-// Ponto de entrada do Orka.app (bloco 1). AppKit puro, sem storyboard nem XIB. O
+// Ponto de entrada do Puga.app (bloco 1). AppKit puro, sem storyboard nem XIB. O
 // aplicativo e os documentos ficam em AppDelegate.swift (bloco 4, D1).
 
 import AppKit

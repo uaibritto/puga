@@ -77,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             presentAlert(a)
             return []
         }
-        guard ownsRecovery else { return [] } // outra instância do Orka cuida delas
+        guard ownsRecovery else { return [] } // outra instância do Puga cuida delas
         let scan = store.scan()
         var restored: [DocumentWindowController] = []
         for r in scan.recovered {
@@ -263,11 +263,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Sobre o Orka", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Sobre o Puga", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Ocultar o Orka", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Ocultar o Puga", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Encerrar o Orka", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Encerrar o Puga", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
 

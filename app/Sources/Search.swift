@@ -12,7 +12,7 @@
 // - Substituir tudo é uma única unidade de desfazer.
 // - A busca é literal: expressões regulares exigiriam a dependência `regex`, não
 //   autorizada. O texto buscado não passa pela área de transferência de busca do sistema
-//   (privacidade: nada é lido de outros apps); fica só na memória do Orka.
+//   (privacidade: nada é lido de outros apps); fica só na memória do Puga.
 
 import AppKit
 import QuartzCore
