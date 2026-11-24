@@ -2,7 +2,7 @@
 
 Fotografia curta do que está decidido, do que está em andamento e do que bloqueia o próximo passo. Detalhes ficam nos documentos referenciados.
 
-- **Atualizado em:** 2026-11-23
+- **Atualizado em:** 2026-11-24
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
 - **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 concluído** na branch `bloco-4-documentos`, sem integração em `main`: D1 (documentos e janelas), D2 (proteção do trabalho), D3 (busca e substituição) e D4 (conveniências de edição) aprovadas. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
@@ -97,6 +97,14 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Testes automatizados:** aprovados. Núcleo 65, fronteira 97, superfície de texto 42, edição 132, acessibilidade 45, documentos 40, proteção do trabalho 51, busca 38, conveniências 67 (`app/tests/run-conveniences-tests.sh`, inclusive pelo caminho real da janela: clique e teclas como eventos, com a janela inativa); clippy sem avisos.
 - **Digitação (p99):** 3,99 ms (1 MiB), 3,81 ms (100 MiB), 7,31–7,39 ms (linha de 100 mil caracteres). R1 e R3 continuam pendentes.
 - **Limitações conhecidas:** a detecção olha só o começo do arquivo; as regras de chaves não conhecem a linguagem (uma chave dentro de texto ou comentário também conta); a posição na barra de estado é dada em bytes além de 4 MiB até o cursor, e seleções acima de 4 MiB são contadas em bytes; ⌥Return não faz nada na área de texto (anterior à D4, não corrigido).
+
+### Bloco 4: nota sobre o histórico de commits
+
+Algumas mensagens de commit do bloco 4 descrevem o estado inicial de uma entrega e foram superadas por correções posteriores, registradas nos commits seguintes e nos registros de aprovação acima. O histórico não foi reescrito. Vale o estado descrito neste arquivo:
+- `9d4892e` (D1) diz que o Dock abre arquivos; só funcionou com `4997c3a` (o build recriava a pasta do app) e `492dd00` (tipos de código declarados um a um).
+- `7333e51` (D3) descreve a barra de busca no `findBarView` do `NSScrollView` e 27 testes de busca; `e2a7b63` passou a barra para o layout da janela (o campo "Substituir por" ficava invisível) e a bateria para 38 testes.
+- `f84306b` (D4) diz que o Enter "repete exatamente a indentação"; `69df5c2` acrescentou as regras de chaves pedidas pelo fundador, e `dd8c0e7` corrigiu o primeiro clique numa janela inativa.
+- As contagens de testes e as medições citadas em cada mensagem valem para o momento do commit.
 
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
