@@ -1,7 +1,7 @@
 // Busca e substituição no documento (bloco 4, D3).
 //
-// - Barra de busca na própria área de rolagem (`findBarView` do NSScrollView, acima do
-//   texto, como nos apps do sistema): campo de busca, campo de substituição (⌥⌘F),
+// - Barra de busca acima do texto, no layout da janela (entre a faixa de aviso e o
+//   texto; o texto encolhe para baixo dela): campo de busca, campo de substituição (⌥⌘F),
 //   anterior/próxima, contagem, "Diferenciar maiúsculas", "Palavra inteira",
 //   "Substituir", "Substituir tudo" e "Concluído".
 // - A busca roda no núcleo Rust, numa cópia instantânea do texto, numa fila em segundo
@@ -25,7 +25,9 @@ final class SearchController: NSObject {
     nonisolated static let storedLimit = 1_000_000
 
     weak var viewport: TextViewport?
-    weak var scrollView: TextScrollView?
+    /// Onde a barra entra (acima do texto) e a restrição que fecha esse espaço.
+    private weak var host: NSView?
+    private let collapsed: NSLayoutConstraint
     let bar = FindBar()
 
     var options: SearchOptions { didSet { Self.lastOptions = options } }
@@ -45,17 +47,37 @@ final class SearchController: NSObject {
     /// Pausa depois de uma edição antes de buscar de novo.
     var editDebounce: TimeInterval = 0.15
 
-    init(viewport: TextViewport, scrollView: TextScrollView) {
+    init(viewport: TextViewport, host: NSView, collapsed: NSLayoutConstraint) {
         self.viewport = viewport
-        self.scrollView = scrollView
+        self.host = host
+        self.collapsed = collapsed
         options = Self.lastOptions
         super.init()
         bar.controller = self
-        scrollView.findBarView = bar
-        scrollView.findBarPosition = .aboveContent
+        bar.translatesAutoresizingMaskIntoConstraints = false
     }
 
-    var isVisible: Bool { scrollView?.isFindBarVisible ?? false }
+    private(set) var isVisible = false
+
+    /// Põe a barra no espaço acima do texto (ou tira, fechando o espaço).
+    private func setBarVisible(_ visible: Bool) {
+        guard visible != isVisible, let host else { return }
+        isVisible = visible
+        if visible {
+            host.addSubview(bar)
+            collapsed.isActive = false
+            NSLayoutConstraint.activate([
+                bar.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                bar.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                bar.topAnchor.constraint(equalTo: host.topAnchor),
+                bar.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            ])
+        } else {
+            bar.removeFromSuperview()
+            collapsed.isActive = true
+        }
+        host.window?.layoutIfNeeded()
+    }
     private var document: EditorDocument? { viewport?.document }
 
     // MARK: Mostrar e esconder
@@ -65,7 +87,7 @@ final class SearchController: NSObject {
         options = Self.lastOptions
         bar.load(options)
         bar.setReplaceVisible(replace || bar.replaceVisible)
-        scrollView?.isFindBarVisible = true
+        setBarVisible(true)
         bar.window?.makeFirstResponder(bar.searchField)
         bar.searchField.selectText(nil)
         search(selectFirst: false)
@@ -74,7 +96,7 @@ final class SearchController: NSObject {
     /// Esconde a barra e o destaque; o foco volta ao texto.
     func hide() {
         cancelRunning()
-        scrollView?.isFindBarVisible = false
+        setBarVisible(false)
         viewport?.searchHighlights = nil
         if let vp = viewport { vp.window?.makeFirstResponder(vp) }
     }
@@ -399,11 +421,9 @@ final class FindBar: NSView, NSSearchFieldDelegate, NSTextFieldDelegate {
 
     func setReplaceVisible(_ visible: Bool) {
         replaceVisible = visible
+        // A altura da barra vem do conteúdo (uma ou duas linhas), pelo layout da janela.
         replaceRow.isHidden = !visible
-        let h: CGFloat = visible ? 64 : 34
-        setFrameSize(NSSize(width: frame.width, height: h))
-        (superview as? NSScrollView)?.tile()
-        enclosingScrollView?.tile()
+        window?.layoutIfNeeded()
     }
 
     private var currentOptions: SearchOptions {

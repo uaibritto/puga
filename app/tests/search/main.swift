@@ -122,7 +122,7 @@ wa.window?.setContentSize(NSSize(width: 900, height: 600))
 pump(0.1)
 wa.showFindBar(nil)
 pump()
-check(wa.textView.isFindBarVisible && wa.window?.firstResponder === wa.search.bar.searchField.currentEditor() && !wa.search.bar.replaceVisible,
+check(wa.search.isVisible && wa.window?.firstResponder === wa.search.bar.searchField.currentEditor() && !wa.search.bar.replaceVisible,
       "⌘F: barra de busca acima do texto, foco no campo de busca, sem a linha de substituir")
 var allOK = true
 for (q, cs, ww) in [("ação", false, false), ("ação", true, false), ("ação", false, true), ("日本", true, false), ("🙂", true, false), ("\r\n", true, false),
@@ -214,6 +214,71 @@ check(!contents(wa).lowercased().contains("ação"), "⇧⌘Z refaz a substitui�
 vp.undo(nil)
 pump()
 
+// ───── 5b. Na tela, pelos controles de verdade (validação manual da D3) ─────
+// A barra fica acima do texto sem cobri-lo; com ⌥⌘F, o campo "Substituir por" e os
+// botões aparecem com tamanho real; digitar no campo e clicar nos botões substitui.
+@MainActor
+func onScreen(_ v: NSView) -> NSRect { v.convert(v.bounds, to: nil) }
+@MainActor
+func typeInto(_ field: NSTextField, _ text: String) {
+    wa.window?.makeFirstResponder(field)
+    let editor = field.currentEditor() as? NSTextView
+    editor?.selectAll(nil)
+    editor?.insertText(text, replacementRange: editor?.selectedRange() ?? NSRange(location: 0, length: 0))
+    pump()
+}
+wa.search.hide()
+wa.search.bar.setReplaceVisible(false) // ⌘F mantém a linha de substituir se ela já estava aberta
+pump()
+let textFrameClosed = onScreen(wa.textView)
+wa.showFindBar(nil)
+pump()
+let barOne = onScreen(wa.search.bar), textOne = onScreen(wa.textView)
+check(barOne.height > 20 && barOne.minY >= textOne.maxY - 0.5 && textOne.height < textFrameClosed.height,
+      "⌘F: a barra fica acima do texto, sem cobri-lo (o texto encolhe \(Int(textFrameClosed.height - textOne.height)) pt)")
+wa.showReplaceBar(nil)
+pump()
+let barTwo = onScreen(wa.search.bar), textTwo = onScreen(wa.textView)
+let field = onScreen(wa.search.bar.replaceField), button = onScreen(wa.search.bar.replaceButton), allButton = onScreen(wa.search.bar.replaceAllButton)
+let window = wa.window!.contentView!.bounds
+check(barTwo.height > barOne.height + 15 && barTwo.minY >= textTwo.maxY - 0.5 && field.height >= 18 && button.height >= 18 && allButton.height >= 18
+      && window.contains(field) && barTwo.contains(field) && barTwo.contains(button) && barTwo.contains(allButton) && !wa.search.bar.replaceField.isHiddenOrHasHiddenAncestor,
+      "⌥⌘F: a barra cresce para duas linhas; \"Substituir por\", \"Substituir\" e \"Substituir tudo\" visíveis, dentro da barra (campo \(Int(field.height)) pt)")
+let screenBefore = contents(wa)
+vp.applySelection(.caret(0))
+typeInto(wa.search.bar.searchField, "ação")
+_ = searched(wa)
+typeInto(wa.search.bar.replaceField, "TROCA")
+check(wa.search.bar.replaceField.stringValue == "TROCA" && vp.document!.selection.range == wa.search.hits!.range(0), "digitar no campo \"Substituir por\" funciona; a primeira ocorrência está selecionada")
+wa.search.bar.replaceButton.performClick(nil)
+pump(0.3)
+let oneDone = contents(wa)
+check(oneDone != screenBefore && oneDone.components(separatedBy: "TROCA").count == 2, "clicar em \"Substituir\": a ocorrência selecionada é trocada")
+check(vp.document!.selection.range == wa.search.hits?.range(0) || (vp.document!.selection.isEmpty == false), "depois de \"Substituir\", a próxima ocorrência fica selecionada")
+wa.search.bar.replaceButton.performClick(nil)
+pump(0.3)
+check(contents(wa).components(separatedBy: "TROCA").count == 3, "clicar de novo: troca a próxima")
+vp.undo(nil); vp.undo(nil)
+pump()
+check(contents(wa) == screenBefore, "dois ⌘Z desfazem as duas substituições")
+_ = searched(wa)
+let expectedScreen = reference(screenBefore, SearchOptions(text: "ação")).count / 2
+wa.search.bar.replaceAllButton.performClick(nil)
+_ = wait(5) { wa.search.bar.countLabel.stringValue.hasSuffix("substituições.") }
+check(contents(wa).components(separatedBy: "TROCA").count - 1 == expectedScreen && !contents(wa).lowercased().contains("ação") && wa.search.bar.countLabel.stringValue == "\(expectedScreen) substituições.",
+      "clicar em \"Substituir tudo\": as \(expectedScreen) ocorrências trocadas, contagem na barra")
+vp.undo(nil)
+pump()
+check(contents(wa) == screenBefore, "\"Substituir tudo\" e um único ⌘Z: texto original")
+_ = searched(wa)
+typeInto(wa.search.bar.replaceField, "Z")
+_ = wa.search.bar.control(wa.search.bar.replaceField, textView: wa.search.bar.replaceField.currentEditor() as! NSTextView, doCommandBy: #selector(NSResponder.insertNewline(_:)))
+pump(0.3)
+check(contents(wa).components(separatedBy: "Z").count > screenBefore.components(separatedBy: "Z").count, "Enter no campo \"Substituir por\": substitui a ocorrência selecionada")
+vp.undo(nil)
+pump()
+check(contents(wa) == screenBefore, "⌘Z: texto original")
+
 // ───── 6. ⌘E, Esc e outra janela ─────
 vp.window?.makeFirstResponder(vp)
 let now = contents(wa)
@@ -225,7 +290,7 @@ check(wa.search.bar.searchField.stringValue == "日本" && wa.search.hits?.total
 _ = wa.search.bar.control(wa.search.bar.searchField, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
 pump()
 vp.display()
-check(!wa.textView.isFindBarVisible && vp.matchLayers.isEmpty && wa.window?.firstResponder === vp, "Esc: fecha a barra, tira o destaque e devolve o foco ao texto")
+check(!wa.search.isVisible && vp.matchLayers.isEmpty && wa.window?.firstResponder === vp, "Esc: fecha a barra, tira o destaque e devolve o foco ao texto")
 let other = delegate.newDocument()
 other.textView.viewport.insertText("um 日本 e outro 日本", replacementRange: NSRange(location: NSNotFound, length: 0))
 other.textView.viewport.applySelection(.caret(0))

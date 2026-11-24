@@ -45,7 +45,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     private(set) var searchController: SearchController?
     var search: SearchController {
         if let s = searchController { return s }
-        let s = SearchController(viewport: textView.viewport, scrollView: textView)
+        let s = SearchController(viewport: textView.viewport, host: findHost, collapsed: findCollapsed)
         searchController = s
         return s
     }
@@ -343,7 +343,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         bar.setHuggingPriority(.defaultHigh, for: .vertical)
 
         let content = NSView()
-        for v in [noticeBar, textView, bar] as [NSView] {
+        for v in [noticeBar, findHost, textView, bar] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
@@ -356,7 +356,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             noticeBar.topAnchor.constraint(equalTo: content.topAnchor),
             textView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             textView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            textView.topAnchor.constraint(equalTo: noticeBar.bottomAnchor),
+            findHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            findHost.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            findHost.topAnchor.constraint(equalTo: noticeBar.bottomAnchor),
+            findCollapsed,
+            textView.topAnchor.constraint(equalTo: findHost.bottomAnchor),
             textView.bottomAnchor.constraint(equalTo: bar.topAnchor),
             bar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
@@ -368,6 +372,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private var noticeHeight: NSLayoutConstraint?
+    /// Espaço da barra de busca (D3), acima do texto; fechado enquanto ela não aparece.
+    private let findHost = NSView()
+    private lazy var findCollapsed = findHost.heightAnchor.constraint(equalToConstant: 0)
 
     private func display(_ info: DocumentInfo) {
         saveButton.isEnabled = true
