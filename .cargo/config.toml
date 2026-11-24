@@ -1,0 +1,4 @@
+# Alvo mínimo do app: macOS 15 (D15). O crate `cc` compila o código C da gramática do
+# Tree-sitter (bloco 6) e, sem esta variável, usa a versão do sistema em que compila.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"

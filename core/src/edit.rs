@@ -354,6 +354,7 @@ impl Document {
     fn swap_rope(&mut self, to: crop::Rope, start: usize, cur_end: usize, new_end: usize) -> EditResult {
         let from = std::mem::replace(&mut self.rope, to);
         self.endings.set(None); // texto trocado inteiro: recontar na próxima consulta
+        self.syntax_reset(); // troca em massa: parse do zero (ADR 0004)
         self.edit.revision += 1;
         Self::describe(&from, &self.rope, start, cur_end, new_end, self.edit.revision)
     }
@@ -383,6 +384,8 @@ impl Document {
         let inserted_line_breaks = insert.bytes().filter(|&b| b == b'\n').count() as u64;
         // Contagem de terminadores: tira a do trecho antigo e soma a do novo (bloco 5).
         let old_endings = self.endings.get().map(|_| self.window_endings(start, start + remove_len));
+        // Destaque (bloco 6): pontos antigos da edição, antes de trocar o texto.
+        let syntax = self.syntax_edit_begin(start, start + remove_len);
         self.rope.replace(start..start + remove_len, insert);
         if let (Some(mut c), Some(old)) = (self.endings.get(), old_endings) {
             let new = self.window_endings(start, start + insert.len());
@@ -392,6 +395,7 @@ impl Document {
             self.endings.set(Some(c));
         }
         self.edit.revision += 1;
+        self.syntax_edit_end(syntax, start, start + remove_len, start + insert.len());
         EditResult {
             revision: self.edit.revision,
             start: start as u64,

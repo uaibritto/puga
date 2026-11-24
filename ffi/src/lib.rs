@@ -7,6 +7,8 @@
 //! - Não há `unsafe` neste arquivo.
 
 use std::path::Path;
+
+use orka_core::syntax::{HighlightMode, Highlighter, SyntaxLanguage, SyntaxRequest, SyntaxResult};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orka_core::{
@@ -855,6 +857,139 @@ impl CoreDocument {
 }
 
 // ───────────── só para os testes da fronteira ─────────────
+
+// ───────────── destaque de sintaxe (bloco 6, ADR 0004) ─────────────
+
+/// Modo de destaque (a renderização avisa quando está degradado).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HighlightModeKind {
+    Complete,
+    OffTooLarge,
+    OffUnrecognized,
+}
+
+impl From<HighlightMode> for HighlightModeKind {
+    fn from(m: HighlightMode) -> Self {
+        match m {
+            HighlightMode::Complete => HighlightModeKind::Complete,
+            HighlightMode::OffTooLarge => HighlightModeKind::OffTooLarge,
+            HighlightMode::OffUnrecognized => HighlightModeKind::OffUnrecognized,
+        }
+    }
+}
+
+/// Pedido de destaque: cópia instantânea do texto e edições, sem tocar no documento.
+#[derive(uniffi::Object)]
+pub struct SyntaxJob {
+    inner: SyntaxRequest,
+}
+
+#[uniffi::export]
+impl SyntaxJob {
+    pub fn revision(&self) -> u64 {
+        self.inner.revision()
+    }
+}
+
+/// Resultado de um pedido, devolvido ao documento na thread principal.
+#[derive(uniffi::Object)]
+pub struct SyntaxOutcome {
+    inner: Mutex<Option<SyntaxResult>>,
+    revision: u64,
+    mode: HighlightModeKind,
+    parse_micros: u64,
+    query_micros: u64,
+}
+
+#[uniffi::export]
+impl SyntaxOutcome {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn mode(&self) -> HighlightModeKind {
+        self.mode
+    }
+    /// Tempo do reparse e da consulta, em microssegundos (instrumentação).
+    pub fn parse_micros(&self) -> u64 {
+        self.parse_micros
+    }
+    pub fn query_micros(&self) -> u64 {
+        self.query_micros
+    }
+}
+
+/// Parser e árvore de um documento. Use só de uma fila de segundo plano, em série:
+/// todo pedido emitido precisa passar por `process`, na ordem.
+#[derive(uniffi::Object)]
+pub struct SyntaxWorker {
+    inner: Mutex<Highlighter>,
+}
+
+#[uniffi::export]
+impl SyntaxWorker {
+    /// Processa um pedido. `None`: agrupado ou cancelado (há um pedido mais novo).
+    pub fn process(&self, job: Arc<SyntaxJob>) -> Option<Arc<SyntaxOutcome>> {
+        let mut h = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let r = h.process(&job.inner)?;
+        Some(Arc::new(SyntaxOutcome {
+            revision: r.revision,
+            mode: r.mode.into(),
+            parse_micros: r.parse_time.as_micros() as u64,
+            query_micros: r.query_time.as_micros() as u64,
+            inner: Mutex::new(Some(r)),
+        }))
+    }
+}
+
+/// Quádruplas `u32` em bytes little-endian (ADR 0004, §3).
+fn pack_u32(values: Vec<u32>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+#[uniffi::export]
+impl CoreDocument {
+    /// Liga o destaque se o nome do arquivo tem uma linguagem conhecida (`.rs`) e
+    /// devolve o trabalhador da fila de segundo plano. `None`: sem destaque.
+    pub fn enable_syntax(&self, file_name: String) -> Option<Arc<SyntaxWorker>> {
+        let language = SyntaxLanguage::from_path(Path::new(&file_name))?;
+        self.doc().enable_syntax(language);
+        Some(Arc::new(SyntaxWorker { inner: Mutex::new(Highlighter::new(language)) }))
+    }
+
+    /// Pedido das linhas `first_line..first_line+line_count` (o chamador inclui a folga).
+    /// Barato: pode rodar a cada tecla. Marca o pedido anterior como superado.
+    pub fn syntax_request(&self, first_line: u64, line_count: u64) -> Option<Arc<SyntaxJob>> {
+        self.doc().syntax_request(first_line, line_count).map(|inner| Arc::new(SyntaxJob { inner }))
+    }
+
+    /// Aceita um resultado (só se for o mais novo; deslocado pelas edições feitas
+    /// depois dele). Devolve se os estilos exibidos mudaram.
+    pub fn accept_syntax(&self, outcome: Arc<SyntaxOutcome>) -> bool {
+        let Some(r) = outcome.inner.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+        self.doc().accept_syntax(r)
+    }
+
+    pub fn highlight_mode(&self) -> Option<HighlightModeKind> {
+        self.doc().highlight_mode().map(Into::into)
+    }
+
+    /// Estilos das linhas visíveis: quádruplas `[linha, início16, comprimento16,
+    /// estilo]` (`u32` little-endian), colunas relativas ao início da linha; só os
+    /// primeiros `max_bytes` de cada linha.
+    pub fn syntax_lines(&self, first_line: u64, count: u64, max_bytes: u64) -> Vec<u8> {
+        pack_u32(self.doc().syntax_lines(first_line, count, max_bytes))
+    }
+
+    /// Estilos de um segmento `from..to` (bytes a partir do início da linha `line`),
+    /// com colunas UTF-16 relativas a `from` (linhas longas, R1).
+    pub fn syntax_runs(&self, line: u64, from: u64, to: u64) -> Vec<u8> {
+        pack_u32(self.doc().syntax_runs(line, from, to))
+    }
+}
 
 #[cfg(feature = "fault-injection")]
 mod fault_injection {

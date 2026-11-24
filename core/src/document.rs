@@ -140,6 +140,9 @@ pub struct Document {
     /// e as informações do documento não percorrem mais o documento todo. `None`:
     /// recalcular na próxima consulta (depois de trocas que não passam por `apply`).
     pub(crate) endings: std::cell::Cell<Option<text::LineStats>>,
+    /// Destaque de sintaxe (bloco 6, ADR 0004): edições pendentes e estilos exibidos.
+    /// `None`: destaque desligado para este documento.
+    pub(crate) syntax: Option<Box<crate::syntax::SyntaxTracking>>,
 }
 
 fn open_error(e: io::Error) -> OpenError {
@@ -200,6 +203,7 @@ impl Document {
             saved_hash: Arc::default(),
             disk_note: None,
             endings: std::cell::Cell::new(None),
+            syntax: None,
             untitled: false,
             edit: crate::edit::EditState::default(),
         })
@@ -218,6 +222,7 @@ impl Document {
             saved_hash: Arc::default(),
             disk_note: None,
             endings: std::cell::Cell::new(Some(text::LineStats::default())),
+            syntax: None,
             untitled: true,
             edit: crate::edit::EditState::default(),
         }

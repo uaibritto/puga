@@ -42,6 +42,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
 | 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
+| 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). S1 concluído, aguardando avaliação do fundador antes do S2; ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -136,6 +137,34 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Integração:** merge `--no-ff` `691ad7d`, com os 4 commits da branch preservados (`4575c11`, `59997ce`, `2cd4ed3`, `5e843df`).
 - **Pendência de ambiente registrada:** na bateria de edição, 3 cenas de pixels com seleção falham igualmente com o código anterior ao bloco depois que um segundo monitor mudou o tamanho da janela de teste (borda fracionária da seleção); o critério de 1 nível não foi alterado.
 
+### Bloco 6, S1: destaque de sintaxe no núcleo e na fronteira (2026-11-24, aguardando avaliação)
+
+- **Escopo aprovado:** destaque de sintaxe só para Rust; S1 = núcleo, integração incremental do Tree-sitter e estilos expostos pela fronteira; S2 = integração visual com Core Text e R4. Sem temas, outras linguagens, dobramento ou outras funções. Nenhum ADR alterado.
+- **Dependências (exatas, do cache local, compilação `--offline`):** `tree-sitter` =0.27.2 e `tree-sitter-rust` =0.24.2 (MIT, com arquivo de licença). Transitivas que entram no binário: `tree-sitter-language` (MIT), `streaming-iterator`, `regex`, `regex-automata`, `regex-syntax` (MIT OR Apache-2.0), `aho-corasick` (Unlicense OR MIT), `memchr` (já presente). Só de compilação: `cc`, `find-msvc-tools`, `shlex` (MIT OR Apache-2.0); `foldhash` (Zlib). Todas permissivas (D18). **Nota:** `regex` entra só como dependência interna do Tree-sitter (predicados das consultas, como `#match?`); o Puga continua sem busca por expressões regulares.
+- **Alvo mínimo:** `.cargo/config.toml` fixa `MACOSX_DEPLOYMENT_TARGET=15.0` para o código C da gramática (sem isso, o `cc` compilava para a versão do sistema de compilação e o vinculador avisava).
+- **Desenho (ADR 0004):** `core/src/syntax.rs`.
+  - Edição, na thread principal: `apply` registra um `InputEdit` e desloca os estilos exibidos (texto antes inalterado, depois deslocado, apagado sem estilo, digitado dentro ou no fim de um trecho herda o estilo). "Substituir tudo", o desfazer e refazer dele e a restauração de cópia fazem parse do zero.
+  - Pedido: cópia O(1) da rope, revisão, número do pedido e edições pendentes; o pedido anterior é marcado como superado.
+  - Parse, num `Highlighter` usado só pela fila de fundo, com trava própria (a thread principal nunca a toca): aplica as edições à árvore, faz o reparse lendo a rope em pedaços e consulta só o trecho pedido.
+  - Agrupamento e cancelamento: um pedido superado pode ser descartado sem trabalho, ou cancelado depois de 8 ms de reparse, no máximo 2 vezes seguidas; a árvore editada continua como base.
+  - Aceitação, na thread principal: só o resultado de um pedido mais novo que o exibido, deslocado pelas edições feitas depois dele; proteção contra atualização destrutiva (árvore com erro que perderia mais da metade dos bytes com estilo do trecho, mínimo de 64; desiste depois de 3 seguidas).
+  - Modos: completo até 192 MiB ÷ 47 ≈ 4,1 MiB, com histerese de 10%; acima, desligado; mais da metade dos bytes não reconhecida no primeiro parse: desligado até reabrir.
+  - Saída: quádruplas `u32` `[linha, início16, comprimento16, estilo]` em bytes, por linha visível ou por segmento de linha longa; 15 categorias estáveis (`u8`); a cor fica no Swift (S2). Linguagem pela extensão `.rs`.
+- **Fronteira:** `enable_syntax(file_name)` devolve o trabalhador da fila de fundo; `syntax_request`, `SyntaxWorker.process`, `accept_syntax`, `highlight_mode`, `syntax_lines`, `syntax_runs`.
+- **Limitações registradas:** o modo janela (arquivos acima de cerca de 4,1 MiB) e a troca para ele por latência alta (5 reparses seguidos de 100 ms ou mais) não foram implementados no S1: acima do limite, o destaque fica desligado. Os estilos exibidos cobrem o trecho do último pedido (viewport com folga). Não há tela ainda: nada muda para quem usa o app até o S2.
+- **Testes do núcleo (`core/tests/syntax.rs`, 11 + 1 de medição):**
+  - Diferencial incremental × do zero: 917 comparações em 8 sementes de edições aleatórias (inserir, apagar, desfazer, refazer, "Substituir tudo", várias edições num pedido). Em 292 o texto não tinha erros e se exigiu árvore idêntica e estilos idênticos byte a byte; em 512 havia erros, e os estilos tiveram de ser idênticos fora das linhas com erro; em 113 o texto estava tão quebrado que o parse do zero desligaria o destaque, e não houve comparação. Nenhuma diferença.
+  - Scanner C e entradas malformadas: strings brutas `r###"…"###` e `br#"…"#`, comentários de bloco aninhados, strings, comentários, caracteres e strings brutas sem fim, `\u{110000}`, 50 mil `(` e `{`, 20 mil `/*`, linha de 100 mil caracteres (código e string com acentos), bytes nulos e de controle, vazio, CR isolado. Cada parse abaixo de 2 s, trechos válidos e em limites de caractere.
+  - Entradas aleatórias e mutações de código real: 3 minutos, 17.942 entradas (até cerca de 16 KB), pior parse 541 ms em compilação de depuração (sem otimização), abaixo do limite de 2 s. Nenhuma falha. **Não é fuzzing guiado por cobertura**, que continua pendente.
+  - Modos e histerese, texto não reconhecido, resultado antigo descartado e resultado de revisão anterior deslocado, rolagem na mesma revisão, deslocamento dos estilos ao editar, agrupamento e limite de 2 descartes seguidos, proteção destrutiva (3 vezes e desiste; sem erro aplica), quádruplas UTF-16 com acentos, CJK, emoji e CRLF, documento sem destaque.
+- **Fronteira:** 107 de 107 (10 novos, B6): trabalhador pela fila de fundo (`DispatchQueue`), resultado aceito na thread principal e não reaplicado, quádruplas UTF-16 com acento e emoji, pedido superado agrupado, segmento de linha, arquivo sem linguagem conhecida.
+- **Medições (release, núcleo, documento feito de cópias de `edit.rs`, tecla no meio, 200 teclas):**
+  - 1 MiB: primeiro parse 93 ms (fila de fundo); por tecla: reparse p50 0,67 ms, p99 0,92 ms; consulta do viewport 0,35 ms; trabalho total na fila p50 1,06 ms, p99 1,49 ms; **thread principal (registrar a edição, pedir, aceitar e converter 60 linhas) p50 0,049 ms, p99 0,066 ms**.
+  - 4 MiB (perto do limite): primeiro parse 309 ms; reparse p50 3,4 ms, p99 7,0 ms; trabalho total na fila p50 4,0 ms, p99 8,1 ms; **thread principal p50 0,056 ms, p99 0,082 ms**.
+  - Tamanho do executável (`Puga`, release com `-dead_strip`): `main` 1,91 MB → bloco 6 4,46 MB (+2,55 MB: tabelas da gramática do Rust, runtime do Tree-sitter e `regex`).
+  - Digitação no app: p99 tecla → desenho 3,84 e 3,88 ms (1 e 100 MiB) e 7,83 e 7,78 ms (linha de 100 mil caracteres, fim e meio), na mesma faixa de `main` neste ambiente (4,3–4,6 ms e 7,7–8,6 ms) (o app ainda não liga o destaque; a comparação com o destaque ligado fica para o S2).
+- **Regressões:** núcleo 83 (72 + 11 novos), fronteira 107, superfície de texto 42, acessibilidade 45, documentos 40, proteção do trabalho 51, busca 38, conveniências 67, linhas 28; clippy sem avisos; nenhum símbolo de rede. Edição: 129 de 132, as mesmas 3 cenas de pixels com seleção que falham igualmente com `main` neste ambiente (ver o registro da L1). R1 e R3 continuam pendentes, com os critérios inalterados.
+
 ### Bloco 4: nota sobre o histórico de commits
 
 Algumas mensagens de commit do bloco 4 descrevem o estado inicial de uma entrega e foram superadas por correções posteriores, registradas nos commits seguintes e nos registros de aprovação acima. O histórico não foi reescrito. Vale o estado descrito neste arquivo:
@@ -173,13 +202,13 @@ Critérios de conclusão adicionais:
 
 | Pendência | Bloqueia | Responsável |
 | --- | --- | --- |
-| Revisão de segurança das gramáticas do ADR 0004 (fuzzing dos scanners, licenças). Fronteira e dependências do bloco 1: [auditadas](docs/engineering/bloco-1-auditoria.md) | Uso do Tree-sitter no produto | Engenheiro de Segurança |
+| Revisão de segurança das gramáticas do ADR 0004 (fuzzing dos scanners, licenças). **Bloco 6:** licenças conferidas e testes de robustez do scanner do Rust feitos (ver o registro do S1); **fuzzing guiado por cobertura continua pendente**. Fronteira e dependências do bloco 1: [auditadas](docs/engineering/bloco-1-auditoria.md) | Uso do Tree-sitter no produto | Engenheiro de Segurança |
 | Ratificar os orçamentos de desempenho (D16) | Critérios de aceitação das fases | Engenheiro de Desempenho |
 | Repetir as medições das PoCs no macOS 15 | Conclusão do ADR 0003 | Engenheiro de Desempenho |
 
 ## Próximo passo recomendado
 
-**Bloco 5 integrado em `main` (`691ad7d`). Aguardando decisão do fundador** sobre os próximos passos.
+**Bloco 6 em andamento na branch `bloco-6-sintaxe`: S1 concluído, aguardando a avaliação do fundador antes do S2.** Sem merge em `main` e sem envio ao GitHub.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
