@@ -199,6 +199,14 @@ extension TextViewport {
     /// Digitação pelo teclado: agrupada por pausa (1 s) e por palavra.
     func typeText(_ text: String) {
         guard let doc = document, !text.isEmpty else { return }
+        // `}`, `]` ou `)` numa linha só com indentação: o fechamento volta um nível (D4).
+        // Fora desse caso, nada muda (nem o agrupamento da digitação, E4).
+        if text == "}" || text == "]" || text == ")", doc.selection.isEmpty, let change = doc.typeCloser(text) {
+            coalescing = nil // o núcleo fechou o grupo aberto e criou uma unidade própria
+            accessibilityEdit(.typing, text)
+            didEdit(change)
+            return
+        }
         let s = doc.selection
         joinTyping(.inserting, at: s.head, startsWord: text.first.map(Self.isWord) ?? false, selectionEmpty: s.isEmpty)
         accessibilityEdit(.typing, text)
@@ -474,8 +482,15 @@ extension TextViewport {
         let s = doc.selection
         s.isEmpty ? delete(lineBounds(s.head).start..<s.head) : delete(s.range)
     }
-    /// Enter repete a indentação da linha (até o cursor), na mesma unidade de desfazer (D4).
-    @objc override func insertNewline(_ sender: Any?) { if let d = document { insert(d.newline + d.leadingIndentation) } }
+    /// Enter com indentação automática (D4; regras no núcleo, `indent.rs`): repete a
+    /// indentação da linha e considera `{`, `[`, `(` e os fechamentos. Uma unidade de
+    /// desfazer.
+    @objc override func insertNewline(_ sender: Any?) {
+        guard let d = document else { return }
+        endTyping()
+        if pendingAccessibilityEdit == nil { accessibilityEdit(.insert, d.newline) }
+        didEdit(d.insertNewline())
+    }
     @objc override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
     /// Tab: com várias linhas selecionadas, indenta o bloco (decisão do fundador, D4);
     /// senão, como no E3, insere um tab no lugar da seleção.

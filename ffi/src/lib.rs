@@ -686,6 +686,20 @@ impl CoreDocument {
         self.doc().indent_lines(first, last, outdent, style.into()).into_iter().map(Into::into).collect()
     }
 
+    /// Enter com indentação automática (chaves), numa unidade de desfazer.
+    pub fn insert_newline(&self, newline: String) -> Result<EditOutcome, EditFailure> {
+        Ok(self.doc().insert_newline(&newline)?.into())
+    }
+
+    /// Digitar `}`, `]` ou `)` numa linha só com indentação: tira um nível (ou nada).
+    pub fn type_closer(&self, ch: String) -> Option<EditOutcome> {
+        let mut chars = ch.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => self.doc().type_closer(c).map(Into::into),
+            _ => None,
+        }
+    }
+
     /// Indentação do início da linha até o cursor (o Enter a repete).
     pub fn leading_indentation(&self) -> String {
         self.doc().leading_indentation()

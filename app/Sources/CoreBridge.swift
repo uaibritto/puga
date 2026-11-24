@@ -589,4 +589,15 @@ extension EditorDocument {
 
     /// Indentação do início da linha até o cursor (o Enter a repete).
     var leadingIndentation: String { core.leadingIndentation() }
+
+    /// Enter com indentação automática (regras das chaves no núcleo), numa unidade de
+    /// desfazer.
+    func insertNewline() -> EditChange? {
+        (try? core.insertNewline(newline: newline)).map(EditChange.init)
+    }
+
+    /// Digitar um fechamento numa linha só com indentação tira um nível; nil se não é o caso.
+    func typeCloser(_ ch: String) -> EditChange? {
+        core.typeCloser(ch: ch).map(EditChange.init)
+    }
 }

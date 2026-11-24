@@ -124,10 +124,10 @@ do {
     let endOfIf = byte(vp, "if a > 0 {") + "if a > 0 {".utf8.count
     check(vp.document!.selection == .caret(endOfIf), "o primeiro clique numa janela inativa leva o cursor ao fim da linha clicada")
     key(wc, 36, cr)
-    check(contents(vp) == "fn exemplo() {\n    let a = 1;\n    if a > 0 {\n    \n        println!(\"ação 🙂\");\n    }\n}\n" && vp.document!.selection == .caret(endOfIf + 5),
-          "Return de verdade (4 espaços): a nova linha começa com os 4 espaços e o cursor fica depois deles")
+    check(contents(vp) == "fn exemplo() {\n    let a = 1;\n    if a > 0 {\n        \n        println!(\"ação 🙂\");\n    }\n}\n" && vp.document!.selection == .caret(endOfIf + 9),
+          "Return de verdade depois de \"    if a > 0 {\": a nova linha começa com 8 espaços (um nível a mais) e o cursor fica depois deles")
     key(wc, 7, "x")
-    check(contents(vp).contains("if a > 0 {\n    x\n"), "o que se digita em seguida entra depois da indentação")
+    check(contents(vp).contains("if a > 0 {\n        x\n"), "o que se digita em seguida entra depois da indentação")
     vp.undo(nil); vp.undo(nil)
     check(contents(vp) == original, "⌘Z: tira o x; outro ⌘Z tira a quebra e a indentação juntas")
     click(wc, line: 1, column: 2)
@@ -153,6 +153,79 @@ do {
     vr.undo(nil)
     check(contents(vr) == "a {\r\n  b\r\n}\r\n", "⌘Z: original")
     wr.window?.close()
+}
+
+// ───── 1c. Chaves, pelo caminho real da janela (validação manual da D4) ─────
+do {
+    // O caso relatado: Enter no fim de "    if a > 0 {" → dois níveis (8 espaços).
+    let (wc, vp) = open("chaves.rs", "fn algo() {\n    if a > 0 {\n    }\n}\n")
+    wc.window?.orderBack(nil)
+    click(wc, line: 1)
+    key(wc, 36, cr)
+    let afterEnter = "fn algo() {\n    if a > 0 {\n        \n    }\n}\n"
+    check(contents(vp) == afterEnter && vp.document!.selection == .caret(byte(vp, "{\n        \n") + 10),
+          "Enter no fim de \"    if a > 0 {\": nova linha com dois níveis (8 espaços), cursor depois deles")
+    key(wc, 7, "x")
+    check(contents(vp).contains("if a > 0 {\n        x\n    }"), "o que se digita entra dentro do bloco")
+    vp.undo(nil); vp.undo(nil)
+    check(contents(vp) == "fn algo() {\n    if a > 0 {\n    }\n}\n", "⌘Z: um desfazer para o x e um para o Enter")
+    // Enter no fim de uma linha seguida de uma que começa com "}": repete (sem nível a mais).
+    click(wc, line: 0)
+    key(wc, 36, cr)
+    check(contents(vp).hasPrefix("fn algo() {\n    \n    if a > 0 {"), "Enter depois de \"fn algo() {\": um nível (4 espaços)")
+    vp.undo(nil)
+    wc.window?.close()
+
+    // Entre {} na mesma linha.
+    let (wb, vb) = open("entre.rs", "fn a() {\n    if x {}\n}\n")
+    wb.window?.orderBack(nil)
+    let braces = byte(vb, "{}") + 1
+    click(wb, line: 1, column: braces - vb.document!.lineStartByte(1))
+    check(vb.document!.selection == .caret(braces), "clique entre { e }")
+    key(wb, 36, cr)
+    check(contents(vb) == "fn a() {\n    if x {\n        \n    }\n}\n" && vb.document!.selection == .caret(byte(vb, "{\n        \n") + 10),
+          "Enter entre {}: o } desce para a linha de baixo no nível do if, e o cursor fica na linha do meio, um nível dentro")
+    vb.undo(nil)
+    check(contents(vb) == "fn a() {\n    if x {}\n}\n", "⌘Z: um desfazer")
+    wb.window?.close()
+
+    // Antes de "}" com texto antes, na mesma linha.
+    let (wd, vd) = open("antes.rs", "fn a() {\n    x();}\n")
+    wd.window?.orderBack(nil)
+    click(wd, line: 1, column: "    x();".utf8.count)
+    key(wd, 36, cr)
+    check(contents(vd) == "fn a() {\n    x();\n}\n", "Enter antes de } com texto antes: o } desce um nível para fora")
+    wd.window?.close()
+
+    // Tabs: Enter depois de "{" e fechar o bloco digitando "}".
+    let (wt, vt) = open("chaves.c", "int a() {\n\tif (x) {\n}\n")
+    wt.window?.orderBack(nil)
+    click(wt, line: 1)
+    key(wt, 36, cr)
+    check(contents(vt) == "int a() {\n\tif (x) {\n\t\t\n}\n", "tabs: Enter depois de { dá dois tabs")
+    key(wt, 7, "y")
+    key(wt, 36, cr)
+    check(contents(vt) == "int a() {\n\tif (x) {\n\t\ty\n\t\t\n}\n", "Enter numa linha comum: repete os dois tabs")
+    key(wt, 30, "}")
+    check(contents(vt) == "int a() {\n\tif (x) {\n\t\ty\n\t}\n}\n", "digitar } numa linha só com indentação: volta um nível (fecha o bloco)")
+    vt.undo(nil)
+    check(contents(vt) == "int a() {\n\tif (x) {\n\t\ty\n\t\t\n}\n", "⌘Z desfaz o fechamento numa unidade")
+    wt.window?.close()
+
+    // Espaços: fechar o bloco depois de Enter; } com texto antes não mexe na indentação.
+    let (ws, vs) = open("fecha.rs", "fn a() {\n    if x {\n")
+    ws.window?.orderBack(nil)
+    click(ws, line: 1)
+    key(ws, 36, cr)
+    key(ws, 7, "y"); key(ws, 36, cr)
+    key(ws, 30, "}")
+    check(contents(vs) == "fn a() {\n    if x {\n        y\n    }\n", "espaços: } volta 4 espaços e fecha o if")
+    key(ws, 36, cr)
+    key(ws, 30, "}")
+    check(contents(vs) == "fn a() {\n    if x {\n        y\n    }\n}\n", "Enter e } de novo: fecha a função na coluna 1")
+    key(ws, 7, "x"); key(ws, 30, "}")
+    check(contents(vs).hasSuffix("}x}\n"), "} depois de texto: digitação normal")
+    ws.window?.close()
 }
 
 // ───── 2. Tab e ⇧Tab em bloco, no estilo detectado ─────

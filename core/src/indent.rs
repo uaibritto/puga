@@ -195,3 +195,146 @@ impl Document {
         out
     }
 }
+
+/// Par de um caractere de abertura de bloco.
+fn closer_of(open: char) -> Option<char> {
+    match open {
+        '{' => Some('}'),
+        '[' => Some(']'),
+        '(' => Some(')'),
+        _ => None,
+    }
+}
+
+fn is_closer(c: char) -> bool {
+    matches!(c, '}' | ']' | ')')
+}
+
+/// Tira um nível do fim de uma indentação: um tab, ou até `width` espaços.
+fn dedent(indent: &str, style: Indentation) -> String {
+    if let Some(rest) = indent.strip_suffix('\t') {
+        return rest.to_string();
+    }
+    let spaces = indent.len() - indent.trim_end_matches(' ').len();
+    let remove = spaces.min(style.width as usize);
+    indent[..indent.len() - remove].to_string()
+}
+
+impl Document {
+    /// Enter com indentação automática (D4), numa única unidade de desfazer. A seleção
+    /// é substituída pela quebra `newline` e pela indentação da nova linha:
+    /// - a indentação da linha até o cursor é repetida;
+    /// - se o texto antes do cursor termina (ignorando espaços) em `{`, `[` ou `(`, a
+    ///   nova linha ganha um nível a mais, no estilo detectado do arquivo;
+    /// - se, além disso, o texto depois do cursor começa (ignorando espaços) com o par
+    ///   de fechamento, o fechamento desce para a linha seguinte, no nível de antes, e o
+    ///   cursor fica na linha do meio, um nível dentro (os espaços entre os dois somem);
+    /// - se o texto depois do cursor começa com `}`, `]` ou `)` e há texto (não só
+    ///   espaços) antes do cursor na linha, o fechamento desce um nível para fora.
+    ///
+    /// Devolve a alteração; o cursor fica no fim da indentação da linha nova.
+    pub fn insert_newline(&mut self, newline: &str) -> Result<EditResult, crate::edit::EditError> {
+        let r = self.selection().range();
+        let line = self.rope.line_of_byte(r.start as usize) as u64;
+        let start = self.line_start(line);
+        let end_line = self.rope.line_of_byte(r.end as usize) as u64;
+        let end = self.line_content_end(end_line).max(r.end);
+        // Só os bytes necessários em volta do cursor (uma linha pode ter 100 MiB): a
+        // indentação do começo da linha, os espaços antes do cursor e o caractere antes
+        // deles, os espaços depois e o caractere depois deles.
+        let is_ws = |b: u8| b == b' ' || b == b'\t';
+        let mut base_len = 0u64;
+        for b in self.rope.byte_slice(start as usize..r.start as usize).bytes() {
+            if !is_ws(b) {
+                break;
+            }
+            base_len += 1;
+        }
+        let base: String = self.rope.byte_slice(start as usize..(start + base_len) as usize).chunks().collect();
+        let mut content_end = r.start; // fim do texto antes do cursor, sem os espaços
+        while content_end > start + base_len && is_ws(self.rope.byte(content_end as usize - 1)) {
+            content_end -= 1;
+        }
+        let has_content = content_end > start + base_len;
+        let last_before = if has_content {
+            let mut a = content_end - 1;
+            while !self.rope.is_char_boundary(a as usize) {
+                a -= 1;
+            }
+            self.rope.byte_slice(a as usize..content_end as usize).chars().next()
+        } else {
+            None
+        };
+        let mut after_start = r.end; // primeiro byte depois do cursor que não é espaço
+        while after_start < end && is_ws(self.rope.byte(after_start as usize)) {
+            after_start += 1;
+        }
+        let first_after = if after_start < end { self.rope.byte_slice(after_start as usize..end as usize).chars().next() } else { None };
+        let opener = last_before.filter(|c| closer_of(*c).is_some());
+        let closer = first_after.filter(|c| is_closer(*c));
+
+        let (mut from, mut to) = (r.start, r.end);
+        let text: String;
+        let caret: usize;
+        if let Some(o) = opener {
+            let style = self.detect_indentation();
+            let inner = format!("{base}{}", style.unit());
+            // Os espaços em volta do cursor (entre a abertura e o resto) somem.
+            from = content_end;
+            to = after_start;
+            if closer == closer_of(o) {
+                text = format!("{newline}{inner}{newline}{base}");
+                caret = newline.len() + inner.len();
+            } else {
+                text = format!("{newline}{inner}");
+                caret = text.len();
+            }
+        } else if closer.is_some() && has_content {
+            let style = self.detect_indentation();
+            to = after_start;
+            from = content_end;
+            text = format!("{newline}{}", dedent(&base, style));
+            caret = text.len();
+        } else {
+            text = format!("{newline}{base}");
+            caret = text.len();
+        }
+        let before_sel = self.selection();
+        self.end_undo_group();
+        self.begin_undo_group();
+        let result = self.edit(from..to, &text);
+        let sel = Selection::caret(from + caret as u64);
+        if result.is_ok() {
+            self.end_undo_group_with_selection(sel);
+        } else {
+            self.end_undo_group();
+            let _ = self.set_selection(before_sel.anchor, before_sel.head);
+        }
+        result
+    }
+
+    /// Digitar `}`, `]` ou `)` numa linha que até o cursor só tem indentação tira um nível
+    /// dela (fechamento de bloco), numa única unidade de desfazer. Devolve `None` (nada
+    /// feito) se não for o caso: o caractere segue a digitação normal.
+    pub fn type_closer(&mut self, ch: char) -> Option<EditResult> {
+        if !is_closer(ch) || !self.selection().is_empty() {
+            return None;
+        }
+        let at = self.selection().head;
+        let line = self.rope.line_of_byte(at as usize) as u64;
+        let start = self.line_start(line);
+        // Só indentação até o cursor? (Para no primeiro byte que não é espaço.)
+        if at == start || self.rope.byte_slice(start as usize..at as usize).bytes().any(|b| b != b' ' && b != b'\t') {
+            return None;
+        }
+        let before: String = self.rope.byte_slice(start as usize..at as usize).chunks().collect();
+        let style = self.detect_indentation();
+        let text = format!("{}{ch}", dedent(&before, style));
+        self.end_undo_group();
+        self.begin_undo_group();
+        let result = self.edit(start..at, &text).ok();
+        let sel = Selection::caret(start + text.len() as u64);
+        self.end_undo_group_with_selection(sel);
+        result
+    }
+}
