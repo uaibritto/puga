@@ -5,6 +5,7 @@
 mod document;
 mod edit;
 mod indent;
+mod lines;
 mod position;
 mod recovery;
 mod search;

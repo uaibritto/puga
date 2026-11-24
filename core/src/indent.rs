@@ -112,12 +112,12 @@ impl Document {
         (first, last)
     }
 
-    fn line_start(&self, line: u64) -> u64 {
+    pub(crate) fn line_start(&self, line: u64) -> u64 {
         if (line as usize) < self.rope.line_len() { self.rope.byte_of_line(line as usize) as u64 } else { self.rope.byte_len() as u64 }
     }
 
     /// Fim do conteúdo da linha (antes do `\n`; um `\r` final fica dentro).
-    fn line_content_end(&self, line: u64) -> u64 {
+    pub(crate) fn line_content_end(&self, line: u64) -> u64 {
         self.line_start(line) + self.display_line(line).map_or(0, |l| l.byte_len() as u64)
     }
 

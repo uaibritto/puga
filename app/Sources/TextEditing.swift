@@ -500,6 +500,26 @@ extension TextViewport {
         if !d.selection.isEmpty, lines.count > 1 { indentBlock(outdent: false) } else { insert("\t") }
     }
 
+    // MARK: Operações de linha (bloco 5): as linhas abrangidas pela seleção.
+
+    /// ⌥⌘[: move as linhas uma linha para cima.
+    @objc func moveLinesUp(_ sender: Any?) { lineOperation { $0.moveLines(up: true) } }
+    /// ⌥⌘]: move as linhas uma linha para baixo.
+    @objc func moveLinesDown(_ sender: Any?) { lineOperation { $0.moveLines(up: false) } }
+    /// ⌘D: duplica as linhas logo abaixo; a seleção vai para a cópia.
+    @objc func duplicateLines(_ sender: Any?) { lineOperation { $0.duplicateLines() } }
+    /// ⇧⌘K: apaga as linhas.
+    @objc func deleteLines(_ sender: Any?) { lineOperation { $0.deleteLines() } }
+
+    private func lineOperation(_ op: (EditorDocument) -> EditChange?) {
+        guard let d = document else { return }
+        commitComposition()
+        endTyping()
+        guard let change = op(d) else { NSSound.beep(); return }
+        didEdit(change)
+        postSelectionChanged(extend: !d.selection.isEmpty)
+    }
+
     /// ⇧Tab: desindenta as linhas abrangidas pela seleção (a do cursor, sem seleção).
     @objc override func insertBacktab(_ sender: Any?) { indentBlock(outdent: true) }
 
