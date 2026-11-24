@@ -16,6 +16,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     let textView = TextScrollView(frame: .zero)
     private let infoLabel = NSTextField(labelWithString: "Nenhum arquivo aberto.")
     private let statusLabel = NSTextField(labelWithString: "")
+    /// Linha, coluna e tamanho da seleção (D4).
+    let positionLabel = NSTextField(labelWithString: "")
+    private var pendingPosition: DispatchWorkItem?
     private let saveButton = NSButton(title: "Salvar", target: nil, action: nil)
     /// Faixa de aviso (recuperado, alterado ou apagado fora do Orka).
     let noticeBar = NoticeBar()
@@ -134,6 +137,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         untitledName = nil
         textView.show(doc)
         textView.viewport.onChange = { [weak self] in self?.documentChanged() }
+        textView.viewport.onSelectionChange = { [weak self] in self?.schedulePositionUpdate() }
         window?.makeFirstResponder(textView.viewport)
         display(doc.info)
         show(notice)
@@ -169,6 +173,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         recovery?.documentChanged(modified: hasUnsavedChanges)
         searchController?.documentEdited()
         refreshStatus()
+        schedulePositionUpdate()
     }
 
     private func refreshStatus() {
@@ -336,7 +341,10 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             b.bezelStyle = .push
         }
 
-        let bar = NSStackView(views: [infoLabel, statusLabel, openButton, saveButton])
+        positionLabel.textColor = .secondaryLabelColor
+        positionLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        positionLabel.setAccessibilityLabel("Posição do cursor")
+        let bar = NSStackView(views: [infoLabel, statusLabel, positionLabel, openButton, saveButton])
         bar.orientation = .horizontal
         bar.spacing = 12
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
@@ -462,6 +470,7 @@ extension DocumentWindowController: NSMenuItemValidation {
         case #selector(saveDocument(_:)), #selector(saveDocumentAs(_:)), #selector(showFindBar(_:)), #selector(showReplaceBar(_:)): hasDocument
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)): hasDocument && !SearchController.lastOptions.text.isEmpty
         case #selector(useSelectionForFind(_:)): hasDocument && editorDocument?.selection.isEmpty == false
+        case #selector(goToLine(_:)): hasDocument
         default: true
         }
     }
@@ -664,5 +673,110 @@ extension DocumentWindowController {
     /// ⌘G com a barra fechada usa a última busca (de qualquer janela).
     private func prepareSearch() {
         if !search.isVisible, search.options != SearchController.lastOptions { search.optionsChanged(SearchController.lastOptions) }
+    }
+}
+
+
+// MARK: - Ir para a linha e posição do cursor (bloco 4, D4)
+
+extension DocumentWindowController {
+    /// Linha e coluna (contadas por caractere, a partir de 1) e o tamanho da seleção,
+    /// atualizados logo depois de uma pausa: nunca no caminho da tecla (R3).
+    func schedulePositionUpdate() {
+        pendingPosition?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.updatePosition() }
+        }
+        pendingPosition = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: item)
+    }
+
+    /// Até onde contar caracteres; além disso, a posição é dada em bytes.
+    static let characterCountLimit = 4 << 20
+
+    func updatePosition() {
+        pendingPosition = nil
+        guard let doc = editorDocument else { positionLabel.stringValue = ""; return }
+        let sel = doc.selection
+        let line = doc.line(ofByte: sel.head)
+        let start = doc.lineStartByte(line)
+        var text: String
+        if let column = Self.characters(in: doc, line: line, bytes: sel.head - start) {
+            text = "Linha \(line + 1), coluna \(column + 1)"
+        } else {
+            text = "Linha \(line + 1), byte \(sel.head - start + 1) da linha"
+        }
+        if !sel.isEmpty {
+            let n = sel.range.count
+            if n <= Self.characterCountLimit {
+                let count = doc.text(byteRange: sel.range).count
+                text += count == 1 ? " · 1 caractere selecionado" : " · \(count) caracteres selecionados"
+            } else {
+                text += " · \(n) bytes selecionados"
+            }
+        }
+        if positionLabel.stringValue != text { positionLabel.stringValue = text }
+    }
+
+    /// Caracteres (`Character`) nos primeiros `bytes` bytes da linha, lidos por segmentos
+    /// (linhas longas não são montadas inteiras); nil acima do limite.
+    static func characters(in doc: EditorDocument, line: Int, bytes: Int) -> Int? {
+        guard bytes <= characterCountLimit else { return nil }
+        var count = 0, start = 0
+        while start < bytes, let seg = doc.segment(line: line, start: start, maxBytes: 64 * 1024, preferBreak: false) {
+            let segBytes = seg.text.utf8.count
+            if start + segBytes <= bytes {
+                count += seg.text.count
+                guard let next = seg.next else { break }
+                start = next
+            } else {
+                let prefix = seg.text.utf8.prefix(bytes - start)
+                count += String(decoding: prefix, as: UTF8.self).count
+                break
+            }
+        }
+        return count
+    }
+
+    /// ⌘L: pergunta a linha e vai até ela.
+    @objc func goToLine(_ sender: Any?) {
+        guard let window, let doc = editorDocument else { return }
+        let a = NSAlert()
+        a.messageText = "Ir para a linha"
+        a.informativeText = "Número da linha (1 a \(doc.lineCount)):"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        field.placeholderString = "Linha"
+        field.setAccessibilityLabel("Número da linha")
+        a.accessoryView = field
+        a.addButton(withTitle: "Ir")
+        a.addButton(withTitle: "Cancelar")
+        a.window.initialFirstResponder = field
+        lastAlert = a
+        a.beginSheetModal(for: window) { [weak self] response in
+            MainActor.assumeIsolated {
+                guard response == .alertFirstButtonReturn, let n = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) else { return }
+                self?.goTo(line: n)
+            }
+        }
+    }
+
+    /// Leva o cursor ao início da linha `n` (a partir de 1, limitada ao documento) e a
+    /// mostra no meio da área visível se estava fora dela.
+    func goTo(line n: Int) {
+        guard let doc = editorDocument else { return }
+        let vp = textView.viewport
+        let line = max(1, min(n, doc.lineCount)) - 1
+        let clip = textView.contentView
+        let top = CGFloat(line) * vp.lineHeight
+        let visible = clip.bounds
+        if top < visible.minY || top + vp.lineHeight > visible.maxY {
+            let maxY = max(0, (textView.documentView?.frame.height ?? 0) - visible.height)
+            let scale = window?.backingScaleFactor ?? 2
+            let y = min(maxY, max(0, top - (visible.height - vp.lineHeight) / 2))
+            clip.scroll(to: NSPoint(x: 0, y: (y * scale).rounded() / scale))
+            textView.reflectScrolledClipView(clip)
+        }
+        vp.applySelection(.caret(doc.lineStartByte(line)))
+        window?.makeFirstResponder(vp)
     }
 }

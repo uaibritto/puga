@@ -4,6 +4,7 @@
 
 mod document;
 mod edit;
+mod indent;
 mod position;
 mod recovery;
 mod search;
@@ -13,6 +14,7 @@ mod viewport;
 
 pub use document::{DiskStatus, Document, DocumentInfo, Durability, OpenError, SaveError, SaveReport, SaveStage};
 pub use recovery::{RECOVERY_EXTENSION, RecoveredDocument, RecoveryError, RecoverySnapshot, is_recovery_temp, prepare_recovery_dir, read_recovery, recovery_path};
+pub use indent::Indentation;
 pub use edit::{EditError, EditResult, HISTORY_LIMIT_BYTES, Selection};
 pub use position::{PositionError, Rounding};
 pub use search::{ReplaceError, ReplaceSummary, SearchError, SearchQuery, SearchResults, SearchSnapshot};

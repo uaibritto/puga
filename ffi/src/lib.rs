@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orka_core::{
-    DiskStatus, Document, DocumentInfo, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, RecoveryError,
+    DiskStatus, Document, DocumentInfo, Indentation, Durability, EditError, EditResult, Encoding, LineEndings, LineSlice, OpenError, PositionError, RecoveryError,
     RecoverySnapshot, ReplaceError, Rounding, SaveError, SaveReport, SaveStage, SearchError, SearchQuery, SearchSnapshot, Selection, Viewport, ViewportError,
 };
 
@@ -562,6 +562,34 @@ pub struct ReplaceOutcome {
     pub edit: Option<EditOutcome>,
 }
 
+// ───────────── indentação (bloco 4, D4) ─────────────
+
+/// Estilo de indentação: um tab, ou `width` espaços por nível.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct IndentationData {
+    pub use_tabs: bool,
+    pub width: u8,
+}
+
+impl From<Indentation> for IndentationData {
+    fn from(i: Indentation) -> Self {
+        Self { use_tabs: i.use_tabs, width: i.width }
+    }
+}
+
+impl From<IndentationData> for Indentation {
+    fn from(i: IndentationData) -> Self {
+        Indentation { use_tabs: i.use_tabs, width: i.width }
+    }
+}
+
+/// Linhas abrangidas pela seleção.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct LineSpan {
+    pub first: u64,
+    pub last: u64,
+}
+
 // ───────────── objeto exportado ─────────────
 
 /// Documento aberto. O UniFFI compartilha objetos por `Arc` com métodos `&self`,
@@ -639,6 +667,28 @@ impl CoreDocument {
         let rs: Vec<std::ops::Range<u64>> = ranges.chunks(16).map(|p| word(&p[..8])..word(&p[8..])).collect();
         let r = self.doc().replace_ranges(&rs, &text, expected_revision)?;
         Ok(ReplaceOutcome { count: r.count, revision: r.revision, first_line: r.first_line, edit: r.edit.map(Into::into) })
+    }
+
+    /// Estilo de indentação do arquivo (amostra das primeiras linhas).
+    pub fn detect_indentation(&self) -> IndentationData {
+        self.doc().detect_indentation().into()
+    }
+
+    /// Linhas abrangidas pela seleção.
+    pub fn selected_lines(&self) -> LineSpan {
+        let (first, last) = self.doc().selected_lines();
+        LineSpan { first, last }
+    }
+
+    /// Indenta (ou desindenta) as linhas `first..=last`, numa unidade de desfazer;
+    /// devolve as alterações (vazio: nada mudou).
+    pub fn indent_lines(&self, first: u64, last: u64, outdent: bool, style: IndentationData) -> Vec<EditOutcome> {
+        self.doc().indent_lines(first, last, outdent, style.into()).into_iter().map(Into::into).collect()
+    }
+
+    /// Indentação do início da linha até o cursor (o Enter a repete).
+    pub fn leading_indentation(&self) -> String {
+        self.doc().leading_indentation()
     }
 
     /// O arquivo em disco mudou fora do Orka? Só lê.

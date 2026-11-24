@@ -426,5 +426,18 @@ sCopy.cancel()
 let cancelled: SearchFailure? = { do { _ = try sCopy.findAll(query: sq, limit: 1); return nil } catch let e as SearchFailure { return e } catch { return nil } }()
 check(cancelled == .Cancelled, "D3 busca cancelada")
 
+// D4 (bloco 4): indentação pela fronteira.
+let iDoc = CoreDocument.newUntitled()
+_ = try! iDoc.replaceSelection(text: "a {\n  b\n  c\n}\n")
+check(iDoc.detectIndentation() == IndentationData(useTabs: false, width: 2), "D4 detecção: 2 espaços")
+try! iDoc.setSelection(anchor: 4, head: 9)
+check(iDoc.selectedLines() == LineSpan(first: 1, last: 2), "D4 linhas abrangidas pela seleção")
+let iOut = iDoc.indentLines(first: 1, last: 2, outdent: false, style: IndentationData(useTabs: false, width: 2))
+check(iOut.count == 2 && iDoc.contents() == Data("a {\n    b\n    c\n}\n".utf8) && iDoc.selection() == SelectionData(anchor: 4, head: 15), "D4 indentar o bloco: linhas inteiras selecionadas")
+_ = iDoc.undo()
+check(iDoc.contents() == Data("a {\n  b\n  c\n}\n".utf8), "D4 um desfazer")
+try! iDoc.setSelection(anchor: 6, head: 6)
+check(iDoc.leadingIndentation() == "  ", "D4 indentação até o cursor")
+
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

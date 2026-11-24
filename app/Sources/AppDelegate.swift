@@ -309,6 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previousItem.keyEquivalentModifierMask = [.command, .shift]
         findMenu.addItem(withTitle: "Usar seleção para buscar", action: #selector(DocumentWindowController.useSelectionForFind(_:)), keyEquivalent: "e")
         findItem.submenu = findMenu
+        editMenu.addItem(withTitle: "Ir para a linha…", action: #selector(DocumentWindowController.goToLine(_:)), keyEquivalent: "l")
         editItem.submenu = editMenu
         main.addItem(editItem)
 

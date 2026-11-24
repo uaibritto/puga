@@ -557,3 +557,36 @@ extension EditorDocument {
         return (Int(r.count), r.edit.map(EditChange.init))
     }
 }
+
+
+// MARK: - Indentação (bloco 4, D4)
+
+/// Estilo de indentação: um tab, ou `width` espaços por nível.
+struct IndentStyle: Equatable {
+    var useTabs: Bool
+    var width: Int
+}
+
+extension EditorDocument {
+    /// Estilo do arquivo, pela amostra das primeiras linhas.
+    func detectIndentation() -> IndentStyle {
+        let i = core.detectIndentation()
+        return IndentStyle(useTabs: i.useTabs, width: Int(i.width))
+    }
+
+    /// Linhas abrangidas pela seleção (um fim na coluna 0 não inclui a linha).
+    var selectedLines: ClosedRange<Int> {
+        let s = core.selectedLines()
+        return Int(s.first)...Int(s.last)
+    }
+
+    /// Indenta (ou desindenta) as linhas, numa unidade de desfazer; a seleção passa a
+    /// cobrir as linhas inteiras. Devolve o que mudou (vazio: nada).
+    func indentLines(_ lines: ClosedRange<Int>, outdent: Bool, style: IndentStyle) -> [EditChange] {
+        core.indentLines(first: UInt64(lines.lowerBound), last: UInt64(lines.upperBound), outdent: outdent,
+                         style: IndentationData(useTabs: style.useTabs, width: UInt8(style.width))).map(EditChange.init)
+    }
+
+    /// Indentação do início da linha até o cursor (o Enter a repete).
+    var leadingIndentation: String { core.leadingIndentation() }
+}

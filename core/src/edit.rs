@@ -321,6 +321,18 @@ impl Document {
         self.edit.undo.push(Transaction { id, changes, bulk: None, before, after });
     }
 
+    /// Fecha o grupo de desfazer aberto com `sel` como a seleção depois dele (refazer o
+    /// grupo volta a essa seleção) e a aplica (D4, indentação de bloco).
+    pub(crate) fn end_undo_group_with_selection(&mut self, sel: Selection) {
+        if self.edit.group_open
+            && let Some(t) = self.edit.undo.last_mut()
+        {
+            t.after = sel;
+        }
+        self.edit.selection = sel;
+        self.end_undo_group();
+    }
+
     /// Registra uma troca em massa já aplicada à rope (D3) como uma unidade de desfazer.
     pub(crate) fn push_bulk(&mut self, bulk: Bulk, before: Selection, after: Selection) -> EditResult {
         self.end_undo_group();

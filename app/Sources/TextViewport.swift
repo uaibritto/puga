@@ -141,6 +141,8 @@ final class TextViewport: NSView {
     var pasteboard: NSPasteboard = .general
     /// Chamado depois de cada edição (indicador de modificado).
     var onChange: (() -> Void)?
+    /// Chamado quando só a seleção muda (linha e coluna na barra de estado, D4).
+    var onSelectionChange: (() -> Void)?
 
     // Desfazer (bloco 3, E4): agrupamento da digitação e da exclusão.
     enum TypingKind { case inserting, deleting }

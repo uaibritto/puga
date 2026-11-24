@@ -147,6 +147,7 @@ extension TextViewport {
         scrollCaretToVisible()
         needsDisplay = true
         postSelectionChanged(extend: !s.isEmpty)
+        onSelectionChange?()
     }
 
     private func move(to p: Int, extend: Bool, keepGoal: Bool = false) {
@@ -468,9 +469,31 @@ extension TextViewport {
         let s = doc.selection
         s.isEmpty ? delete(lineBounds(s.head).start..<s.head) : delete(s.range)
     }
-    @objc override func insertNewline(_ sender: Any?) { if let d = document { insert(d.newline) } }
+    /// Enter repete a indentação da linha (até o cursor), na mesma unidade de desfazer (D4).
+    @objc override func insertNewline(_ sender: Any?) { if let d = document { insert(d.newline + d.leadingIndentation) } }
     @objc override func insertLineBreak(_ sender: Any?) { insertNewline(sender) }
-    @objc override func insertTab(_ sender: Any?) { insert("\t") }
+    /// Tab: com várias linhas selecionadas, indenta o bloco (decisão do fundador, D4);
+    /// senão, como no E3, insere um tab no lugar da seleção.
+    @objc override func insertTab(_ sender: Any?) {
+        guard let d = document else { return }
+        let lines = d.selectedLines
+        if !d.selection.isEmpty, lines.count > 1 { indentBlock(outdent: false) } else { insert("\t") }
+    }
+
+    /// ⇧Tab: desindenta as linhas abrangidas pela seleção (a do cursor, sem seleção).
+    @objc override func insertBacktab(_ sender: Any?) { indentBlock(outdent: true) }
+
+    /// Indenta ou desindenta as linhas da seleção, numa unidade de desfazer, no estilo do
+    /// arquivo; a seleção passa a cobrir as linhas inteiras.
+    func indentBlock(outdent: Bool) {
+        guard let d = document else { return }
+        commitComposition()
+        endTyping()
+        let changes = d.indentLines(d.selectedLines, outdent: outdent, style: d.detectIndentation())
+        guard !changes.isEmpty else { return }
+        didChange(changes)
+        postSelectionChanged(extend: !d.selection.isEmpty)
+    }
 
     // MARK: Área de transferência (lida só ao colar)
 
