@@ -4,7 +4,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 
 - **Atualizado em:** 2026-11-23
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 em andamento** na branch `bloco-4-documentos`: D1 (documentos e janelas) e D2 (proteção do trabalho) aprovadas. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1, 2 e 3 integrados em `main` (`cb4d4fc`, `691651d` e `7bdecc1`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade. **Bloco 4 em andamento** na branch `bloco-4-documentos`: D1 (documentos e janelas), D2 (proteção do trabalho) e D3 (busca e substituição) aprovadas. R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -39,7 +39,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 1 | Núcleo de documento, fronteira UniFFI, app que abre e salva | Integrado em `main` (`cb4d4fc`) |
 | 2 | Exibição somente leitura em Core Text (viewport, rolagem vertical e horizontal, linhas longas, acessibilidade básica) | **Integrado em `main` (`691651d`).** Commits `4db8804` (RENDERING.md), `f544f23` e `641c26e` (E2, núcleo), `0684f1d` (E3, fronteira), `9094210` (E4, app). Testes: núcleo 3 + 14 + 7, fronteira 58 de 58, superfície de texto 42 de 42 em janela real; quadros a 60 Hz com p95 abaixo de 7 ms em 100 MiB e na linha de 100 mil caracteres; clippy sem avisos; nenhum símbolo de rede. **Verificação manual aprovada pelo fundador em 2026-11-22** |
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
-| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Em andamento na branch `bloco-4-documentos`, sem integração em `main`.** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 (busca e substituição) em andamento, sem expressões regulares (dependência `regex` não autorizada). D4 não iniciada; a indentação de bloco com Tab será decidida antes da entrega |
+| 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Em andamento na branch `bloco-4-documentos`, sem integração em `main`.** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 (conveniências de edição) autorizada; a indentação de bloco com Tab é decidida antes da entrega |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -80,6 +80,14 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Digitação (p99, com a cópia ligada):** 3,95 ms (1 MiB), 3,96 ms (100 MiB), 7,29–7,56 ms (linha de 100 mil caracteres); com cópias de 100 MiB gravadas a cada 1 s durante a medição, 3,59 ms. R1 e R3 continuam pendentes.
 - **Limitações conhecidas:** o histórico de desfazer não é recuperado nem mantido ao recarregar; texto em composição só entra na cópia depois de confirmado; perda máxima de cerca de 2 s (pausa) ou 30 s (digitação contínua); cópias sem criptografia própria (permissões e FileVault); o hash detecta dano acidental, não adulteração; a verificação de alteração externa relê o arquivo inteiro na thread principal quando identidade e tamanho não mudam; volumes sem eventos do sistema dependem da verificação ao voltar ao app; um documento sem alterações cujo arquivo foi apagado fecha sem perguntar; "Danificadas" fica até remoção manual; "Manter minha versão" com o disco fora de UTF-8 cai em "Salvar como".
 
+### Bloco 4, D3: registro da aprovação (2026-11-23)
+
+- **Escopo:** busca literal no núcleo Rust, sobre uma cópia instantânea, em segundo plano (sem expressões regulares: a dependência `regex` não foi autorizada); diferenciar maiúsculas e palavra inteira; barra acima do texto com ⌘F, ⌥⌘F, ⌘G, ⇧⌘G e ⌘E; destaque numa camada própria, só na revisão da busca; "Substituir" e "Substituir tudo" (uma única unidade de desfazer).
+- **Validação manual:** a primeira rodada encontrou um defeito: com ⌥⌘F, o campo "Substituir por" ficava invisível e a barra cobria o texto (a barra era posta pelo `findBarView` do `NSScrollView`, que não relia a altura). Corrigido em `e2a7b63` (barra no layout da janela) e aprovado pelo fundador na segunda rodada, sem problemas identificados.
+- **Testes automatizados:** aprovados. Núcleo 57 (3 mil buscas aleatórias iguais à busca de referência), fronteira 92, superfície de texto 42, edição 132 (destaque = desenho de referência em 5 cenas), acessibilidade 45, documentos 40, proteção do trabalho 51, busca 38 (`app/tests/run-search-tests.sh`, inclusive geometria da barra e controles de verdade); clippy sem avisos; nenhum símbolo de rede.
+- **Medições:** 100 MiB com 1,28 milhão de ocorrências: primeira ocorrência abaixo de 1 ms; contagem total de 72–78 ms (diferenciando maiúsculas) e 240–247 ms (sem diferenciar); 10 MiB com 953 mil ocorrências: "Substituir tudo" em 158 ms e ⌘Z em 4 ms. Digitação com buscas completas de 100 MiB em paralelo, p99: 3,94 ms (1 MiB), 2,73 ms (100 MiB), 7,57–8,79 ms (linha de 100 mil caracteres; a versão da D2 medida alternadamente dá 7,38–9,08 ms na mesma máquina). R1 e R3 continuam pendentes.
+- **Limitações conhecidas:** sem expressões regulares; sem normalização Unicode nem dobra completa (ß não encontra "ss"); até 1 milhão de ocorrências guardadas para destaque e navegação; o destaque some durante a digitação e volta 0,15 s depois; "Substituir tudo" roda na thread principal; a última busca fica só na memória; na aparência escura, a borda fracionária de uma seleção difere em até 3 níveis da referência de pixels (anterior à D3, não corrigido).
+
 ## Requisitos obrigatórios em aberto (ADR 0003)
 
 Situação depois do bloco 2: R1 e R2 estão implementados na exibição somente leitura (segmentação de linhas longas e rolagem horizontal). Os critérios que dependem de cursor, tecla e método de entrada, e R3 a R6, ficam para o bloco de edição. Todos são condição para concluir a superfície de texto.
@@ -115,7 +123,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 4: D1 e D2 aprovadas em 2026-11-23, na branch `bloco-4-documentos`, sem integração em `main`. D3 (busca e substituição) autorizada e em andamento**, sem expressões regulares; a D4 só começa depois da validação manual da D3.
+**Bloco 4: D1, D2 e D3 aprovadas em 2026-11-23, na branch `bloco-4-documentos`, sem integração em `main`. D4 (conveniências de edição) autorizada**; a integração em `main` só depois da validação manual da D4.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
