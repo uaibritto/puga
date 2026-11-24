@@ -1,4 +1,4 @@
-//! Fronteira Rust/Swift do Orka (ADR 0002), bloco 1.
+//! Fronteira Rust/Swift do Puga (ADR 0002), bloco 1.
 //!
 //! Só converte tipos entre `orka-core` e o Swift; nenhuma regra de negócio mora aqui.
 //! - APIs de grão grosso: abrir, informações, conteúdo, salvar.
@@ -705,7 +705,7 @@ impl CoreDocument {
         self.doc().leading_indentation()
     }
 
-    /// O arquivo em disco mudou fora do Orka? Só lê.
+    /// O arquivo em disco mudou fora do Puga? Só lê.
     pub fn disk_status(&self) -> DiskCheck {
         self.doc().disk_status().into()
     }

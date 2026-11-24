@@ -3,7 +3,7 @@
 //! Regras do bloco 1 (B2):
 //! - abrir nunca grava no arquivo; falhas não alteram nada;
 //! - sem normalização: BOM, fins de linha e ausência de quebra final são preservados;
-//! - salvar recusa se o arquivo mudou fora do Orka desde a abertura (comparação byte a
+//! - salvar recusa se o arquivo mudou fora do Puga desde a abertura (comparação byte a
 //!   byte com o instantâneo, não só tamanho e data);
 //! - temporário na mesma pasta → metadados → `F_FULLFSYNC` (ou `fsync` só se não
 //!   suportado) → troca atômica → `fsync` da pasta.
@@ -54,7 +54,7 @@ pub enum SaveStage {
 pub enum SaveError {
     /// Documento novo, ainda sem arquivo: só "Salvar como…" (bloco 4, D1).
     Untitled,
-    /// O arquivo mudou fora do Orka desde a abertura (ou o último salvamento).
+    /// O arquivo mudou fora do Puga desde a abertura (ou o último salvamento).
     ExternallyModified { reason: String },
     PermissionDenied { stage: SaveStage },
     Io { stage: SaveStage, message: String },
@@ -99,12 +99,12 @@ pub(crate) struct DiskState {
     pub(crate) size: u64,
 }
 
-/// O arquivo em disco ainda é o que o Orka abriu ou salvou por último? (bloco 4, D2)
+/// O arquivo em disco ainda é o que o Puga abriu ou salvou por último? (bloco 4, D2)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiskStatus {
     /// Mesmo arquivo, mesmos bytes (ou documento sem arquivo).
     Unchanged,
-    /// Alterado ou substituído fora do Orka.
+    /// Alterado ou substituído fora do Puga.
     Modified { reason: String },
     /// Apagado ou movido.
     Missing,
@@ -116,7 +116,7 @@ pub struct Document {
     /// Caminho real (symlinks resolvidos): é nele que o conteúdo é gravado.
     target: PathBuf,
     pub(crate) rope: Rope,
-    /// Conteúdo que está no disco segundo o Orka (abertura ou último salvamento).
+    /// Conteúdo que está no disco segundo o Puga (abertura ou último salvamento).
     pub(crate) snapshot: Rope,
     /// O disco tem BOM antes de `snapshot`? (Igual a `bom`, exceto depois de
     /// "Manter minha versão" sobre um arquivo alterado por fora.)
@@ -126,7 +126,7 @@ pub struct Document {
     /// Hash do conteúdo em disco (BOM + `snapshot`), calculado na primeira cópia de
     /// recuperação, em segundo plano, e renovado a cada abertura ou salvamento (D2).
     pub(crate) saved_hash: Arc<OnceLock<u64>>,
-    /// O disco não confere com o que o Orka sabe dele, por um motivo já conhecido (a
+    /// O disco não confere com o que o Puga sabe dele, por um motivo já conhecido (a
     /// cópia recuperada é mais nova que o arquivo): salvar recusa até "Salvar como…"
     /// ou "Manter minha versão" (D2).
     pub(crate) disk_note: Option<String>,
@@ -397,7 +397,7 @@ impl Document {
         Ok(SaveReport { durability, note })
     }
 
-    /// O arquivo em disco ainda é o que o Orka abriu ou salvou por último?
+    /// O arquivo em disco ainda é o que o Puga abriu ou salvou por último?
     /// Compara identidade, tamanho e todos os bytes com o instantâneo.
     pub fn verify_unchanged(&self) -> Result<(), SaveError> {
         if self.untitled {
@@ -459,7 +459,7 @@ impl Document {
         Ok(())
     }
 
-    /// "Manter minha versão" (D2): o arquivo mudou fora do Orka e o usuário escolheu
+    /// "Manter minha versão" (D2): o arquivo mudou fora do Puga e o usuário escolheu
     /// manter o texto do editor. Passa a considerar o conteúdo atual do disco como o
     /// conhecido, para que o próximo salvamento grave por cima dessa alteração externa
     /// por escolha explícita. Não grava nada; o texto e o histórico não mudam, e o

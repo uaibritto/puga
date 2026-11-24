@@ -44,7 +44,7 @@ func pump() {
     for _ in 0..<3 { RunLoop.main.run(until: Date().addingTimeInterval(0.001)) }
 }
 
-/// Tempos do último quadro: desenho (custo do Orka) e desenho + envio ao servidor de
+/// Tempos do último quadro: desenho (custo do Puga) e desenho + envio ao servidor de
 /// janelas (`CATransaction.flush`).
 nonisolated(unsafe) var lastDraw: TimeInterval = 0
 

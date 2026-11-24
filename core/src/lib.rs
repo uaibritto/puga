@@ -1,4 +1,4 @@
-//! Núcleo do Orka (bloco 1): documento com abrir e salvar seguros.
+//! Núcleo do Puga (bloco 1): documento com abrir e salvar seguros.
 //!
 //! O texto vive numa rope `crop` (ADR 0001), encapsulada neste crate.
 

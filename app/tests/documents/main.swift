@@ -149,7 +149,7 @@ check(delegate.controllers.count == 2 && Set(delegate.controllers.compactMap { $
 let plist = NSDictionary(contentsOfFile: "app/Info.plist")
 let types = (plist?["CFBundleDocumentTypes"] as? [[String: Any]])?.first
 check((types?["LSItemContentTypes"] as? [String])?.contains("public.text") == true && types?["CFBundleTypeRole"] as? String == "Editor" && types?["LSHandlerRank"] as? String == "Alternate",
-      "Info.plist: o Orka se oferece para texto (Editor, alternativa, sem tomar o padrão)")
+      "Info.plist: o Puga se oferece para texto (Editor, alternativa, sem tomar o padrão)")
 closeAll()
 
 // ───── 6. Arrastar arquivos para a janela ─────

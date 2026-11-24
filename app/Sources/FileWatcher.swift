@@ -1,9 +1,9 @@
-// Observa o arquivo de um documento para perceber alterações feitas fora do Orka
+// Observa o arquivo de um documento para perceber alterações feitas fora do Puga
 // (bloco 4, D2). Eventos do kernel (kqueue, via DispatchSource) no arquivo e na pasta:
 // gravação no lugar, troca atômica (outro editor grava um temporário e renomeia),
 // remoção. Os eventos só disparam uma verificação; quem decide é a comparação do núcleo
 // (identidade, tamanho e bytes), então eventos repetidos ou do próprio salvamento do
-// Orka não têm efeito. Só lê metadados; não abre o arquivo para escrita.
+// Puga não têm efeito. Só lê metadados; não abre o arquivo para escrita.
 
 import Foundation
 

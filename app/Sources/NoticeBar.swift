@@ -1,5 +1,5 @@
 // Faixa de aviso no topo da janela do documento (bloco 4, D2): texto recuperado após
-// falha e arquivo alterado ou apagado fora do Orka. Uma mensagem e até dois botões.
+// falha e arquivo alterado ou apagado fora do Puga. Uma mensagem e até dois botões.
 
 import AppKit
 
