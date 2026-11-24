@@ -85,6 +85,76 @@ do {
     wc2.window?.close()
 }
 
+// ───── 1b. Pelo caminho real da janela (validação manual da D4) ─────
+// Janela inativa (como ao voltar de outro app): o primeiro clique posiciona o cursor e
+// o Return chega como evento de teclado (keyDown → interpretKeyEvents → insertNewline).
+@MainActor
+func click(_ wc: DocumentWindowController, line: Int, column: Int? = nil) {
+    let vp = wc.textView.viewport
+    let doc = vp.document!
+    let x: CGFloat
+    if let column {
+        let start = doc.lineStartByte(line)
+        x = vp.caretRect(at: start + column).minX + 1
+    } else {
+        x = vp.bounds.maxX - 20 // bem à direita do fim da linha
+    }
+    let y = CGFloat(line) * vp.lineHeight + vp.lineHeight / 2 - vp.frame.minY
+    let p = vp.convert(NSPoint(x: x, y: y), to: nil)
+    for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        wc.window!.sendEvent(NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                windowNumber: wc.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+    }
+    pump()
+}
+@MainActor
+func key(_ wc: DocumentWindowController, _ code: UInt16, _ chars: String) {
+    wc.window!.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: wc.window!.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!)
+    pump()
+}
+let cr = String(UnicodeScalar(13))
+do {
+    let original = "fn exemplo() {\n    let a = 1;\n    if a > 0 {\n        println!(\"ação 🙂\");\n    }\n}\n"
+    let (wc, vp) = open("real-espacos.rs", original)
+    vp.applySelection(.caret(0))
+    wc.window?.orderBack(nil)
+    check(!(wc.window?.isKeyWindow ?? true) && vp.acceptsFirstMouse(for: nil), "janela inativa: o texto aceita o primeiro clique")
+    click(wc, line: 2)
+    let endOfIf = byte(vp, "if a > 0 {") + "if a > 0 {".utf8.count
+    check(vp.document!.selection == .caret(endOfIf), "o primeiro clique numa janela inativa leva o cursor ao fim da linha clicada")
+    key(wc, 36, cr)
+    check(contents(vp) == "fn exemplo() {\n    let a = 1;\n    if a > 0 {\n    \n        println!(\"ação 🙂\");\n    }\n}\n" && vp.document!.selection == .caret(endOfIf + 5),
+          "Return de verdade (4 espaços): a nova linha começa com os 4 espaços e o cursor fica depois deles")
+    key(wc, 7, "x")
+    check(contents(vp).contains("if a > 0 {\n    x\n"), "o que se digita em seguida entra depois da indentação")
+    vp.undo(nil); vp.undo(nil)
+    check(contents(vp) == original, "⌘Z: tira o x; outro ⌘Z tira a quebra e a indentação juntas")
+    click(wc, line: 1, column: 2)
+    key(wc, 36, cr)
+    check(contents(vp).hasPrefix("fn exemplo() {\n  \n    let a"), "Return com o cursor no meio da indentação (clique na coluna 3): repete só até o cursor")
+    vp.undo(nil)
+    wc.window?.close()
+
+    let (wt, vt) = open("real-tabs.c", "int a() {\n\tif (x) {\n\t\ty();\n\t}\n}\n")
+    wt.window?.orderBack(nil)
+    click(wt, line: 2)
+    key(wt, 36, cr)
+    check(contents(vt) == "int a() {\n\tif (x) {\n\t\ty();\n\t\t\n\t}\n}\n", "Return de verdade com tabs: repete os dois tabs")
+    vt.undo(nil)
+    check(contents(vt) == "int a() {\n\tif (x) {\n\t\ty();\n\t}\n}\n", "⌘Z: original")
+    wt.window?.close()
+
+    let (wr, vr) = open("real-crlf.txt", "a {\r\n  b\r\n}\r\n")
+    wr.window?.orderBack(nil)
+    click(wr, line: 1)
+    key(wr, 36, cr)
+    check(contents(vr) == "a {\r\n  b\r\n  \r\n}\r\n", "Return de verdade com CRLF: quebra CRLF e indentação repetida")
+    vr.undo(nil)
+    check(contents(vr) == "a {\r\n  b\r\n}\r\n", "⌘Z: original")
+    wr.window?.close()
+}
+
 // ───── 2. Tab e ⇧Tab em bloco, no estilo detectado ─────
 let fourSpaces = "fn a() {\n    um();\n    if x {\n        dois();\n    }\n\n    três();\n}\n"
 do {

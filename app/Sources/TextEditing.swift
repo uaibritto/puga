@@ -354,6 +354,11 @@ extension TextViewport {
 
     override var acceptsFirstResponder: Bool { document != nil }
 
+    /// Um clique numa janela inativa já posiciona o cursor, como no NSTextView: sem isso,
+    /// o primeiro clique só ativava a janela e o cursor ficava onde estava (o Enter
+    /// seguinte quebrava a linha errada; validação manual da D4).
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { document != nil }
+
     override func becomeFirstResponder() -> Bool {
         defer { restartBlink(); needsDisplay = true }
         return true
