@@ -489,5 +489,34 @@ let bJob = wDoc.syntaxRequestBytes(viewportStart: mid, viewportEnd: mid + 100, r
 bg.sync { wOut = wWorker.process(job: bJob) }
 check(wOut != nil && wDoc.acceptSyntax(outcome: wOut!) && quads(wDoc.syntaxRuns(line: 80_000, from: 0, to: 3)) == [[80_000, 0, 3, 2]], "B6 pedido por bytes e segmento de linha no modo janela")
 
+// Bloco 7 (N2): símbolos do documento pela fronteira, pela fila de fundo.
+let sDoc7 = CoreDocument.newUntitled()
+let sText7 = "struct Ponto { x: f64 }\nimpl Ponto {\n    fn ação(&self) {}\n}\nmod m { pub fn f() {} }\n"
+_ = try! sDoc7.replaceSelection(text: sText7)
+let sWorker7 = sDoc7.enableSyntax(fileName: "a.rs")!
+let sLen7 = UInt64(sText7.utf8.count)
+let sJob7 = sDoc7.symbolsRequest(viewportStart: 0, viewportEnd: sLen7, rangeStart: 0, rangeEnd: sLen7)!
+var sOut7: SyntaxOutcome?
+bg.sync { sOut7 = sWorker7.process(job: sJob7) }
+check(sOut7 != nil && sOut7!.symbolsRequested() && sOut7!.symbols() != nil, "B7 pedido de símbolos: resultado com a lista")
+let sList7 = sOut7!.symbols()!
+let sFields7 = Int(symbolEntryFields())
+let sVals7: [UInt64] = sList7.entries.withUnsafeBytes { raw in stride(from: 0, to: raw.count, by: 8).map { raw.loadUnaligned(fromByteOffset: $0, as: UInt64.self).littleEndian } }
+let sCount7 = sVals7.count / sFields7
+let sLabels7 = Array(sList7.labels.utf8)
+func sLabel7(_ i: Int) -> String {
+    let o = Int(sVals7[i * sFields7 + 6]), n = Int(sVals7[i * sFields7 + 7])
+    return String(decoding: sLabels7[o..<(o + n)], as: UTF8.self)
+}
+check(sCount7 == 5 && (0..<sCount7).map(sLabel7) == ["Ponto", "impl Ponto", "ação", "m", "f"], "B7 rótulos em ordem (\((0..<sCount7).map(sLabel7)))")
+check((0..<sCount7).map { sVals7[$0 * sFields7] } == [3, 10, 2, 8, 1] && (0..<sCount7).map { sVals7[$0 * sFields7 + 1] } == [0, 0, 1, 0, 1], "B7 tipos e níveis")
+let sNameStart7 = Int(sVals7[2 * sFields7 + 4]), sNameEnd7 = Int(sVals7[2 * sFields7 + 5])
+check(String(decoding: Array(sText7.utf8)[sNameStart7..<sNameEnd7], as: UTF8.self) == "ação", "B7 posição do nome em bytes")
+check(sDoc7.acceptSyntax(outcome: sOut7!), "B7 o pedido de símbolos também atualiza o destaque")
+let sCommon7 = sDoc7.syntaxRequestBytes(viewportStart: 0, viewportEnd: sLen7, rangeStart: 0, rangeEnd: sLen7)!
+var sOut7b: SyntaxOutcome?
+bg.sync { sOut7b = sWorker7.process(job: sCommon7) }
+check(sOut7b != nil && !sOut7b!.symbolsRequested() && sOut7b!.symbols() == nil, "B7 pedido comum não traz símbolos")
+
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

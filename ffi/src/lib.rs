@@ -904,6 +904,38 @@ pub struct SyntaxOutcome {
     retry_after_millis: Option<u64>,
     parse_micros: u64,
     query_micros: u64,
+    symbols_requested: bool,
+    symbols: Option<SymbolList>,
+    symbols_micros: u64,
+}
+
+/// Campos de cada símbolo em `SymbolList::entries` (`u64` little-endian): tipo,
+/// nível, início e fim da definição, início e fim do nome (bytes do documento), e
+/// início e tamanho do rótulo em `labels` (bytes UTF-8).
+#[uniffi::export]
+pub fn symbol_entry_fields() -> u32 {
+    8
+}
+
+/// Símbolos do documento (bloco 7), empacotados (ADR 0002): um registro só, com os
+/// campos numéricos em bytes e os rótulos concatenados.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SymbolList {
+    pub entries: Vec<u8>,
+    pub labels: String,
+}
+
+fn pack_symbols(symbols: &[orka_core::symbols::Symbol]) -> SymbolList {
+    let mut entries = Vec::with_capacity(symbols.len() * 64);
+    let mut labels = String::new();
+    for s in symbols {
+        let fields = [s.kind as u64, s.depth as u64, s.range.start as u64, s.range.end as u64, s.name_range.start as u64, s.name_range.end as u64, labels.len() as u64, s.label.len() as u64];
+        for f in fields {
+            entries.extend_from_slice(&f.to_le_bytes());
+        }
+        labels.push_str(&s.label);
+    }
+    SymbolList { entries, labels }
 }
 
 #[uniffi::export]
@@ -926,6 +958,19 @@ impl SyntaxOutcome {
     pub fn query_micros(&self) -> u64 {
         self.query_micros
     }
+    /// Este resultado responde a um pedido de símbolos.
+    pub fn symbols_requested(&self) -> bool {
+        self.symbols_requested
+    }
+    /// Símbolos do documento, na revisão deste resultado; `None` fora do modo
+    /// completo (a lista seria parcial) ou quando não foram pedidos.
+    pub fn symbols(&self) -> Option<SymbolList> {
+        self.symbols.clone()
+    }
+    /// Tempo da extração dos símbolos, em microssegundos (instrumentação).
+    pub fn symbols_micros(&self) -> u64 {
+        self.symbols_micros
+    }
 }
 
 /// Parser e árvore de um documento. Use só de uma fila de segundo plano, em série:
@@ -940,8 +985,12 @@ impl SyntaxWorker {
     /// Processa um pedido. `None`: agrupado ou cancelado (há um pedido mais novo).
     pub fn process(&self, job: Arc<SyntaxJob>) -> Option<Arc<SyntaxOutcome>> {
         let mut h = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let r = h.process(&job.inner)?;
+        let mut r = h.process(&job.inner)?;
+        let symbols = r.symbols.take().map(|s| pack_symbols(&s));
         Some(Arc::new(SyntaxOutcome {
+            symbols_requested: r.symbols_requested,
+            symbols,
+            symbols_micros: r.symbols_time.as_micros() as u64,
             revision: r.revision,
             mode: r.mode.into(),
             retry_after_millis: r.retry_after.map(|d| d.as_millis() as u64),
@@ -986,6 +1035,12 @@ impl CoreDocument {
     /// Pedido com o viewport e o trecho a destacar em bytes (segmentos de linhas longas).
     pub fn syntax_request_bytes(&self, viewport_start: u64, viewport_end: u64, range_start: u64, range_end: u64) -> Option<Arc<SyntaxJob>> {
         self.doc().syntax_request_bytes(viewport_start as usize..viewport_end as usize, range_start as usize..range_end as usize).map(|inner| Arc::new(SyntaxJob { inner }))
+    }
+
+    /// Pedido de destaque que também pede os símbolos do documento (bloco 7). Nunca é
+    /// agrupado nem cancelado pelo trabalhador.
+    pub fn symbols_request(&self, viewport_start: u64, viewport_end: u64, range_start: u64, range_end: u64) -> Option<Arc<SyntaxJob>> {
+        self.doc().symbols_request(viewport_start as usize..viewport_end as usize, range_start as usize..range_end as usize).map(|inner| Arc::new(SyntaxJob { inner }))
     }
 
     /// Aceita um resultado (só se for o mais novo; deslocado pelas edições feitas
