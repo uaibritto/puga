@@ -778,7 +778,7 @@ fn agrupamento_e_cancelamento() {
 }
 
 fn manual(seq: u64, revision: u64, range: std::ops::Range<usize>, spans: Vec<StyleSpan>, has_error: bool) -> SyntaxResult {
-    SyntaxResult { revision, seq, viewport: range.clone(), range, spans, mode: HighlightMode::Complete, window: None, viewport_clipped: false, has_error, retry_after: None, parse_time: Duration::ZERO, query_time: Duration::ZERO }
+    SyntaxResult { revision, seq, viewport: range.clone(), range, spans, mode: HighlightMode::Complete, window: None, viewport_clipped: false, has_error, retry_after: None, parse_time: Duration::ZERO, query_time: Duration::ZERO, symbols: None, symbols_requested: false, symbols_time: Duration::ZERO }
 }
 
 #[test]
