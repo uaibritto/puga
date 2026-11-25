@@ -5,7 +5,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 - **Atualizado em:** 2026-11-24
 - **Nome:** o projeto passou a se chamar **Puga** (antes Orka) em 2026-11-24, antes do primeiro envio ao repositório remoto. Mudaram a identidade e a apresentação: nome exibido do app e do pacote (`Puga.app`, executável `Puga`), textos da interface e documentação ativa. Ficaram com o nome antigo, por compatibilidade: o identificador do pacote `dev.orka.Orka` (e os que derivam dele: pasta de recuperação `dev.orka.Orka/Recovery.noindex`, `dev.orka.document`, filas `dev.orka.*`), os crates e módulos `orka-core`/`orka-ffi`/`orka_ffi`, o formato das cópias de recuperação (`ORKAREC`, `.orkarec`), o prefixo dos temporários de salvamento, nomes técnicos dos testes (`ORKA_*`, pastas temporárias), os ADRs, a avaliação de viabilidade, as evidências em `docs/benchmarks`, o código de `poc/`, a PoC-5 e o histórico Git.
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1 a 5 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70` e `691ad7d`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5). R1 e R3 pendentes; R4 não concluído; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1 a 5 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70` e `691ad7d`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5). **Bloco 6 (destaque de sintaxe para Rust) encerrado na branch `bloco-6-sintaxe`, aguardando autorização para integrar.** R1 e R3 pendentes; R4 aprovado no bloco 6 (ainda fora de `main`); verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -42,7 +42,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
 | 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
-| 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). S1 e o complemento do S1 aprovados pelo fundador; **S2 (integração visual e R4) concluído, com as verificações refeitas depois da restauração do cache do Cargo; aguardando a avaliação do fundador para encerrar o bloco**; ver abaixo |
+| 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). **Encerrado pelo fundador em 2026-11-25, na branch `bloco-6-sintaxe` (não integrado).** S1 `628417c`, complemento do S1 `a8bbfc3`, S2 `3f76cea` + `f4c7bba`: aprovados; validação manual aprovada (aparências, composição, arquivo grande); paleta aceita provisoriamente. Integração em `main` aguarda autorização; ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -204,7 +204,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Regressões:** núcleo 87 (72 + 15 de sintaxe; diferencial com 917 comparações sem diferença; entradas aleatórias e mutadas: 19.981 em 3 minutos, pior parse 344 ms em compilação de depuração), fronteira 110, superfície de texto 42, acessibilidade 45, proteção do trabalho 51, busca 38, conveniências 67, linhas 28; clippy sem avisos; nenhum símbolo de rede. Edição: 129 de 132, as mesmas 3 cenas de pixels com seleção do registro da L1. **Documentos: 39 de 40** — "abrir um arquivo já aberto traz a janela dele para a frente" falha de forma repetida **também com o código de `main`** (cópia limpa de `main` compilada à parte, no mesmo ambiente): é a ordem das janelas no ambiente atual, não regressão; o critério não foi alterado. Digitação, p99: 3,44 e 3,58 ms (1 e 100 MiB) e 7,95 e 7,83 ms (linha de 100 mil caracteres), na mesma faixa de `main` (o app ainda não liga o destaque). Executável: 4,48 MB (S1: 4,46 MB; `main`: 1,91 MB). R1 e R3 continuam pendentes, com os critérios inalterados.
 - **Limitações:** a janela perde o contexto de fora dela (ADR §5: um comentário ou string aberto antes da janela não é visto); a árvore da janela é refeita a cada pedido (reaproveitá-la é evolução do §7); a nova tentativa depende de o app mandar um pedido depois do tempo ocioso (temporizador no S2); a memória foi medida pela memória residente do processo, não pelo alocador do Tree-sitter; o orçamento continua por documento (§6).
 
-### Bloco 6, S2: integração visual com Core Text e R4 (2026-11-25, verificações concluídas; aguardando avaliação)
+### Bloco 6, S2: integração visual com Core Text e R4 (2026-11-25, aprovado pelo fundador)
 
 - **Autorização:** S2 aprovado pelo fundador em 2026-11-24, depois do complemento do S1. Sem temas, outras linguagens nem funções fora do escopo; nenhum ADR alterado.
 - **Decisão do fundador (2026-11-24) — limite de 1 MiB de viewport no modo janela:** aceito como proteção de memória e desempenho, com a condição de não haver perda silenciosa de destaque em conteúdo visível. **Comportamento adotado:** só no modo janela (arquivos acima de cerca de 4,1 MiB). O app passa como viewport a faixa de bytes realmente visível; numa linha longa, só os segmentos visíveis (R1), então uma linha gigante sozinha não passa do limite. Se o visível ainda passar de 1 MiB (dezenas de linhas longas na tela ao mesmo tempo), a janela cobre o primeiro 1 MiB do viewport ± 32 KiB, e:
@@ -254,8 +254,13 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Validação manual pelo fundador (2026-11-25), parcial:**
   - **Destaque de sintaxe em arquivos `.rs`:** validado; funcionamento aparentemente correto.
   - **Cores:** a paleta e a escolha das cores não estão ideais, mas são aceitáveis neste momento. **Decisão do fundador:** não abrir agora uma etapa de refinamento visual. A paleta fica registrada como ponto a revisitar.
-  - **Ainda aguardando a confirmação do fundador:** os demais testes manuais (aparências clara e escura, composição em japonês dentro de string com confirmação e cancelamento, arquivo `.rs` acima de 4,1 MiB com o modo janela e o aviso na barra).
-- **Pendente:** a confirmação dos demais testes manuais e a aprovação para encerrar o bloco 6. Sem merge em `main` e sem envio ao GitHub até lá.
+- **Validação manual concluída e aprovada pelo fundador (2026-11-25):**
+  - aparências clara e escura: aprovadas;
+  - composição em japonês dentro de string: composição, confirmação e cancelamento aprovados (R4);
+  - arquivo `.rs` acima de 4,1 MiB: modo janela e aviso na barra de estado aprovados;
+  - destaque de sintaxe: aprovado;
+  - paleta: aceita provisoriamente, sem refinamento visual neste bloco.
+- **Bloco 6 encerrado pelo fundador (2026-11-25).** Integração em `main` e envio ao GitHub aguardam autorização.
 
 ### Bloco 4: nota sobre o histórico de commits
 
@@ -274,14 +279,14 @@ Situação depois do bloco 2: R1 e R2 estão implementados na exibição somente
 - Não aplicar a redução dos segmentos de 4 KiB nem o formato de 8 bits nas camadas.
 - Nenhuma nova rodada de otimização sem um gargalo novo, concreto e medido, e sem autorização.
 
-Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderização incremental existe (camadas por linha, ladrilhos, rolagem sem redesenho), mas a meta de p99 abaixo de 2 ms não foi atingida (ver o registro do E5 acima). R1 depende do mesmo orçamento e também não está concluído na linha de 100 mil caracteres. R5 aprovado no E6. R6 aprovado no E7. R4 fica para quando houver destaque de sintaxe (não concluído).
+Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderização incremental existe (camadas por linha, ladrilhos, rolagem sem redesenho), mas a meta de p99 abaixo de 2 ms não foi atingida (ver o registro do E5 acima). R1 depende do mesmo orçamento e também não está concluído na linha de 100 mil caracteres. R5 aprovado no E6. R6 aprovado no E7. R4 fica para quando houver destaque de sintaxe (não concluído). **Atualização (2026-11-25):** R4 aprovado no bloco 6 (S2), ainda na branch `bloco-6-sintaxe`.
 
 | ID | Requisito | Critério |
 | --- | --- | --- |
 | R1 | Segmentação de linhas muito longas | Linha de 100 mil caracteres dentro do orçamento de R3. **Pendente:** p99 da tecla de 7,2–7,6 ms na linha de 100 mil caracteres; primeira consulta de acessibilidade num trecho ainda não medido, cerca de 110 ms |
 | R2 | Rolagem horizontal ou quebra visual de linha | Cursor e janela de candidatos sempre junto ao cursor visível. **Implementado:** rolagem horizontal (bloco 2); cursor visível depois de editar e mover (E3) e `firstRect` junto ao texto marcado também em linha longa rolada (E6), cobertos por testes automatizados. Sem aprovação manual formal deste critério |
 | R3 | Renderização incremental | Tecla abaixo de 2 ms (p99). **Pendente:** p99 medido de 3,9 ms (1 e 100 MiB) e 7,2–7,4 ms (linha de 100 mil caracteres) |
-| R4 | Destaque preservado durante a composição | Sem perda de cor nem "piscar". **Implementado no bloco 6 (S2), com testes automatizados passando; aguardando a validação manual do fundador** (ver o registro do S2) |
+| R4 | Destaque preservado durante a composição | Sem perda de cor nem "piscar". **Aprovado no bloco 6 (S2):** testes automatizados e validação manual do fundador (composição, confirmação e cancelamento em japonês dentro de string) |
 | R5 | Segmentos e sublinhados do método de entrada | Conforme os atributos de `setMarkedText`. **Aprovado no E6** |
 | R6 | Acessibilidade preservada e validada | Bateria automática passando a cada mudança. **Aprovado no E7** (bateria de 45 testes; validação manual com o VoiceOver) |
 
@@ -300,12 +305,14 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 6 concluído na branch `bloco-6-sintaxe`.** Destaque em `.rs` validado manualmente pelo fundador (cores aceitáveis, sem refinamento visual agora); aguardando a confirmação dos demais testes manuais e a aprovação para encerrar. Sem merge em `main` e sem envio ao GitHub. Sem merge em `main` e sem envio ao GitHub.
+**Bloco 6 encerrado na branch `bloco-6-sintaxe`, aguardando autorização para integrar em `main`.** Sem merge e sem envio ao GitHub até lá.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
-- **R4:** não concluído (não há destaque de sintaxe).
+- **R4:** aprovado no bloco 6 (na branch `bloco-6-sintaxe`; passa a valer em `main` com a integração).
 - **Verificação no macOS 15:** pendente.
+- **Fuzzing guiado por cobertura das gramáticas:** pendente (ADR 0004, §8).
+- **Paleta de cores do destaque:** aceita provisoriamente; refinamento visual fica para depois.
 
 Outros pontos em aberto:
 - Validação manual do VoiceOver nos elementos novos do bloco 4: pendente.
