@@ -49,6 +49,8 @@ pub struct Symbol {
     pub range: Range<usize>,
     /// Trecho do nome (onde o cursor vai).
     pub name_range: Range<usize>,
+    /// Linha do nome (a partir de 0), como a numeração do editor.
+    pub line: u32,
 }
 
 /// Maior rótulo mostrado (caracteres); o resto vira "…".
@@ -142,7 +144,7 @@ fn impl_symbol(node: Node, rope: &Rope) -> Option<Symbol> {
         Some(tr) => format!("impl {} for {}", one_line(&text(rope, tr.byte_range())), one_line(&text(rope, ty.byte_range()))),
         None => format!("impl {}", one_line(&text(rope, ty.byte_range()))),
     };
-    Some(Symbol { kind: SymbolKind::Impl, depth: 0, label: one_line(&label), range: node.byte_range(), name_range: ty.byte_range() })
+    Some(Symbol { kind: SymbolKind::Impl, depth: 0, label: one_line(&label), range: node.byte_range(), name_range: ty.byte_range(), line: 0 })
 }
 
 /// Símbolos do documento, em ordem e com a hierarquia.
@@ -172,7 +174,7 @@ pub fn document_symbols(tree: &Tree, rope: &Rope, _language: SyntaxLanguage) -> 
                 break;
             }
             if !cursor.goto_parent() {
-                return finish(out);
+                return finish(out, rope);
             }
         }
     }
@@ -203,12 +205,13 @@ fn push_definition(out: &mut Vec<Symbol>, impls: &mut HashSet<(usize, usize)>, r
     }
     let label = one_line(&text(rope, name.byte_range()));
     if !label.is_empty() {
-        out.push(Symbol { kind, depth: 0, label, range: def.byte_range(), name_range: name.byte_range() });
+        out.push(Symbol { kind, depth: 0, label, range: def.byte_range(), name_range: name.byte_range(), line: 0 });
     }
 }
 
-/// Ordem do arquivo (um contêiner antes do que ele contém) e nível pela contenção.
-fn finish(mut out: Vec<Symbol>) -> Vec<Symbol> {
+/// Ordem do arquivo (um contêiner antes do que ele contém), nível pela contenção e
+/// linha do nome.
+fn finish(mut out: Vec<Symbol>, rope: &Rope) -> Vec<Symbol> {
     out.sort_by(|a, b| a.range.start.cmp(&b.range.start).then(b.range.end.cmp(&a.range.end)));
     let mut stack: Vec<usize> = Vec::new();
     for s in &mut out {
@@ -217,6 +220,7 @@ fn finish(mut out: Vec<Symbol>) -> Vec<Symbol> {
         }
         s.depth = stack.len() as u32;
         stack.push(s.range.end);
+        s.line = rope.line_of_byte(s.name_range.start.min(rope.byte_len())) as u32;
     }
     out
 }
@@ -251,5 +255,5 @@ pub fn document_symbols_by_query(tree: &Tree, rope: &Rope, language: SyntaxLangu
         }
         push_definition(&mut out, &mut impls, rope, def, name, kind);
     }
-    finish(out)
+    finish(out, rope)
 }

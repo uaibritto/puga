@@ -910,11 +910,11 @@ pub struct SyntaxOutcome {
 }
 
 /// Campos de cada símbolo em `SymbolList::entries` (`u64` little-endian): tipo,
-/// nível, início e fim da definição, início e fim do nome (bytes do documento), e
-/// início e tamanho do rótulo em `labels` (bytes UTF-8).
+/// nível, início e fim da definição, início e fim do nome (bytes do documento),
+/// início e tamanho do rótulo em `labels` (bytes UTF-8) e linha do nome (a partir de 0).
 #[uniffi::export]
 pub fn symbol_entry_fields() -> u32 {
-    8
+    9
 }
 
 /// Símbolos do documento (bloco 7), empacotados (ADR 0002): um registro só, com os
@@ -926,10 +926,10 @@ pub struct SymbolList {
 }
 
 fn pack_symbols(symbols: &[orka_core::symbols::Symbol]) -> SymbolList {
-    let mut entries = Vec::with_capacity(symbols.len() * 64);
+    let mut entries = Vec::with_capacity(symbols.len() * 72);
     let mut labels = String::new();
     for s in symbols {
-        let fields = [s.kind as u64, s.depth as u64, s.range.start as u64, s.range.end as u64, s.name_range.start as u64, s.name_range.end as u64, labels.len() as u64, s.label.len() as u64];
+        let fields = [s.kind as u64, s.depth as u64, s.range.start as u64, s.range.end as u64, s.name_range.start as u64, s.name_range.end as u64, labels.len() as u64, s.label.len() as u64, s.line as u64];
         for f in fields {
             entries.extend_from_slice(&f.to_le_bytes());
         }

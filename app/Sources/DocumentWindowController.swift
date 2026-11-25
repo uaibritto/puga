@@ -11,13 +11,15 @@ import AppKit
 
 @MainActor
 final class DocumentWindowController: NSWindowController, NSWindowDelegate {
-    private var editorDocument: EditorDocument?
+    private(set) var editorDocument: EditorDocument?
 
     let textView = TextScrollView(frame: .zero)
     private let infoLabel = NSTextField(labelWithString: "Nenhum arquivo aberto.")
     private let statusLabel = NSTextField(labelWithString: "")
     /// Linha, coluna e tamanho da seleção (D4).
     let positionLabel = NSTextField(labelWithString: "")
+    /// Apresenta o menu de símbolos (bloco 7; testes: recebe o menu em vez de abrir).
+    var symbolsMenuPresenter: ((SymbolsMenu) -> Void)?
     /// Aviso de destaque de sintaxe degradado (bloco 6; ADR 0004, §3). Vazio e
     /// escondido quando o destaque está completo ou não existe.
     let syntaxLabel = NSTextField(labelWithString: "")
@@ -501,6 +503,8 @@ extension DocumentWindowController: NSMenuItemValidation {
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)): hasDocument && !SearchController.lastOptions.text.isEmpty
         case #selector(useSelectionForFind(_:)): hasDocument && editorDocument?.selection.isEmpty == false
         case #selector(goToLine(_:)): hasDocument
+        // Bloco 7: só com destaque de sintaxe (arquivos .rs).
+        case #selector(showDocumentSymbols(_:)): hasDocument && textView.viewport.syntax != nil
         default: true
         }
     }
