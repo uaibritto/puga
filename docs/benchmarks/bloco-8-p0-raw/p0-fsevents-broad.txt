@@ -1,0 +1,4 @@
+pasta do usuário, por pasta, 30 s: 87 eventos em 44 entregas; MustScanSubDirs=0; maiores: Library=86 (oculta)=1
+pasta do usuário, por item, 30 s: 65 eventos em 39 entregas; MustScanSubDirs=0; maiores: Library=65
+/, por pasta, 30 s: 286 eventos em 68 entregas; MustScanSubDirs=0; maiores: Users=241 private=42 Library=3
+/, por item, 30 s: 48 eventos em 35 entregas; MustScanSubDirs=0; maiores: Users=42 private=6

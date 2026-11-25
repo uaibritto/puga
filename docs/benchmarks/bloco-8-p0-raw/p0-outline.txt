@@ -1,0 +1,17 @@
+memória (phys_footprint) com os modelos carregados, sem expandir: 48.3 MiB
+expandir pasta com 10 mil filhos: expandItem 44.19 ms + primeiro quadro 12.27 ms = 56.46 ms; linhas = 10003; células criadas até aqui = 27
+recolher (10 mil): 16.13 ms
+expandir pasta com 100 mil filhos: expandItem 88.60 ms + primeiro quadro 4.20 ms = 92.80 ms; linhas = 100003; células criadas até aqui = 30
+recolher (100 mil): 51.60 ms
+memória com 100 mil linhas expandidas: 72.4 MiB (+24.1)
+rolagem (300 passos de 3 linhas): p50 0.70 ms, p95 1.30 ms, máx 26.30 ms; células criadas = 34
+saltos (scrollRowToVisible): máx 5.91 ms
+selecionar a última linha e mostrá-la: 5.70 ms
+AXRows: 100003 linhas em 280.91 ms
+AXVisibleRows: 25 linhas em 0.18 ms
+contagem de AXRows (AXUIElementGetAttributeValueCount): 100003 em 0.01 ms
+AXSelectedRows: 1 em 0.02 ms
+linha selecionada: nível 1, filhos em 0.07 ms
+expandir tudo na árvore de 5 mil pastas (105213 linhas): 89.94 ms
+AXRows na árvore expandida: 105213 em 278.56 ms
+memória ao fim: 105.5 MiB

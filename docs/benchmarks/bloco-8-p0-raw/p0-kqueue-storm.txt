@@ -1,0 +1,4 @@
+enxurrada de 50 mil arquivos na pasta observada: operações 3.92 s; 84092 avisos em 84092 despertares; perdas possíveis: nenhuma (marcadores acumulam no kernel até a leitura)
+enxurrada de 50 mil arquivos numa subpasta não observada: operações 3.66 s; 0 avisos em 1 despertares; perdas possíveis: nenhuma (marcadores acumulam no kernel até a leitura)
+consumidor lento (5 s sem ler, 50 mil criações): 1 aviso(s): ["WRITE"]
+latência: 20 de 20; p50 0.33 ms, máx 0.79 ms

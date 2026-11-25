@@ -1,0 +1,4 @@
+== imagem de disco exFAT de 64 MB (hdiutil, -nobrowse), pasta observada por kqueue
+ejetar sem forçar, com descritor O_EVTONLY aberto: "disk4" ejected.
+aviso recebido pelo kqueue: REVOKE
+descritor comum (O_RDONLY) aberto: detach falha com código 16, "couldn't unmount ... Recurso ocupado"

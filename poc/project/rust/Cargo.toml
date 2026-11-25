@@ -1,0 +1,17 @@
+[package]
+name = "p0-listing"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "UNLICENSED"
+
+# Bloco 8, P0: código descartável de medição (sem dependências).
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"

@@ -6,3 +6,4 @@ poc/ffi/swift/uniffi/generated/
 poc/ffi/swift/swift-bridge/generated/
 poc/render/build/
 poc/render/swift/generated/
+poc/project/build/

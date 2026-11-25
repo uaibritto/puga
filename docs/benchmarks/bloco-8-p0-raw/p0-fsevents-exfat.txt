@@ -1,0 +1,3 @@
+criar: 2 eventos ["[Modified,File] fileID=33", "[Created,InodeMeta,Xattr,File] fileID=18446744073709551575"]
+renomear: 4 eventos ["[Modified,File] fileID=34", "[InodeMeta,Xattr,File] fileID=18446744073709551571", "[Created,InodeMeta,Renamed,Xattr,File] fileID=18446744073709551575", "[Renamed,File] fileID=18446744073709551575"]
+apagar: 1 eventos ["[Removed,InodeMeta,Xattr,File] fileID=18446744073709551571"]

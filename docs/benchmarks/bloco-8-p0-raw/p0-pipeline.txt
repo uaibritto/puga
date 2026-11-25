@@ -1,0 +1,4 @@
+== caminho completo para expandir uma pasta (Rust → bytes → Swift → ordem do Finder)
+flat10k: mediana    23.22 ms  mín    23.09  máx    24.24  [10000]
+leaf11: mediana     0.06 ms  mín     0.06  máx     0.06  [20]
+flat: mediana   527.84 ms  mín   525.97  máx   606.50  [100000]

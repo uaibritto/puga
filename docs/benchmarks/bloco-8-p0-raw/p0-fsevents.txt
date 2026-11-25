@@ -1,0 +1,84 @@
+
+── criar arquivo  (2 eventos)
+   +   11.7 ms  $FSE/root/doc.txt.sb-e03b7d24-I8rudZ  [Created,Renamed,Xattr,File]  fileID=18143131 docID=–
+   +   11.7 ms  $FSE/root/doc.txt  [Renamed,Modified,File]  fileID=18143131 docID=–
+   inode=18143131 docID=–
+
+── modificar no lugar  (1 eventos)
+   +    8.3 ms  $FSE/root/doc.txt  [Renamed,Modified,File]  fileID=18143131 docID=–
+
+── salvamento atômico como o Puga (temporário + rename)  (4 eventos)
+   +   10.0 ms  $FSE/root/.orka-save-1234.tmp.sb-e03b7d24-F2Bxl7  [Created,Renamed,Xattr,File]  fileID=18143136 docID=–
+   +   10.0 ms  $FSE/root/.orka-save-1234.tmp  [Renamed,Modified,File]  fileID=18143136 docID=–
+   +   10.0 ms  $FSE/root/doc.txt  [Renamed,File]  fileID=18143136 docID=–
+   +   10.0 ms  $FSE/root/doc.txt  [Renamed,Modified,File]  fileID=18143131 docID=–
+   inode antes=18143131 depois=18143136; docID antes=– depois=–
+
+── salvamento atômico do Foundation (Data.write .atomic)  (3 eventos)
+   +   11.4 ms  $FSE/root/doc.txt.sb-e03b7d24-NeXjN9  [Created,Renamed,Xattr,File]  fileID=18143137 docID=–
+   +   11.4 ms  $FSE/root/doc.txt  [Renamed,File]  fileID=18143136 docID=–
+   +   11.4 ms  $FSE/root/doc.txt  [Renamed,Modified,Owner,File]  fileID=18143137 docID=–
+   inode antes=18143136 depois=18143137; docID antes=– depois=–
+
+── renomear na mesma pasta  (2 eventos)
+   +   10.4 ms  $FSE/root/doc.txt  [Renamed,Modified,Owner,File]  fileID=18143137 docID=–
+   +   10.4 ms  $FSE/root/novo.txt  [Renamed,File]  fileID=18143137 docID=–
+
+── mover para subpasta  (2 eventos)
+   +   11.1 ms  $FSE/root/novo.txt  [Renamed,File]  fileID=18143137 docID=–
+   +   11.1 ms  $FSE/root/sub/novo.txt  [Renamed,File]  fileID=18143137 docID=–
+
+── trocar só maiúsculas (novo.txt → Novo.txt)  (2 eventos)
+   +   11.1 ms  $FSE/root/sub/novo.txt  [Renamed,File]  fileID=18143137 docID=–
+   +   11.1 ms  $FSE/root/sub/Novo.txt  [Renamed,File]  fileID=18143137 docID=–
+
+── criar nome em NFD (a + acento combinante)  (2 eventos)
+   +   12.3 ms  $FSE/root/árvore.md.sb-e03b7d24-9BZZOL  [Created,Renamed,Xattr,File]  fileID=18143145 docID=–
+   +   12.3 ms  $FSE/root/árvore.md  [Renamed,File]  fileID=18143145 docID=–
+
+── apagar arquivo  (1 eventos)
+   +   11.6 ms  $FSE/root/sub/Novo.txt  [Removed,Renamed,File]  fileID=18143137 docID=–
+
+── criar pasta com conteúdo  (4 eventos)
+   +   11.3 ms  $FSE/root/pasta  [Created,Xattr,Dir]  fileID=18143146 docID=–
+   +   11.3 ms  $FSE/root/pasta/interna  [Created,Xattr,Dir]  fileID=18143147 docID=–
+   +   11.3 ms  $FSE/root/pasta/interna/x.rs.sb-e03b7d24-fbjlmD  [Created,Renamed,Xattr,File]  fileID=18143148 docID=–
+   +   11.3 ms  $FSE/root/pasta/interna/x.rs  [Renamed,File]  fileID=18143148 docID=–
+
+── renomear pasta com conteúdo  (2 eventos)
+   +   12.6 ms  $FSE/root/pasta  [Created,Renamed,Xattr,Dir]  fileID=18143146 docID=–
+   +   12.6 ms  $FSE/root/pasta2  [Renamed,Dir]  fileID=18143146 docID=–
+
+── apagar pasta com conteúdo  (3 eventos)
+   +   12.3 ms  $FSE/root/pasta2/interna/x.rs  [Removed,File]  fileID=18143148 docID=–
+   +   12.3 ms  $FSE/root/pasta2/interna  [Removed,Dir]  fileID=18143147 docID=–
+   +   12.3 ms  $FSE/root/pasta2  [Removed,Renamed,Dir]  fileID=18143146 docID=–
+
+── link simbólico para fora  (1 eventos)
+   +   12.5 ms  $FSE/root/fora  [Created,Xattr,Link]  fileID=18143149 docID=–
+
+── enxurrada: criar e apagar 50 mil arquivos (por item, consumidor normal): operações 4.98 s, até ficar quieto 6.09 s; 98584 eventos em 3356 entregas; MustScanSubDirs=58; perdas (User/KernelDropped)=58
+   $FSE/root [MustScanSubDirs,UserDropped]
+   $FSE/root [MustScanSubDirs,UserDropped]
+   $FSE/root [MustScanSubDirs,UserDropped]
+   $FSE/root [MustScanSubDirs,UserDropped]
+
+── enxurrada com consumidor lento (5 s parado na primeira entrega): operações 4.85 s, até ficar quieto 6.25 s; 626 eventos em 23 entregas; MustScanSubDirs=1; perdas (User/KernelDropped)=1
+   $FSE/root [MustScanSubDirs,UserDropped]
+   $FSE/root [MustScanSubDirs,UserDropped]
+
+── enxurrada, fluxo por pasta (sem FileEvents): 5.96 s; 100002 eventos em 3398 entregas; caminhos distintos: 2
+
+latência (latency=0.00 s, NoDefer): 20 de 20 recebidos; p50 12.3 ms, máx 13.4 ms
+
+latência (latency=0.05 s, NoDefer): 20 de 20 recebidos; p50 12.8 ms, máx 13.6 ms
+
+latência (latency=0.30 s, NoDefer): 20 de 20 recebidos; p50 142.1 ms, máx 150.6 ms
+
+── raiz renomeada: $FSE/root [RootChanged] id=0
+
+── raiz renomeada: $FSE/root [Renamed,Dir] id=51206822
+── raiz apagada (já renomeada): 0 eventos []
+── pasta recriada no mesmo caminho: ["$FSE/root [RootChanged]", "$FSE/root [Created,Xattr,Dir]"]
+
+fim

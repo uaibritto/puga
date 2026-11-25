@@ -1,0 +1,2 @@
+enxurrada de 50 mil arquivos na pasta observada: operações 3.79 s; 70 avisos em 70 despertares; perdas possíveis: nenhuma (marcadores acumulam no kernel até a leitura)
+enxurrada de 50 mil arquivos numa subpasta não observada: operações 3.64 s; 0 avisos em 1 despertares; perdas possíveis: nenhuma (marcadores acumulam no kernel até a leitura)

@@ -1,0 +1,20 @@
+== pasta com 100 mil entradas ($P0/flat)
+readdir (nome, tipo, inode)        mediana    47.99 ms  mín    47.87  máx    50.39  [100000]
+openat + fdopendir/readdir         mediana    42.02 ms  mín    41.81  máx    42.13  [100000]
+readdir + lstat                    mediana   198.34 ms  mín   196.74  máx   203.32  [100000]
+getattrlistbulk buf   16 KiB      mediana   100.36 ms  mín   100.08  máx   100.81  [100000]
+getattrlistbulk buf   64 KiB      mediana    99.45 ms  mín    99.19  máx   100.00  [100000]
+getattrlistbulk buf  256 KiB      mediana    99.24 ms  mín    98.73  máx    99.58  [100000]
+getattrlistbulk só nome/tipo/id    mediana    91.17 ms  mín    90.72  máx    91.55  [100000]
+getattrlistbulk + empacotar        mediana   100.96 ms  mín    99.88  máx   102.15  [4078894 bytes]
+getattrlistbulk + ordenar bytes    mediana   107.48 ms  mín   107.24  máx   108.09
+== percurso completo: 100 mil arquivos em 5 mil pastas ($P0/tree)
+read_dir por caminho               mediana   120.51 ms  mín   120.12  máx   148.35  [pastas, entradas, erros = (5211, 105210, 0)]
+getattrlistbulk por descritor      mediana   269.50 ms  mín   268.79  máx   274.43  [pastas, entradas, erros = (5211, 105210, 0)]
+uma pasta de 20 entradas (bulk)    mediana     0.04 ms  mín     0.04  máx     0.04  [20]
+== árvore real (~/Developer/orka)
+read_dir por caminho               mediana    85.14 ms  mín    84.74  máx    85.71  [(3006, 83221, 0)]
+getattrlistbulk por descritor      mediana   219.52 ms  mín   218.67  máx   224.79  [(3006, 83221, 0)]
+== árvore real (~/.rustup)
+read_dir por caminho               mediana    68.00 ms  mín    67.68  máx    68.30  [(2475, 72317, 0)]
+getattrlistbulk por descritor      mediana   211.97 ms  mín   210.26  máx   212.64  [(2475, 72317, 0)]

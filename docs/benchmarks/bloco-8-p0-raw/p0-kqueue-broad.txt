@@ -1,0 +1,2 @@
+pasta do usuário, só ela observada (raiz expandida), 30 s: 0 avisos em 0 despertares; nenhum caminho recebido; pastas observadas: 1
+/ observada (raiz expandida), 30 s: 0 avisos

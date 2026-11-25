@@ -1,0 +1,6 @@
+por item , latency 0.05: ops 4.87 s; 100002 eventos em  3396 entregas; perdas=0; caminhos distintos=50001
+por item , latency 0.30: ops 5.08 s; 100003 eventos em  3398 entregas; perdas=0; caminhos distintos=50001
+por item , latency 1.00: ops 4.81 s;  90084 eventos em  3125 entregas; perdas=84; caminhos distintos=50002
+por pasta, latency 0.05: ops 4.26 s;  85491 eventos em  2937 entregas; perdas=115; caminhos distintos=3
+por pasta, latency 0.30: ops 4.47 s;  87850 eventos em  3059 entregas; perdas=96; caminhos distintos=3
+por pasta, latency 1.00: ops 4.62 s;  90286 eventos em  3122 entregas; perdas=81; caminhos distintos=3

@@ -1,0 +1,13 @@
+== pasta com 100 mil entradas
+FileManager só nomes (atPath)      mediana   200.31 ms  mín   199.72  máx   203.78  [100000]
+FileManager URLs + tipo            mediana   518.86 ms  mín   516.43  máx   522.73  [100000]
+Rust bulk → bytes → [Entry] Swift  mediana   101.58 ms  mín   101.17  máx   105.70  [100000]
+ordenar 100 mil (localizedStandard) mediana   915.52 ms  mín   909.19  máx   917.07
+posições diferentes entre ordem do Finder e ordem de bytes: 99996 de 100000
+exemplo Finder: _8.lock | _18.lock | _28.lock | _38.lock | _48.lock | _58.lock
+exemplo bytes:  .oculto_10004 | .oculto_10014 | .oculto_10024 | .oculto_10034 | .oculto_1004 | .oculto_10044
+ordenar 200 nomes                  mediana     1.27 ms  mín     1.26  máx     1.32
+== percurso completo (FileManager.enumerator)
+p0/tree: mediana   560.66 ms  mín   558.82  máx   561.13  [pastas, entradas = (5211, 105210)]
+Developer/orka: mediana   455.55 ms  mín   454.47  máx   475.79  [pastas, entradas = (3002, 83184)]
+britto/.rustup: mediana   412.76 ms  mín   411.95  máx   415.95  [pastas, entradas = (2475, 72317)]

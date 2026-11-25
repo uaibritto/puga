@@ -2,7 +2,7 @@
 
 Fotografia curta do que está decidido, do que está em andamento e do que bloqueia o próximo passo. Detalhes ficam nos documentos referenciados.
 
-- **Atualizado em:** 2026-11-24
+- **Atualizado em:** 2026-11-25
 - **Nome:** o projeto passou a se chamar **Puga** (antes Orka) em 2026-11-24, antes do primeiro envio ao repositório remoto. Mudaram a identidade e a apresentação: nome exibido do app e do pacote (`Puga.app`, executável `Puga`), textos da interface e documentação ativa. Ficaram com o nome antigo, por compatibilidade: o identificador do pacote `dev.orka.Orka` (e os que derivam dele: pasta de recuperação `dev.orka.Orka/Recovery.noindex`, `dev.orka.document`, filas `dev.orka.*`), os crates e módulos `orka-core`/`orka-ffi`/`orka_ffi`, o formato das cópias de recuperação (`ORKAREC`, `.orkarec`), o prefixo dos temporários de salvamento, nomes técnicos dos testes (`ORKA_*`, pastas temporárias), os ADRs, a avaliação de viabilidade, as evidências em `docs/benchmarks`, o código de `poc/`, a PoC-5 e o histórico Git.
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
 - **Fase:** 1 — Esqueleto. **Blocos 1 a 7 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70`, `691ad7d`, `357598a` e `7305ea7`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5); destaque de sintaxe para Rust (bloco 6); símbolos do documento (bloco 7). R1 e R3 pendentes; R4 aprovado no bloco 6; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
@@ -44,6 +44,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
 | 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). **Integrado em `main` (`357598a`), autorizado pelo fundador em 2026-11-25.** Encerrado pelo fundador em 2026-11-25. S1 `628417c`, complemento do S1 `a8bbfc3`, S2 `3f76cea` + `f4c7bba`: aprovados; validação manual aprovada (aparências, composição, arquivo grande); paleta aceita provisoriamente. Ver abaixo |
 | 7 | Símbolos do documento (Rust): Editar > Símbolos do documento… (⌃6) | **Integrado em `main` (`7305ea7`), autorizado pelo fundador em 2026-11-25.** N1 `05ebd7f`, N2 `05e4281`, N3 `5cba3c1`, N4 `71d2642`. Ver abaixo |
+| 8 | Projeto, parte 1: abrir pasta e explorador somente leitura (P0–P5) | **Escopo aprovado pelo fundador em 2026-11-25** (diretrizes 1–6). P0 concluída na branch `bloco-8-projeto`. **D1–D8 aprovadas** (D4 e D7 com ajustes), requisitos RB1–RB6 definidos, **T1–T7 decididas** (T7 com ajuste; T3: kqueue nas pastas amplas e FSEvents nos projetos comuns, teto de 1.024 descritores) e detalhes da seção 7 aprovados (tempo limite ajustado); falta confirmar o texto final do ADR e autorizar o commit; P1 não iniciada ([ADR 0006, em consolidação](docs/decisions/0006-project-explorer.md); [medições](docs/benchmarks/bloco-8-p0.md)). Ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -308,7 +309,59 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 
 - **Integração:** autorizada pelo fundador. Merge `--no-ff` `7305ea7`, com os 4 commits da branch preservados (`05ebd7f`, `05e4281`, `5cba3c1`, `71d2642`). O conteúdo de `main` depois do merge é idêntico ao da branch; nenhum ADR, dependência ou `Cargo.lock` alterado.
 - **Verificações em `main` depois do merge:** clippy com `-D warnings` sem avisos (workspace e fronteira com a feature de testes); núcleo 97 de 97; Puga.app compilado sem avisos, assinatura válida, `Info.plist` válido, executável de 4,58 MB, nenhum símbolo de rede; fronteira 116; símbolos 21; destaque (S2) 37; superfície de texto 42; edição 132; acessibilidade 45; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51; `git fsck` sem erros (só objetos órfãos inofensivos).
-- **Envio:** **não** enviado ao GitHub (sem autorização de push). `origin/main` continua em `006e7ad`.
+- **Envio:** enviado ao GitHub depois, com autorização do fundador; `origin/main` em `1c99d55`.
+
+### Bloco 8, P0: medições e ADR 0006 em proposta (2026-11-25)
+
+- **Escopo aprovado pelo fundador:** abrir pasta como projeto; explorador nativo somente leitura; arquitetura atual; privacidade (sem rede, telemetria, execução ou persistência desnecessária); arquivos abertos sozinhos como hoje; etapas P0–P5. **As decisões D1–D8 não foram aprovadas junto**: aguardam confirmação, uma a uma.
+- **Entregas da P0:** [ADR 0006 (proposta)](docs/decisions/0006-project-explorer.md) com D1–D8 e as decisões técnicas T1–T7; [relatório](docs/benchmarks/bloco-8-p0.md) e resultados brutos; código descartável em `poc/project/` (sem dependências; testes da listagem 6 de 6, clippy sem avisos). Nenhum código de produção, ADR aceito ou dependência alterado.
+- **Principais números (Mac de referência, macOS 26.7.3, cache quente):** listar 100 mil entradas: Rust por descritor 42 ms, `FileManager` 200–519 ms; ordem do Finder (só no Swift) em 100 mil nomes: 216 ms (`NSArray`) a 915 ms; expandir 10 mil: ~23 ms em segundo plano + ~58 ms na thread principal; `NSOutlineView` com 100 mil linhas: rolagem p95 1,3 ms, +25 MiB; `AXRows` completo em 100 mil linhas: ~0,28 s; FSEvents com `NoDefer`: ~13 ms; enxurrada de 50 mil arquivos: 85–100 mil eventos, com perdas (`UserDropped`) mesmo com consumidor rápido, por item e por pasta.
+- **Riscos registrados:** perdas do FSEvents em enxurradas; marcadores acumulados; `docID` nunca atribuído; raiz apagada depois de movida sem evento; custo da ordem do Finder em pastas enormes; `AXRows` completo; nomes NFC/NFD iguais no `String` do Swift.
+- **Não medido (vira ponto de parada nas etapas P3–P5):** cache frio, exFAT e rede, macOS 15, VoiceOver real, pedidos de acesso do macOS, abas nativas por projeto, digitação durante enxurrada.
+- **Decisões do fundador sobre a P0 (2026-11-25):**
+  - **Aprovadas sem alteração:** D1, D2, D3, D5, D6, D8.
+  - **D4, com ajuste:** ocultos visíveis; `.git` e `.DS_Store` fora da navegação normal, visíveis sob pedido; nunca modificar nem excluir ocultos automaticamente.
+  - **D7, com ajuste:** `~`, `~/Developer` e `/` podem ser abertas como pastas amplas, com estas condições:
+    - abrir não concede confiança;
+    - sem indexação nem busca recursiva automática;
+    - observação limitada ao necessário para as pastas expandidas;
+    - links simbólicos não atravessados automaticamente;
+    - permissões e pedidos de acesso do macOS respeitados;
+    - limites de recursos e fechar a raiz a qualquer momento;
+    - a filtragem de eventos não é garantia absoluta de privacidade.
+
+    A filtragem está documentada no ADR 0006, seção 5.
+  - **Requisitos obrigatórios RB1–RB6:**
+    - RB1: o FSEvents não é fonte da verdade; perdas provocam reconciliação;
+    - RB2: VoiceOver com pastas muito grandes validado na P3;
+    - RB3: enxurradas não afetam a digitação nem a responsividade;
+    - RB4: nomes identificados pelos bytes originais;
+    - RB5: nada obsoleto apresentado como atual;
+    - RB6: falhas nunca aparecem como pastas vazias.
+  - **T1–T7 (segunda rodada, 2026-11-25):**
+    - aprovadas T1, T2, T4, T5, T6 e T7;
+    - T7 com ajuste: ~10 atualizações por segundo é referência de agrupamento, não limite rígido; mudanças importantes não esperam;
+    - **T3 aprovada só provisoriamente**, até a comparação com o T3-K (kqueue por pasta expandida).
+  - **Seção 7 do ADR:** aprovados "Mostrar itens escondidos" (⇧⌘., por janela, sem persistir), o painel Abrir com pastas, "Fechar projeto", pastas antes dos arquivos e o limiar de 300 ms para "verificando". **Tempo de 5 s ajustado:** detecta lentidão ("Demorando…"), não abandona a listagem; permite nova tentativa; nunca mostra resultado parcial como completo, nem demora ou falha como pasta vazia.
+  - **Complemento da P0, T3-K** (relatório, seção 7):
+    - kqueue recebe **0 avisos e nenhum caminho** na pasta do usuário e em `/` ociosas, contra 65–87 e 48–286 caminhos do FSEvents;
+    - nenhuma perda por construção;
+    - detecta a raiz apagada depois de movida;
+    - 70 despertares numa enxurrada de 50 mil arquivos, com leitura a cada 50 ms;
+    - latência 0,33 ms;
+    - `O_EVTONLY` não impede ejetar;
+    - custo: um descritor por pasta expandida (o limite de um app é 256; a tabela do sistema, 30.720, é compartilhada).
+
+    **Recomendação: kqueue nas pastas amplas e FSEvents nos projetos comuns** (ADR 0006, seção 6.1).
+  - **Decisão da T3 (fundador, 2026-11-25):** kqueue por pasta expandida nas pastas amplas e FSEvents nos projetos comuns, com **teto inicial de 1.024 descritores no app inteiro**. Condições:
+    - ao atingir o teto, nenhum observador novo aberto em silêncio;
+    - a pasta afetada fica "possivelmente desatualizada", com a ação "Atualizar";
+    - nada desatualizado apresentado como atual;
+    - encerramento correto e liberação dos descritores;
+    - reconciliação centralizada no núcleo.
+
+    Registrada no ADR 0006, seção 6.2.
+- **Documentação:** ADR 0006 consolidado (status "proposta em consolidação"). `WORKSPACE.md` e `WORKSPACE-consolidacao.md` receberam nota de situação: decisões tomadas, pontos superados e PoC-W substituída pela P0 na parte 1. Os dois passam a ser versionados com o ADR, para que as referências dele não fiquem quebradas.
 
 ### Bloco 4: nota sobre o histórico de commits
 
@@ -353,7 +406,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 7 (símbolos do documento) integrado em `main` (`7305ea7`), ainda não enviado ao GitHub.** Aguardando decisão do fundador sobre o envio e os próximos passos.
+**Bloco 8 (projeto, parte 1): P0 concluída e decisões de produto aprovadas.** Todas as decisões do [ADR 0006](docs/decisions/0006-project-explorer.md) estão tomadas. Aguardando a confirmação do texto final, a autorização do commit do Bloco 8 (P0) e a decisão separada sobre `coordination/README.md`, `coordination/ownership.md` e `docs/engineering/plan-poc-4-5.md`. A P1 (núcleo) só começa depois dessa confirmação.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).

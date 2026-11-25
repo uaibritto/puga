@@ -1,0 +1,7 @@
+pastas disponíveis: 5210
+RLIMIT_NOFILE atual: soft 1048576, hard ilimitado
+com soft 256 (padrão de app aberto pelo Finder): 252 pastas observadas antes de falhar (errno 24: Too many open files)
+limite elevado para 10240
+observar   100 pastas: 100 registradas em 1.2 ms (11.6 µs cada); memória do processo +0.05 MiB; fechar todas 0.0 ms
+observar  1000 pastas: 1000 registradas em 16.4 ms (16.4 µs cada); memória do processo +0.08 MiB; fechar todas 0.5 ms
+observar  5000 pastas: 5000 registradas em 81.1 ms (16.2 µs cada); memória do processo +0.27 MiB; fechar todas 3.2 ms

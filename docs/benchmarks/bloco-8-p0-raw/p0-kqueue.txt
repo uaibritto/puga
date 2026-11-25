@@ -1,0 +1,18 @@
+── criar arquivo (open O_CREAT): root [WRITE] +0.0 ms
+── modificar conteúdo no lugar: NENHUM aviso
+── salvamento atômico (temporário + rename): root [WRITE] +0.0 ms; root [WRITE] +0.0 ms
+── renomear na mesma pasta: root [WRITE] +0.0 ms
+── mover para subpasta observada: root [WRITE] +0.0 ms; sub [WRITE] +0.0 ms
+── trocar só maiúsculas: sub [WRITE] +0.0 ms
+── criar nome NFD: root [WRITE] +0.0 ms
+── apagar arquivo: sub [WRITE] +0.0 ms
+── chmod de arquivo: NENHUM aviso
+── chmod de pasta observada (sub): sub [ATTRIB] +0.0 ms
+── mudança dentro de pasta NÃO observada (fechada/funda): NENHUM aviso
+── criar pasta: root [WRITE,LINK] +0.0 ms
+── link simbólico para fora: root [WRITE] +0.0 ms
+── renomear pasta observada (sub → sub2): root [WRITE] +0.0 ms; sub [RENAME] +0.0 ms
+── apagar pasta observada (sub2): sub [DELETE,LINK] +0.0 ms; root [WRITE,LINK] +0.0 ms
+── renomear a raiz: root [RENAME] +0.0 ms
+── apagar a raiz já movida: root [WRITE,LINK] +0.0 ms; root [WRITE] +0.0 ms; root [WRITE] +0.0 ms; root [WRITE,LINK] +0.0 ms; root [DELETE,LINK] +0.0 ms
+── recriar pasta no caminho original da raiz: NENHUM aviso

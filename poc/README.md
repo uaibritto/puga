@@ -9,6 +9,7 @@ Cada PoC responde a uma pergunta e termina com um relatório em `docs/benchmarks
 | `buffer/` | PoC-3 | Qual estrutura de armazenamento de texto usar no núcleo? | `docs/benchmarks/poc-3-buffer.md` |
 | `ffi/` | PoC-2 | Como o Swift conversa com o núcleo Rust? | `docs/benchmarks/poc-2-ffi.md` |
 | `render/` | PoC-1 | Core Text com viewport próprio ou TextKit 2? | `docs/benchmarks/poc-1-rendering.md` |
+| `project/` | Bloco 8, P0 | Listar no Rust ou no Swift? Ordem do Finder, `NSOutlineView` com 100 mil linhas, FSEvents × kqueue por pasta | `docs/benchmarks/bloco-8-p0.md` |
 
 ## Executar a PoC-3
 
@@ -29,4 +30,10 @@ poc/ffi/build-and-run.sh
 
 ```bash
 poc/render/build.sh --run    # abre janelas na tela durante as medições
+```
+
+## Executar a P0 do bloco 8
+
+```bash
+poc/project/run.sh /caminho/para/pasta-de-trabalho   # cria ~300 mil arquivos vazios; abre uma janela
 ```

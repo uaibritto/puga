@@ -1,0 +1,6 @@
+Swift String + localizedStandardCompare :    771.6 ms
+[NSString] + localizedStandardCompare   :    612.3 ms
+[NSString] + CFStringCompareWithOptionsAndLocale:    512.9 ms
+NSArray sortedArray(using: localizedStandardCompare:):    216.1 ms
+iguais à referência: a=true b=true c=true
+locale: pt_BR
