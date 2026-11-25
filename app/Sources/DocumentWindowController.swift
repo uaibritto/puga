@@ -18,6 +18,9 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     private let statusLabel = NSTextField(labelWithString: "")
     /// Linha, coluna e tamanho da seleção (D4).
     let positionLabel = NSTextField(labelWithString: "")
+    /// Aviso de destaque de sintaxe degradado (bloco 6; ADR 0004, §3). Vazio e
+    /// escondido quando o destaque está completo ou não existe.
+    let syntaxLabel = NSTextField(labelWithString: "")
     private var pendingPosition: DispatchWorkItem?
     private let saveButton = NSButton(title: "Salvar", target: nil, action: nil)
     /// Faixa de aviso (recuperado, alterado ou apagado fora do Puga).
@@ -136,6 +139,7 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         closingConfirmed = false
         untitledName = nil
         textView.show(doc)
+        configureSyntax()
         textView.viewport.onChange = { [weak self] in self?.documentChanged() }
         textView.viewport.onSelectionChange = { [weak self] in self?.schedulePositionUpdate() }
         window?.makeFirstResponder(textView.viewport)
@@ -145,6 +149,26 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         searchController?.documentReplaced()
         documentChanged()
         if !doc.isModified { statusLabel.stringValue = "Aberto sem alterações." }
+    }
+
+    /// Liga o destaque de sintaxe pelo nome do arquivo (bloco 6) e mostra o aviso
+    /// quando o destaque está degradado.
+    private func configureSyntax() {
+        guard let doc = editorDocument else { return }
+        let viewport = textView.viewport
+        let name = doc.isUntitled ? "" : doc.info.name
+        if viewport.syntax == nil || viewport.syntaxFileName != name {
+            viewport.syntaxFileName = name
+            viewport.configureSyntax(fileName: name)
+        }
+        viewport.syntax?.onModeChange = { [weak self] in self?.refreshSyntaxNotice() }
+        refreshSyntaxNotice()
+    }
+
+    func refreshSyntaxNotice() {
+        let text = textView.viewport.syntax?.degradedNotice ?? ""
+        if syntaxLabel.stringValue != text { syntaxLabel.stringValue = text }
+        syntaxLabel.isHidden = text.isEmpty
     }
 
     /// Documento restaurado de uma cópia de recuperação (D2): continua não salvo, com a
@@ -282,6 +306,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         do {
             report(try doc.saveAs(url: url))
             untitledName = nil
+            // Outra extensão: liga ou desliga o destaque.
+            configureSyntax()
             if notice != nil { show(nil) }
             restartWatcher()
             onSavedAs?(URL(fileURLWithPath: doc.info.path))
@@ -344,7 +370,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         positionLabel.textColor = .secondaryLabelColor
         positionLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         positionLabel.setAccessibilityLabel("Posição do cursor")
-        let bar = NSStackView(views: [infoLabel, statusLabel, positionLabel, openButton, saveButton])
+        syntaxLabel.textColor = .secondaryLabelColor
+        syntaxLabel.lineBreakMode = .byTruncatingTail
+        syntaxLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        syntaxLabel.isHidden = true
+        let bar = NSStackView(views: [infoLabel, statusLabel, syntaxLabel, positionLabel, openButton, saveButton])
         bar.orientation = .horizontal
         bar.spacing = 12
         bar.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)

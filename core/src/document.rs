@@ -143,6 +143,9 @@ pub struct Document {
     /// Destaque de sintaxe (bloco 6, ADR 0004): edições pendentes e estilos exibidos.
     /// `None`: destaque desligado para este documento.
     pub(crate) syntax: Option<Box<crate::syntax::SyntaxTracking>>,
+    /// Último número de pedido de destaque emitido antes de desligar (religar continua
+    /// a numeração: resultados antigos nunca são aceitos).
+    pub(crate) syntax_seq_base: u64,
 }
 
 fn open_error(e: io::Error) -> OpenError {
@@ -204,6 +207,7 @@ impl Document {
             disk_note: None,
             endings: std::cell::Cell::new(None),
             syntax: None,
+            syntax_seq_base: 0,
             untitled: false,
             edit: crate::edit::EditState::default(),
         })
@@ -223,6 +227,7 @@ impl Document {
             disk_note: None,
             endings: std::cell::Cell::new(Some(text::LineStats::default())),
             syntax: None,
+            syntax_seq_base: 0,
             untitled: true,
             edit: crate::edit::EditState::default(),
         }

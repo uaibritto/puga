@@ -153,12 +153,40 @@ extension TextViewport {
     /// Peças da linha da composição: a peça composta no lugar da original e as
     /// seguintes deslocadas.
     func compositionPieces(_ pieces: [LineLayer.Piece], _ g: CompositionGeometry) -> [LineLayer.Piece] {
-        if g.pieceX == 0 && pieces.count == 1 && pieces[0].x == 0 { return [.init(line: g.piece, x: 0)] }
+        let marked = composition?.length16 ?? 0
+        if g.pieceX == 0 && pieces.count == 1 && pieces[0].x == 0 {
+            return [.init(line: g.piece, x: 0, styles: Self.stylesAroundComposition(pieces[0].styles, at: g.insertU16, length: marked))]
+        }
         return pieces.map { p in
             if p.x < g.pieceX { return p }
-            if p.x == g.pieceX { return .init(line: g.piece, x: g.pieceX) }
-            return .init(line: p.line, x: p.x + g.delta)
+            if p.x == g.pieceX { return .init(line: g.piece, x: g.pieceX, styles: Self.stylesAroundComposition(p.styles, at: g.insertU16, length: marked)) }
+            return .init(line: p.line, x: p.x + g.delta, styles: p.styles)
         }
+    }
+
+    /// Estilos da peça com o texto marcado inserido em `at` (R4): o texto antes continua
+    /// igual; o depois é deslocado; o texto marcado herda o estilo do trecho em que entra
+    /// (dentro dele, ou colado ao fim dele), como a digitação no núcleo. Nenhuma cor some
+    /// durante a composição.
+    static func stylesAroundComposition(_ styles: StyleRuns, at: Int, length: Int) -> StyleRuns {
+        guard length > 0, !styles.isEmpty else { return styles }
+        var out: StyleRuns = []
+        out.reserveCapacity(styles.count)
+        var i = 0
+        while i + 2 < styles.count {
+            let s = Int(styles[i]), n = Int(styles[i + 1]), st = styles[i + 2]
+            let e = s + n
+            if e < at {
+                out += [UInt32(s), UInt32(n), st]
+            } else if s >= at {
+                out += [UInt32(s + length), UInt32(n), st]
+            } else {
+                // Contém o ponto de inserção, ou termina nele: estende sobre o marcado.
+                out += [UInt32(s), UInt32(n + length), st]
+            }
+            i += 3
+        }
+        return out
     }
 
     // MARK: Coordenadas virtuais (documento + texto marcado)

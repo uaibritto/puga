@@ -42,7 +42,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
 | 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
-| 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). S1 e o complemento do S1 (modo janela, proteção por latência, histerese e proteção destrutiva no viewport) concluídos, aguardando avaliação do fundador antes do S2; ver abaixo |
+| 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). S1 e o complemento do S1 aprovados pelo fundador; **S2 (integração visual e R4) implementado e em validação**, com pendências de verificação causadas pela perda do cache do Cargo; ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -137,7 +137,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Integração:** merge `--no-ff` `691ad7d`, com os 4 commits da branch preservados (`4575c11`, `59997ce`, `2cd4ed3`, `5e843df`).
 - **Pendência de ambiente registrada:** na bateria de edição, 3 cenas de pixels com seleção falham igualmente com o código anterior ao bloco depois que um segundo monitor mudou o tamanho da janela de teste (borda fracionária da seleção); o critério de 1 nível não foi alterado.
 
-### Bloco 6, S1: destaque de sintaxe no núcleo e na fronteira (2026-11-24, aguardando avaliação)
+### Bloco 6, S1: destaque de sintaxe no núcleo e na fronteira (2026-11-24, aprovado pelo fundador com o complemento)
 
 - **Escopo aprovado:** destaque de sintaxe só para Rust; S1 = núcleo, integração incremental do Tree-sitter e estilos expostos pela fronteira; S2 = integração visual com Core Text e R4. Sem temas, outras linguagens, dobramento ou outras funções. Nenhum ADR alterado.
 - **Dependências (exatas, do cache local, compilação `--offline`):** `tree-sitter` =0.27.2 e `tree-sitter-rust` =0.24.2 (MIT, com arquivo de licença). Transitivas que entram no binário: `tree-sitter-language` (MIT), `streaming-iterator`, `regex`, `regex-automata`, `regex-syntax` (MIT OR Apache-2.0), `aho-corasick` (Unlicense OR MIT), `memchr` (já presente). Só de compilação: `cc`, `find-msvc-tools`, `shlex` (MIT OR Apache-2.0); `foldhash` (Zlib). Todas permissivas (D18). **Nota:** `regex` entra só como dependência interna do Tree-sitter (predicados das consultas, como `#match?`); o Puga continua sem busca por expressões regulares.
@@ -165,7 +165,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
   - Digitação no app: p99 tecla → desenho 3,84 e 3,88 ms (1 e 100 MiB) e 7,83 e 7,78 ms (linha de 100 mil caracteres, fim e meio), na mesma faixa de `main` neste ambiente (4,3–4,6 ms e 7,7–8,6 ms) (o app ainda não liga o destaque; a comparação com o destaque ligado fica para o S2).
 - **Regressões:** núcleo 83 (72 + 11 novos), fronteira 107, superfície de texto 42, acessibilidade 45, documentos 40, proteção do trabalho 51, busca 38, conveniências 67, linhas 28; clippy sem avisos; nenhum símbolo de rede. Edição: 129 de 132, as mesmas 3 cenas de pixels com seleção que falham igualmente com `main` neste ambiente (ver o registro da L1). R1 e R3 continuam pendentes, com os critérios inalterados.
 
-### Bloco 6, S1: complemento (2026-11-24, aprovado para implementação pelo fundador; aguardando avaliação)
+### Bloco 6, S1: complemento (2026-11-24, aprovado pelo fundador)
 
 - **Motivo:** o fundador apontou que o modo janela e a proteção por latência, previstos no ADR 0004 (§2.5, §2.6 e §4), faltavam na primeira entrega do S1. A comparação com o texto do ADR achou também dois desvios: a histerese (o S1 só saía do modo completo acima de 110% do limite) e a medida da proteção destrutiva (no trecho pedido, e não no viewport). Nenhum ADR nem critério foi alterado.
 - **Decisão do fundador (2026-11-24):** o intervalo da nova tentativa do modo completo volta ao valor inicial (2 s) depois de 60 s seguidos no modo completo. O ADR 0004 não define esse ponto; a decisão fica registrada aqui, como parâmetro operacional (`retry_reset_after`), sem alterar o ADR.
@@ -204,6 +204,51 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Regressões:** núcleo 87 (72 + 15 de sintaxe; diferencial com 917 comparações sem diferença; entradas aleatórias e mutadas: 19.981 em 3 minutos, pior parse 344 ms em compilação de depuração), fronteira 110, superfície de texto 42, acessibilidade 45, proteção do trabalho 51, busca 38, conveniências 67, linhas 28; clippy sem avisos; nenhum símbolo de rede. Edição: 129 de 132, as mesmas 3 cenas de pixels com seleção do registro da L1. **Documentos: 39 de 40** — "abrir um arquivo já aberto traz a janela dele para a frente" falha de forma repetida **também com o código de `main`** (cópia limpa de `main` compilada à parte, no mesmo ambiente): é a ordem das janelas no ambiente atual, não regressão; o critério não foi alterado. Digitação, p99: 3,44 e 3,58 ms (1 e 100 MiB) e 7,95 e 7,83 ms (linha de 100 mil caracteres), na mesma faixa de `main` (o app ainda não liga o destaque). Executável: 4,48 MB (S1: 4,46 MB; `main`: 1,91 MB). R1 e R3 continuam pendentes, com os critérios inalterados.
 - **Limitações:** a janela perde o contexto de fora dela (ADR §5: um comentário ou string aberto antes da janela não é visto); a árvore da janela é refeita a cada pedido (reaproveitá-la é evolução do §7); a nova tentativa depende de o app mandar um pedido depois do tempo ocioso (temporizador no S2); a memória foi medida pela memória residente do processo, não pelo alocador do Tree-sitter; o orçamento continua por documento (§6).
 
+### Bloco 6, S2: integração visual com Core Text e R4 (2026-11-25, em validação; aguardando avaliação)
+
+- **Autorização:** S2 aprovado pelo fundador em 2026-11-24, depois do complemento do S1. Sem temas, outras linguagens nem funções fora do escopo; nenhum ADR alterado.
+- **Decisão do fundador (2026-11-24) — limite de 1 MiB de viewport no modo janela:** aceito como proteção de memória e desempenho, com a condição de não haver perda silenciosa de destaque em conteúdo visível. **Comportamento adotado:** só no modo janela (arquivos acima de cerca de 4,1 MiB). O app passa como viewport a faixa de bytes realmente visível; numa linha longa, só os segmentos visíveis (R1), então uma linha gigante sozinha não passa do limite. Se o visível ainda passar de 1 MiB (dezenas de linhas longas na tela ao mesmo tempo), a janela cobre o primeiro 1 MiB do viewport ± 32 KiB, e:
+  - o resultado vem marcado como parcial, e a barra de estado mostra "Destaque parcial: linhas visíveis longas demais";
+  - os estilos já exibidos no resto do trecho pedido ficam, deslocados pelas edições: nada some por não ter sido coberto (sem esses estilos anteriores, o resto fica na cor do texto, com o aviso);
+  - ao voltar a um viewport menor, o aviso some.
+  - **Consequências:** num arquivo grande com muitas linhas longas visíveis, a parte de baixo da tela pode ficar com cores antigas ou sem cor, sempre com o aviso. No modo completo (até 4,1 MiB), o limite não se aplica.
+- **Implementação:**
+  - **Cores por trecho (`TextLayers.swift`):** a `CTLine` continua composta sem cor. Cada ladrilho divide os glifos pela categoria de estilo (índice UTF-16 de cada glifo) e pinta cada grupo com a cor da categoria. A posição dos glifos não muda com as cores: cursor, seleção, ladrilhos e linhas longas ficam iguais. Os estilos entram no plano da linha, então um resultado novo só redesenha os ladrilhos cujas cores mudaram.
+  - **Agendamento (`TextSyntax.swift`):** cada edição e cada mudança da área visível pedem um destaque; pedidos do mesmo ciclo viram um só; o parse roda numa fila serial de fundo; o resultado volta à thread principal, que o entrega ao núcleo e redesenha. O temporizador da nova tentativa do modo completo é armado quando o núcleo informa a janela por latência, e qualquer pedido novo o reinicia.
+  - **R4 (`TextComposition.swift`):** durante a composição, a peça com o texto marcado usa os estilos da linha deslocados (antes igual, depois deslocado, o texto marcado herda o estilo do trecho em que entra). Nada é pedido ao núcleo durante a composição (o documento não muda). Ao confirmar, o núcleo desloca os estilos da mesma forma até o resultado novo.
+  - **Cores:** tabela fixa categoria → cor, com variantes clara e escura (não é um tema configurável), contraste de pelo menos 4,5:1 sobre o fundo do texto nas duas aparências (o pior caso medido está nos testes).
+  - **Aviso de modo (ADR 0004, §3):** a barra de estado mostra quando o destaque está na janela (arquivo grande ou análise lenta), desligado (arquivo grande demais ou texto não reconhecido) ou parcial.
+  - **Liga e desliga pelo nome:** abrir ou "Salvar como…" com `.rs` liga; outra extensão desliga; documento novo sem nome não tem destaque. Religar descarta resultados de pedidos anteriores (a numeração continua).
+  - **Núcleo:** `viewport_clipped` no resultado e `highlight_partial()`; `disable_syntax()`; na feature `fault-injection` (só testes), `enable_syntax_with_budget` para injetar o orçamento.
+- **Testes (bateria nova, `app/tests/run-syntax-tests.sh`, 37 de 37):**
+  - **Pixels contra referência independente** (um contexto, `CTLineDraw` de linhas compostas com a cor de cada trecho como atributo, estilos pedidos ao núcleo), tolerância de 1 nível, com controle sem cores: aparência clara, aparência escura, depois de rolar, e a linha de 100 mil caracteres rolada até o meio (segmentos). Achado no caminho: a primeira versão da referência herdava a cor do trecho anterior nos trechos "cor do contexto"; a tela estava certa.
+  - **R4:** composição japonesa dentro de uma string, quadro a quadro, sem esperar resultado; confirmação; três teclas digitadas: em 14 quadros, nenhuma categoria perdeu glifos (palavras-chave, números e comentário iguais; a string cresce com o texto). Nenhum pedido sai durante a composição. A tela durante a composição é igual à tela do texto confirmado e destacado, menos os sublinhados (abaixo da linha de base). Cancelar mantém as cores.
+  - **Transições durante a digitação** (orçamento injetado): completo → janela → desligado digitando, com aviso em cada etapa; nenhum quadro sem cor nos modos completo e janela; desfazer até o original fica desligado pela histerese (abaixo de 128 MiB, acima de 90%); encolher abaixo de 90% volta ao completo, sem aviso. Latência: 5 reparses lentos → janela, aviso e temporizador; antes do tempo ocioso continua; depois, o temporizador faz a nova tentativa e volta ao completo; digitando a cada 100 ms, a tentativa espera. **Limite real de 4,1 MiB:** passar do limite digitando leva à janela, com cores e aviso; voltar logo abaixo continua na janela (histerese).
+  - Paleta com variantes claras e escuras; Salvar como `.txt` desliga, `.rs` liga; `.txt` sem cores; documento novo sem destaque.
+  - **Núcleo (novos):** destaque parcial avisado e estilos mantidos fora da janela.
+- **Desempenho, comparado com `main`, alternando as medições** (`run-typing-bench.sh`, cenários novos em Rust; em `main`, os mesmos arquivos `.rs` sem destaque; tecla → desenho, p99, duas rodadas):
+
+  | Cenário | `main` | Bloco 6 |
+  | --- | --- | --- |
+  | Rust 1 MiB, modo completo | 3,85–4,07 ms | 2,56–2,82 ms |
+  | Rust 4 MiB, modo completo | 3,84–4,35 ms | 1,19–1,29 ms |
+  | Rust 100 MiB, modo janela | 3,91–4,60 ms | 1,17–1,37 ms |
+  | Rust, linha de 100 mil caracteres | 4,82–5,87 ms | 2,14–2,30 ms |
+  | Controle `.txt` 1 / 100 MiB | 4,03–4,19 / 4,18–4,33 ms | 4,04–4,71 / 4,38–4,53 ms |
+  | Controle `.txt`, linha de 100 mil caracteres | 8,07–8,38 ms | 8,01–8,19 ms |
+
+  - **Sem regressão.** Nos `.txt` (sem destaque), as duas versões ficam iguais. Nos `.rs`, o bloco 6 mediu **menos** que `main` em todas as etapas da tecla (edição, desenho e envio). **Isto não é apresentado como ganho:** a causa não foi comprovada. A carga de fundo sozinha não explica (`main` com uma thread de fundo trabalhando 1 ms a cada 16 ms ficou igual). A hipótese é que o trabalho do resultado na thread principal, entre as teclas, a mantém "aquecida".
+  - **Trabalho na thread principal por resultado** (medido à parte, porque a medição muda a cadência): aceitar 0,01–0,13 ms (p50); o quadro que o resultado provoca 0,23–0,70 ms (p50), 0,35–0,86 ms (p99). Na linha de 100 mil caracteres, 320 pedidos geraram cerca de 140 resultados (agrupamento).
+  - R1 e R3 continuam **pendentes**, com os critérios originais: estas medições não mudam a avaliação deles, feita na bateria própria.
+- **Regressões:** fronteira 110 de 110; superfície de texto 42; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51; edição 129 de 132 (as mesmas 3 cenas de pixels com seleção que falham igualmente com `main` neste ambiente).
+- **Pendências de verificação deste registro:**
+  - **Cache do Cargo apagado durante a validação:** em 2026-11-24, por volta de 23:54, a pasta `~/.cargo/registry` foi esvaziada (só ficou `CACHEDIR.TAG`), fora do trabalho do agente. Sem ela, nada do Rust compila offline, e restaurá-la exigiria baixar dependências (não autorizado). Por isso:
+    - os testes do app foram ligados à biblioteca Rust compilada às 21:32, que já corresponde ao código Rust atual. É a compilação com a feature `fault-injection`, que só acrescenta a função de teste do orçamento;
+    - **não foram refeitos** depois das últimas mudanças no Rust (`disable_syntax`, religar sem aceitar resultados antigos, orçamento injetável): a suíte completa do núcleo (com as entradas aleatórias), o clippy do workspace, o pacote `Puga.app` e a medida de tamanho do executável. A suíte de sintaxe do núcleo (13 testes) e o clippy da fronteira com a feature passaram depois dessas mudanças;
+    - o teste do núcleo para religar o destaque sem aceitar resultados antigos não foi escrito.
+  - **Acessibilidade:** a bateria (E7) falhou nos itens que dependem do foco do sistema, **igualmente com o código de `main`** (cópia limpa compilada à parte), na madrugada de 2026-11-25. É de ambiente (o editor precisa estar em primeiro plano com o foco do sistema); precisa ser repetida com a tela ativa.
+  - **Validação manual pelo fundador:** pendente (cores nas duas aparências, composição em japonês dentro de string, arquivo grande e o aviso na barra).
+
 ### Bloco 4: nota sobre o histórico de commits
 
 Algumas mensagens de commit do bloco 4 descrevem o estado inicial de uma entrega e foram superadas por correções posteriores, registradas nos commits seguintes e nos registros de aprovação acima. O histórico não foi reescrito. Vale o estado descrito neste arquivo:
@@ -228,7 +273,7 @@ Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderiza�
 | R1 | Segmentação de linhas muito longas | Linha de 100 mil caracteres dentro do orçamento de R3. **Pendente:** p99 da tecla de 7,2–7,6 ms na linha de 100 mil caracteres; primeira consulta de acessibilidade num trecho ainda não medido, cerca de 110 ms |
 | R2 | Rolagem horizontal ou quebra visual de linha | Cursor e janela de candidatos sempre junto ao cursor visível. **Implementado:** rolagem horizontal (bloco 2); cursor visível depois de editar e mover (E3) e `firstRect` junto ao texto marcado também em linha longa rolada (E6), cobertos por testes automatizados. Sem aprovação manual formal deste critério |
 | R3 | Renderização incremental | Tecla abaixo de 2 ms (p99). **Pendente:** p99 medido de 3,9 ms (1 e 100 MiB) e 7,2–7,4 ms (linha de 100 mil caracteres) |
-| R4 | Destaque preservado durante a composição | Sem perda de cor nem "piscar". **Não concluído:** o app ainda não tem destaque de sintaxe |
+| R4 | Destaque preservado durante a composição | Sem perda de cor nem "piscar". **Implementado no bloco 6 (S2), com testes automatizados passando; aguardando a validação manual do fundador** (ver o registro do S2) |
 | R5 | Segmentos e sublinhados do método de entrada | Conforme os atributos de `setMarkedText`. **Aprovado no E6** |
 | R6 | Acessibilidade preservada e validada | Bateria automática passando a cada mudança. **Aprovado no E7** (bateria de 45 testes; validação manual com o VoiceOver) |
 
@@ -247,7 +292,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 6 em andamento na branch `bloco-6-sintaxe`: S1 e o complemento do S1 concluídos, aguardando a avaliação do fundador antes do S2.** Sem merge em `main` e sem envio ao GitHub.
+**Bloco 6 em andamento na branch `bloco-6-sintaxe`: S2 implementado e em validação.** Antes da avaliação final: restaurar o cache do Cargo (decisão do fundador) e refazer a suíte do núcleo, o clippy, o pacote do app e o tamanho; repetir a acessibilidade com a tela ativa; validação manual. Sem merge em `main` e sem envio ao GitHub.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).

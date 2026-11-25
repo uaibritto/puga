@@ -509,6 +509,28 @@ fn janela_alinhada_e_limitada() {
         let w = Highlighter::with_budget(SyntaxLanguage::Rust, HighlightBudget { window_margin: 1001 + k, ..budget }).process(&req).unwrap().window.unwrap();
         assert!(accents.is_char_boundary(w.start) && accents.is_char_boundary(w.end));
     }
+    // Viewport acima do limite (várias linhas longas visíveis): a janela cobre o começo
+    // do viewport; o resultado avisa que o destaque é parcial; o que já estava exibido
+    // no resto do viewport fica, e nada some.
+    let long_lines = (0..40).map(|i| format!("let v{i} = \"{}\"; // fim {i}\n", "x".repeat(40_000))).collect::<String>();
+    let mut dl = doc_with(&long_lines);
+    let mut full = Highlighter::new(SyntaxLanguage::Rust);
+    let all = highlight_all(&mut dl, &mut full);
+    assert_eq!(all.mode, HighlightMode::Complete);
+    let shown_before = dl.syntax_spans();
+    let mut hw = Highlighter::with_budget(SyntaxLanguage::Rust, HighlightBudget { complete_limit: 0, ..budget });
+    let r = request_lines(&mut dl, &mut hw, 0, 40, 0);
+    assert_eq!(r.mode, HighlightMode::WindowTooLarge);
+    assert!(r.viewport_clipped && dl.highlight_partial(), "viewport de {} bytes: destaque parcial avisado", r.viewport.len());
+    let w = r.window.clone().unwrap();
+    assert!(w.end < long_lines.len());
+    // Depois da janela, os estilos anteriores continuam (nada some sem aviso).
+    let (after, before) = (paint(&dl.syntax_spans(), long_lines.len()), paint(&shown_before, long_lines.len()));
+    assert!(after[w.end..].iter().any(|&x| x != 0));
+    assert_eq!(after[w.end..], before[w.end..], "fora da janela, os estilos exibidos continuam iguais");
+    // Viewport normal de novo: sem aviso.
+    request_lines(&mut dl, &mut hw, 0, 2, 0);
+    assert!(!dl.highlight_partial());
     // Viewport gigante (a linha inteira como viewport): limitado a 1 MiB + margens.
     let req = d.syntax_request(0, 1, 0).unwrap();
     let r = h.process(&req).unwrap();
@@ -756,7 +778,7 @@ fn agrupamento_e_cancelamento() {
 }
 
 fn manual(seq: u64, revision: u64, range: std::ops::Range<usize>, spans: Vec<StyleSpan>, has_error: bool) -> SyntaxResult {
-    SyntaxResult { revision, seq, viewport: range.clone(), range, spans, mode: HighlightMode::Complete, window: None, has_error, retry_after: None, parse_time: Duration::ZERO, query_time: Duration::ZERO }
+    SyntaxResult { revision, seq, viewport: range.clone(), range, spans, mode: HighlightMode::Complete, window: None, viewport_clipped: false, has_error, retry_after: None, parse_time: Duration::ZERO, query_time: Duration::ZERO }
 }
 
 #[test]

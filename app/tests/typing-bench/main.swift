@@ -68,6 +68,23 @@ func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 3
     vp.applySelection(.caret(caret(doc)))
     vp.display(); CATransaction.flush()
     RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    // SINTAXE-INICIO (bloco 6; removido ao compilar o banco contra `main`)
+    // Espera o primeiro destaque e mede, à parte, cada resultado aceito: aceitar na
+    // thread principal e o quadro que ele provoca.
+    var acceptCosts: [Double] = [], resultFrames: [Double] = []
+    let waitEnd = Date().addingTimeInterval(30)
+    while let s = vp.syntax, !s.isIdle, Date() < waitEnd { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+    // ORKA_BENCH_RESULT=1: mede o quadro provocado por cada resultado (desenha e envia
+    // entre as teclas, o que muda a cadência; a comparação com `main` é feita sem isso).
+    if ProcessInfo.processInfo.environment["ORKA_BENCH_RESULT"] != nil { vp.syntax?.onResult = { _, changed in
+        guard changed, let s = vp.syntax else { return }
+        let t = CACurrentMediaTime()
+        vp.displayIfNeeded(); CATransaction.flush()
+        acceptCosts.append(s.lastAcceptCost)
+        resultFrames.append(CACurrentMediaTime() - t)
+    } }
+    let requests0 = vp.syntax?.requests ?? 0, results0 = vp.syntax?.results ?? 0, accepted0 = vp.syntax?.accepted ?? 0
+    // SINTAXE-FIM
     var samples: [Sample] = []
     let chars = Array(text)
     var last = CACurrentMediaTime()
@@ -107,6 +124,19 @@ func run(_ name: String, url: URL, caret: (EditorDocument) -> Int, keys: Int = 3
     let avg = { (k: KeyPath<Sample, Int>) in Double(samples.map { $0[keyPath: k] }.reduce(0, +)) / Double(samples.count) }
     print(String(format: "    por quadro: %.1f linhas desenhadas, %.1f linhas compostas, %.1f segmentos compostos, %.1f segmentos medidos", avg(\.drawn), avg(\.lines), avg(\.segments), avg(\.measured)))
     print("    cópias de recuperação gravadas durante a medição: \(tracker.completedWrites.count)")
+    // SINTAXE-INICIO
+    if let syn = vp.syntax {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        print("    destaque: modo \(String(describing: doc.highlightMode).replacingOccurrences(of: "Optional(", with: "").replacingOccurrences(of: ")", with: "")), \(syn.requests - requests0) pedidos, \(syn.results - results0) resultados, \(syn.accepted - accepted0) aceitos")
+        if !acceptCosts.isEmpty {
+            print("    resultado aceito (thread principal)  \(pct(acceptCosts))")
+            print("    quadro provocado pelo resultado      \(pct(resultFrames))")
+        }
+        syn.onResult = nil
+    } else {
+        print("    destaque: desligado")
+    }
+    // SINTAXE-FIM
     if searchOn { benchSearchQueue.sync {}; print("    buscas completas concluídas durante a medição: \(benchSearches.take())") }
     tracker.discard()
     benchStore.queue.sync {}
@@ -142,6 +172,31 @@ do {
         return b
     })
 }
+
+// Bloco 6: os mesmos cenários em código Rust (destaque ligado; em `main`, sem destaque).
+// Código real: as fontes do núcleo, repetidas até o tamanho.
+let rustCorpus = try! fm.contentsOfDirectory(atPath: "core/src").filter { $0.hasSuffix(".rs") }.sorted()
+    .map { try! String(contentsOfFile: "core/src/\($0)", encoding: .utf8) }.joined()
+func rust(bytes n: Int) -> [UInt8] {
+    var b = [UInt8](); b.reserveCapacity(n)
+    let c = Array(rustCorpus.utf8)
+    while b.count + c.count <= n { b += c }
+    return b
+}
+/// Caret no começo de uma linha perto de `fraction` do arquivo, dentro do corpo de uma função.
+func rustCaret(_ doc: EditorDocument, _ fraction: Double) -> Int {
+    let l = doc.line(ofByte: Int(Double(doc.byteLength) * fraction))
+    return doc.lineStartByte(l)
+}
+let rust1 = write("1mib.rs", rust(bytes: 1 << 20))
+let rust4 = write("4mib.rs", rust(bytes: (192 << 20) / 47 - 64 * 1024)) // abaixo do limite do modo completo
+let rust100 = write("100mib.rs", rust(bytes: 100 << 20))
+let longRust = "fn f() {\n" + String(repeating: "g(\"ação\", 12); ", count: 6_700) + "\n}\n"
+let longRustURL = write("longa.rs", Array(longRust.utf8))
+run("Rust 1 MiB (modo completo), meio", url: rust1, caret: { rustCaret($0, 0.5) })
+run("Rust 4 MiB (modo completo), meio", url: rust4, caret: { rustCaret($0, 0.5) })
+run("Rust 100 MiB (modo janela), meio", url: rust100, caret: { rustCaret($0, 0.5) })
+run("Rust linha de 100 mil caracteres, meio", url: longRustURL, caret: { d in d.byte(ofUTF16: d.utf16(ofByte: 9 + longRust.utf8.count / 2)) })
 
 // Decomposição do caminho da edição numa linha comum (1 MiB), sem desenho.
 if want("decomp") {

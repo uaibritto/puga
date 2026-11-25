@@ -971,6 +971,11 @@ impl CoreDocument {
         Some(Arc::new(SyntaxWorker { inner: Mutex::new(Highlighter::new(language)) }))
     }
 
+    /// Desliga o destaque (o arquivo deixou de ter uma linguagem conhecida).
+    pub fn disable_syntax(&self) {
+        self.doc().disable_syntax();
+    }
+
     /// Pedido das linhas visíveis `first_line..first_line+line_count`, destacando também
     /// `margin_lines` de cada lado. Barato: pode rodar a cada tecla. Marca o pedido
     /// anterior como superado.
@@ -992,6 +997,11 @@ impl CoreDocument {
 
     pub fn highlight_mode(&self) -> Option<HighlightModeKind> {
         self.doc().highlight_mode().map(Into::into)
+    }
+
+    /// O destaque do viewport está parcial (viewport acima de 1 MiB no modo janela).
+    pub fn highlight_partial(&self) -> bool {
+        self.doc().highlight_partial()
     }
 
     /// Estilos das linhas visíveis: quádruplas `[linha, início16, comprimento16,
@@ -1092,8 +1102,37 @@ mod fault_injection {
         }
     }
 
+    /// Orçamento do destaque injetado (testes das transições de modo no app).
+    #[derive(Debug, Clone, Copy, uniffi::Record)]
+    pub struct InjectedHighlightBudget {
+        pub complete_limit: u64,
+        pub window_limit: u64,
+        pub slow_reparse_millis: u64,
+        pub retry_idle_millis: u64,
+        pub retry_idle_max_millis: u64,
+        pub retry_reset_after_millis: u64,
+    }
+
     #[uniffi::export]
     impl CoreDocument {
+        /// Como `enable_syntax`, com outro orçamento (só para testes).
+        pub fn enable_syntax_with_budget(&self, file_name: String, budget: InjectedHighlightBudget) -> Option<Arc<SyntaxWorker>> {
+            use std::time::Duration;
+            use orka_core::syntax::HighlightBudget;
+            let language = SyntaxLanguage::from_path(Path::new(&file_name))?;
+            self.doc().enable_syntax(language);
+            let b = HighlightBudget {
+                complete_limit: budget.complete_limit as usize,
+                window_limit: budget.window_limit as usize,
+                slow_reparse: Duration::from_millis(budget.slow_reparse_millis),
+                retry_idle: Duration::from_millis(budget.retry_idle_millis),
+                retry_idle_max: Duration::from_millis(budget.retry_idle_max_millis),
+                retry_reset_after: Duration::from_millis(budget.retry_reset_after_millis),
+                ..HighlightBudget::default()
+            };
+            Some(Arc::new(SyntaxWorker { inner: Mutex::new(Highlighter::with_budget(language, b)) }))
+        }
+
         pub fn save_with_injected_fault(&self, fault: InjectedFault) -> Result<SaveOutcome, SaveFailure> {
             Ok(self.doc().save_with(&FaultSys(fault))?.into())
         }

@@ -302,6 +302,10 @@ pub struct SyntaxResult {
     pub mode: HighlightMode,
     /// Trecho parseado no modo janela.
     pub window: Option<Range<usize>>,
+    /// O viewport passou de `window_viewport_max` e a janela não cobre todo ele: o
+    /// destaque desta parte é parcial (a renderização avisa; os estilos já exibidos
+    /// fora do trecho coberto ficam, deslocados).
+    pub viewport_clipped: bool,
     /// A árvore tem nós de erro (para a proteção contra atualização destrutiva).
     pub has_error: bool,
     /// No modo janela por latência: tempo sem pedidos depois do qual um pedido faz a
@@ -550,6 +554,7 @@ impl Highlighter {
             range: request.range.clone(),
             spans,
             mode: self.mode,
+            viewport_clipped: window.is_some() && request.viewport.len() > self.budget.window_viewport_max,
             window,
             has_error,
             retry_after: (self.mode == HighlightMode::WindowSlow).then_some(self.retry_idle),
@@ -774,6 +779,8 @@ pub(crate) struct SyntaxTracking {
     issued_seq: u64,
     shown_seq: u64,
     mode: HighlightMode,
+    /// O último resultado aceito cobriu só parte do viewport.
+    partial: bool,
     guards_in_row: u32,
     last_request: Option<Arc<AtomicBool>>,
 }
@@ -810,8 +817,11 @@ pub(crate) fn shift_spans(spans: &mut Vec<StyleSpan>, edit: &InputEdit) {
 }
 
 impl Document {
-    /// Liga o destaque para `language` (o primeiro pedido faz o parse do zero).
+    /// Liga o destaque para `language` (o primeiro pedido faz o parse do zero). Religar
+    /// descarta os resultados de pedidos anteriores: a numeração continua, e eles ficam
+    /// mais velhos que o exibido.
     pub fn enable_syntax(&mut self, language: SyntaxLanguage) {
+        let issued = self.disable_syntax();
         self.syntax = Some(Box::new(SyntaxTracking {
             language,
             pending: Vec::new(),
@@ -819,12 +829,24 @@ impl Document {
             since_shown: Vec::new(),
             spans: Vec::new(),
             shown_revision: None,
-            issued_seq: 0,
-            shown_seq: 0,
+            issued_seq: issued,
+            shown_seq: issued,
             mode: HighlightMode::Complete,
+            partial: false,
             guards_in_row: 0,
             last_request: None,
         }));
+    }
+
+    /// Desliga o destaque (por exemplo, "Salvar como…" com outra extensão). Devolve o
+    /// número do último pedido emitido.
+    pub fn disable_syntax(&mut self) -> u64 {
+        let Some(s) = self.syntax.take() else { return self.syntax_seq_base };
+        if let Some(previous) = s.last_request {
+            previous.store(true, Ordering::Relaxed);
+        }
+        self.syntax_seq_base = s.issued_seq;
+        s.issued_seq
     }
 
     pub fn syntax_language(&self) -> Option<SyntaxLanguage> {
@@ -834,6 +856,12 @@ impl Document {
     /// Modo de destaque atual (o do último resultado aceito).
     pub fn highlight_mode(&self) -> Option<HighlightMode> {
         self.syntax.as_ref().map(|s| s.mode)
+    }
+
+    /// O último resultado aceito cobriu só parte do viewport (viewport acima de
+    /// `window_viewport_max` no modo janela).
+    pub fn highlight_partial(&self) -> bool {
+        self.syntax.as_ref().is_some_and(|s| s.partial)
     }
 
     /// Registra uma edição em `start..start+removed` → `inserted` bytes (chamada por
@@ -943,6 +971,31 @@ impl Document {
             return false; // mantém os estilos anteriores (já deslocados)
         }
         s.guards_in_row = 0;
+        s.partial = result.viewport_clipped;
+        // O resultado vale para o trecho que ele cobre (o pedido, limitado à janela). Os
+        // estilos já exibidos no resto do trecho pedido ficam (deslocados): nada some
+        // por não ter sido coberto. Fora do trecho pedido, são descartados.
+        let range = shifted_range(&result.range, &s.since_shown);
+        let covered = match &result.window {
+            Some(w) => {
+                let w = shifted_range(w, &s.since_shown);
+                range.start.max(w.start)..range.end.min(w.end).max(range.start.max(w.start))
+            }
+            None => range.clone(),
+        };
+        if covered != range {
+            let mut kept: Vec<StyleSpan> = Vec::new();
+            for x in &s.spans {
+                for (a, b) in [(x.start.max(range.start), x.end.min(covered.start)), (x.start.max(covered.end), x.end.min(range.end))] {
+                    if a < b {
+                        kept.push(StyleSpan { start: a, end: b, style: x.style });
+                    }
+                }
+            }
+            kept.extend(spans);
+            kept.sort_by_key(|x| x.start);
+            spans = kept;
+        }
         s.spans = spans;
         s.shown_seq = result.seq;
         s.shown_revision = Some(result.revision);
