@@ -5,7 +5,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 - **Atualizado em:** 2026-11-24
 - **Nome:** o projeto passou a se chamar **Puga** (antes Orka) em 2026-11-24, antes do primeiro envio ao repositório remoto. Mudaram a identidade e a apresentação: nome exibido do app e do pacote (`Puga.app`, executável `Puga`), textos da interface e documentação ativa. Ficaram com o nome antigo, por compatibilidade: o identificador do pacote `dev.orka.Orka` (e os que derivam dele: pasta de recuperação `dev.orka.Orka/Recovery.noindex`, `dev.orka.document`, filas `dev.orka.*`), os crates e módulos `orka-core`/`orka-ffi`/`orka_ffi`, o formato das cópias de recuperação (`ORKAREC`, `.orkarec`), o prefixo dos temporários de salvamento, nomes técnicos dos testes (`ORKA_*`, pastas temporárias), os ADRs, a avaliação de viabilidade, as evidências em `docs/benchmarks`, o código de `poc/`, a PoC-5 e o histórico Git.
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1 a 5 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70` e `691ad7d`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5). **Bloco 6 (destaque de sintaxe para Rust) encerrado na branch `bloco-6-sintaxe`, aguardando autorização para integrar.** R1 e R3 pendentes; R4 aprovado no bloco 6 (ainda fora de `main`); verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1 a 6 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70`, `691ad7d` e `357598a`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5); destaque de sintaxe para Rust (bloco 6). R1 e R3 pendentes; R4 aprovado no bloco 6; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -42,7 +42,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 3 | Edição: cursor, seleção, digitação, desfazer, renderização incremental (3a); método de entrada e acessibilidade da edição (3b) | **Integrado em `main` (`7bdecc1`), autorizado pelo fundador após a revisão de prontidão.** E1 `cc120fa` (núcleo de edição), E2 `bd6ddee` (fronteira), E3 `6d75e9c` (cursor, seleção, digitação, Salvar como), E4 `c083afe` (desfazer e refazer): aprovados. E5 `ef89b54` + `ee2bca1` (renderização incremental; camadas por linha dentro da mesma `NSView`, decisão do fundador compatível com o ADR 0003): **aprovado em 2026-11-23**, ver abaixo. E6 `be38866` (método de entrada e texto marcado, R5): **aprovado em 2026-11-23**, ver abaixo. E7 `4e8e1de` (acessibilidade, R6): **aprovado em 2026-11-23**, ver abaixo |
 | 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
-| 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). **Encerrado pelo fundador em 2026-11-25, na branch `bloco-6-sintaxe` (não integrado).** S1 `628417c`, complemento do S1 `a8bbfc3`, S2 `3f76cea` + `f4c7bba`: aprovados; validação manual aprovada (aparências, composição, arquivo grande); paleta aceita provisoriamente. Integração em `main` aguarda autorização; ver abaixo |
+| 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). **Integrado em `main` (`357598a`), autorizado pelo fundador em 2026-11-25.** Encerrado pelo fundador em 2026-11-25. S1 `628417c`, complemento do S1 `a8bbfc3`, S2 `3f76cea` + `f4c7bba`: aprovados; validação manual aprovada (aparências, composição, arquivo grande); paleta aceita provisoriamente. Ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -260,7 +260,13 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
   - arquivo `.rs` acima de 4,1 MiB: modo janela e aviso na barra de estado aprovados;
   - destaque de sintaxe: aprovado;
   - paleta: aceita provisoriamente, sem refinamento visual neste bloco.
-- **Bloco 6 encerrado pelo fundador (2026-11-25).** Integração em `main` e envio ao GitHub aguardam autorização.
+- **Bloco 6 encerrado pelo fundador (2026-11-25)** e integrado em `main` (ver abaixo).
+
+### Bloco 6: integração em `main` (2026-11-25)
+
+- **Integração:** autorizada pelo fundador. Merge `--no-ff` `357598a`, com os 6 commits da branch preservados (`628417c`, `a8bbfc3`, `3f76cea`, `f4c7bba`, `2ac3025`, `c11824e`). O conteúdo de `main` depois do merge é idêntico ao da branch aprovada; ADRs inalterados; `Cargo.lock` igual ao conferido na restauração do cache.
+- **Verificações em `main` depois do merge:** clippy com `-D warnings` sem avisos (workspace, e a fronteira com a feature `fault-injection`); núcleo 88 de 88; Puga.app compilado sem avisos, assinatura válida, `Info.plist` válido, executável de 4,53 MB, nenhum símbolo de rede; fronteira 110; sintaxe (S2) 37; superfície de texto 42; edição **132 de 132** (as 3 cenas de pixels com seleção, que vinham falhando também com `main` por causa do ambiente, passaram desta vez; critério inalterado); acessibilidade 45; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51.
+- **Envio:** só `main` foi enviado ao GitHub; a branch `bloco-6-sintaxe` continua só local.
 
 ### Bloco 4: nota sobre o histórico de commits
 
@@ -279,7 +285,7 @@ Situação depois do bloco 2: R1 e R2 estão implementados na exibição somente
 - Não aplicar a redução dos segmentos de 4 KiB nem o formato de 8 bits nas camadas.
 - Nenhuma nova rodada de otimização sem um gargalo novo, concreto e medido, e sem autorização.
 
-Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderização incremental existe (camadas por linha, ladrilhos, rolagem sem redesenho), mas a meta de p99 abaixo de 2 ms não foi atingida (ver o registro do E5 acima). R1 depende do mesmo orçamento e também não está concluído na linha de 100 mil caracteres. R5 aprovado no E6. R6 aprovado no E7. R4 fica para quando houver destaque de sintaxe (não concluído). **Atualização (2026-11-25):** R4 aprovado no bloco 6 (S2), ainda na branch `bloco-6-sintaxe`.
+Situação no bloco 3 (2026-11-23): **R3 implementado e pendente.** A renderização incremental existe (camadas por linha, ladrilhos, rolagem sem redesenho), mas a meta de p99 abaixo de 2 ms não foi atingida (ver o registro do E5 acima). R1 depende do mesmo orçamento e também não está concluído na linha de 100 mil caracteres. R5 aprovado no E6. R6 aprovado no E7. R4 fica para quando houver destaque de sintaxe (não concluído). **Atualização (2026-11-25):** R4 aprovado no bloco 6 (S2), integrado em `main`.
 
 | ID | Requisito | Critério |
 | --- | --- | --- |
@@ -305,11 +311,11 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 6 encerrado na branch `bloco-6-sintaxe`, aguardando autorização para integrar em `main`.** Sem merge e sem envio ao GitHub até lá.
+**Bloco 6 integrado em `main` (`357598a`) e enviado ao GitHub. Aguardando decisão do fundador** sobre os próximos passos.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
-- **R4:** aprovado no bloco 6 (na branch `bloco-6-sintaxe`; passa a valer em `main` com a integração).
+- **R4:** aprovado no bloco 6.
 - **Verificação no macOS 15:** pendente.
 - **Fuzzing guiado por cobertura das gramáticas:** pendente (ADR 0004, §8).
 - **Paleta de cores do destaque:** aceita provisoriamente; refinamento visual fica para depois.
