@@ -1066,3 +1066,54 @@ fn medicao_latencia_estrutura_quebrada() {
         println!("{name} em {} KiB: trabalho por tecla (ms) {:?}; modo após cada tecla {:?} (C completo, J janela por latência); degradações {}; memória acima do documento {:.1} MiB", t.len() >> 10, times, modes, h.slow_degradations, peak.saturating_sub(base) as f64 / 1024.0);
     }
 }
+
+/// Religar o destaque (por exemplo, "Salvar como…" de .rs para .txt e de volta, ou
+/// reabrir o mesmo documento) descarta os resultados de pedidos anteriores: nunca são
+/// aceitos, nem depois de desligar e religar, e a numeração continua.
+#[test]
+fn religar_nao_aceita_resultados_antigos() {
+    let t = "fn a() {}\nfn b() { let s = \"x\"; }\n";
+    let mut d = doc_with(t);
+    let mut h = Highlighter::new(SyntaxLanguage::Rust);
+    let shown = highlight_all(&mut d, &mut h);
+    assert!(!shown.spans.is_empty());
+    // Pedidos emitidos antes de religar, processados por um trabalhador antigo.
+    let old1 = d.syntax_request(0, u64::MAX, 0).unwrap();
+    d.edit(0..0, "// c\n").unwrap();
+    let old2 = d.syntax_request(0, u64::MAX, 0).unwrap();
+    // Religar: o pedido em andamento fica superado.
+    d.enable_syntax(SyntaxLanguage::Rust);
+    assert!(old2.is_superseded(), "religar marca o pedido em andamento como superado");
+    assert!(d.syntax_spans().is_empty(), "religar começa sem estilos exibidos");
+    // Um pedido superado é agrupado (sem resultado) no máximo 2 vezes seguidas: insistindo,
+    // o trabalhador antigo acaba entregando o resultado velho.
+    let force = |req: &orka_core::syntax::SyntaxRequest| -> SyntaxResult {
+        let mut w = Highlighter::new(SyntaxLanguage::Rust);
+        (0..3).find_map(|_| w.process(req)).expect("no máximo 2 descartes seguidos")
+    };
+    let r1 = force(&old1);
+    let r2 = force(&old2);
+    assert!(!d.accept_syntax(r1), "resultado de antes de religar recusado");
+    assert!(!d.accept_syntax(r2.clone()), "resultado de antes de religar recusado (mesmo o mais novo deles)");
+    assert!(d.syntax_spans().is_empty());
+    // Pedido novo, trabalhador novo: aceito, e o primeiro parse é do zero (reset).
+    let mut h2 = Highlighter::new(SyntaxLanguage::Rust);
+    let fresh_req = d.syntax_request(0, u64::MAX, 0).unwrap();
+    assert!(fresh_req.seq_for_tests() > r2.seq, "a numeração continua depois de religar");
+    let r3 = h2.process(&fresh_req).unwrap();
+    assert!(d.accept_syntax(r3.clone()));
+    let (full, _) = fresh(&text(&d));
+    assert_eq!(r3.spans, full.spans, "depois de religar, o resultado é o de um parse do zero");
+    // Desligar: nada é aceito nem pedido; religar de novo continua recusando os velhos.
+    let before_off = d.syntax_request(0, u64::MAX, 0).unwrap();
+    d.disable_syntax();
+    assert!(before_off.is_superseded());
+    assert!(d.syntax_request(0, 10, 0).is_none() && d.highlight_mode().is_none());
+    let r4 = force(&before_off);
+    assert!(!d.accept_syntax(r4.clone()), "desligado: nenhum resultado é aceito");
+    d.enable_syntax(SyntaxLanguage::Rust);
+    assert!(!d.accept_syntax(r4), "religado: o resultado de antes de desligar continua recusado");
+    assert!(!d.accept_syntax(r3), "religado: resultado já exibido antes também é recusado");
+    let r5 = Highlighter::new(SyntaxLanguage::Rust).process(&d.syntax_request(0, u64::MAX, 0).unwrap()).unwrap();
+    assert!(d.accept_syntax(r5));
+}

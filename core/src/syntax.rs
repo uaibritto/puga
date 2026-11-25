@@ -289,6 +289,11 @@ impl SyntaxRequest {
     pub fn is_superseded(&self) -> bool {
         self.superseded.load(Ordering::Relaxed)
     }
+    /// Número do pedido (testes).
+    #[doc(hidden)]
+    pub fn seq_for_tests(&self) -> u64 {
+        self.seq
+    }
 }
 
 /// Resultado de um pedido, para a thread principal.
