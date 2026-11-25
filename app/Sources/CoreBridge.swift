@@ -661,3 +661,68 @@ extension EditorDocument {
     /// Liga o destaque com um trabalhador criado por `make` (testes: orçamento injetado).
     func enableSyntax(using make: (CoreDocument) -> SyntaxWorker?) -> SyntaxWorker? { make(core) }
 }
+
+// MARK: - Símbolos do documento (bloco 7)
+
+/// Tipo de um símbolo (valores do núcleo).
+enum DocumentSymbolKind: UInt8 {
+    case function = 1, method, structure, enumeration, union, typeAlias, trait, module, macro, implementation
+
+    /// Nome para a acessibilidade e para a interface.
+    var name: String {
+        switch self {
+        case .function: "função"
+        case .method: "método"
+        case .structure: "struct"
+        case .enumeration: "enum"
+        case .union: "union"
+        case .typeAlias: "tipo"
+        case .trait: "trait"
+        case .module: "módulo"
+        case .macro: "macro"
+        case .implementation: "bloco impl"
+        }
+    }
+}
+
+/// Um símbolo do documento; posições em bytes do documento.
+struct DocumentSymbol: Equatable {
+    let kind: DocumentSymbolKind
+    let depth: Int
+    let label: String
+    let range: Range<Int>
+    let nameRange: Range<Int>
+    /// Linha do nome (a partir de 0).
+    let line: Int
+}
+
+extension SyntaxOutcome {
+    /// Símbolos deste resultado (nil: não pedidos, ou indisponíveis fora do modo completo).
+    var documentSymbols: [DocumentSymbol]? {
+        guard let list = symbols() else { return nil }
+        let fields = Int(symbolEntryFields())
+        let labels = Array(list.labels.utf8)
+        var out: [DocumentSymbol] = []
+        list.entries.withUnsafeBytes { raw in
+            let n = raw.count / 8 / fields
+            out.reserveCapacity(n)
+            for i in 0..<n {
+                func f(_ k: Int) -> Int { Int(raw.loadUnaligned(fromByteOffset: (i * fields + k) * 8, as: UInt64.self).littleEndian) }
+                guard let kind = DocumentSymbolKind(rawValue: UInt8(truncatingIfNeeded: f(0))) else { continue }
+                let o = f(6), len = f(7)
+                guard o + len <= labels.count else { continue }
+                out.append(DocumentSymbol(kind: kind, depth: f(1), label: String(decoding: labels[o..<(o + len)], as: UTF8.self),
+                                          range: f(2)..<max(f(2), f(3)), nameRange: f(4)..<max(f(4), f(5)), line: f(8)))
+            }
+        }
+        return out
+    }
+}
+
+extension EditorDocument {
+    /// Pedido de destaque que também pede os símbolos do documento.
+    func symbolsRequest(viewport: Range<Int>, range: Range<Int>) -> SyntaxJob? {
+        core.symbolsRequest(viewportStart: UInt64(viewport.lowerBound), viewportEnd: UInt64(viewport.upperBound),
+                            rangeStart: UInt64(range.lowerBound), rangeEnd: UInt64(range.upperBound))
+    }
+}

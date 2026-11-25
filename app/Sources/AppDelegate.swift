@@ -310,6 +310,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         findMenu.addItem(withTitle: "Usar seleção para buscar", action: #selector(DocumentWindowController.useSelectionForFind(_:)), keyEquivalent: "e")
         findItem.submenu = findMenu
         editMenu.addItem(withTitle: "Ir para a linha…", action: #selector(DocumentWindowController.goToLine(_:)), keyEquivalent: "l")
+        // Bloco 7: símbolos do documento (⌃6, como os "itens do documento" do Xcode).
+        let symbolsItem = editMenu.addItem(withTitle: "Símbolos do documento…", action: #selector(DocumentWindowController.showDocumentSymbols(_:)), keyEquivalent: "6")
+        symbolsItem.keyEquivalentModifierMask = [.control]
         // Operações de linha (bloco 5), com os atalhos do Xcode (⇧⌘K: convenção de editores).
         let linesItem = editMenu.addItem(withTitle: "Linhas", action: nil, keyEquivalent: "")
         let linesMenu = NSMenu(title: "Linhas")

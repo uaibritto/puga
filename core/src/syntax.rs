@@ -110,6 +110,11 @@ struct LanguageConfig {
     capture_styles: Vec<Option<Style>>,
 }
 
+/// Linguagem do Tree-sitter (para outras consultas sobre a mesma árvore, bloco 7).
+pub(crate) fn language_of(language: SyntaxLanguage) -> Language {
+    config(language).language.clone()
+}
+
 fn config(language: SyntaxLanguage) -> &'static LanguageConfig {
     static RUST: OnceLock<LanguageConfig> = OnceLock::new();
     match language {
@@ -280,6 +285,9 @@ pub struct SyntaxRequest {
     language: SyntaxLanguage,
     /// Um pedido mais novo já existe.
     superseded: Arc<AtomicBool>,
+    /// Pede também os símbolos do documento (bloco 7). Um pedido assim nunca é
+    /// agrupado nem cancelado: o usuário está esperando a lista.
+    symbols: bool,
 }
 
 impl SyntaxRequest {
@@ -319,6 +327,14 @@ pub struct SyntaxResult {
     /// Tempo do parse e da consulta (instrumentação).
     pub parse_time: Duration,
     pub query_time: Duration,
+    /// Símbolos do documento, quando pedidos (bloco 7): `Some` só no modo completo,
+    /// com a árvore do arquivo inteiro; `None` nos outros modos (a lista seria
+    /// parcial, e nunca é apresentada como completa) ou quando não foram pedidos.
+    pub symbols: Option<Vec<crate::symbols::Symbol>>,
+    /// Os símbolos foram pedidos neste pedido.
+    pub symbols_requested: bool,
+    /// Tempo da extração dos símbolos (instrumentação).
+    pub symbols_time: Duration,
 }
 
 /// Parser e árvore de um documento. Vive na fila de segundo plano.
@@ -408,7 +424,7 @@ impl Highlighter {
             self.tree = None;
         }
         // Agrupamento: um pedido já superado, sem começar, não faz o reparse.
-        if request.is_superseded() && self.cancels_in_row < b.max_cancels {
+        if request.is_superseded() && !request.symbols && self.cancels_in_row < b.max_cancels {
             self.cancels_in_row += 1;
             return None;
         }
@@ -455,7 +471,7 @@ impl Highlighter {
     fn parse(&mut self, request: &SyntaxRequest, old: Option<&Tree>) -> Option<Tree> {
         let start = Instant::now();
         let superseded = request.superseded.clone();
-        let allow_cancel = self.cancels_in_row < self.budget.max_cancels;
+        let allow_cancel = !request.symbols && self.cancels_in_row < self.budget.max_cancels;
         let cancel_after = self.budget.cancel_after;
         let mut progress = |_: &ParseState| {
             if allow_cancel && superseded.load(Ordering::Relaxed) && start.elapsed() >= cancel_after { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
@@ -515,6 +531,10 @@ impl Highlighter {
         let start = Instant::now();
         let spans = self.highlight(&request.rope, request.range.clone());
         let query_time = start.elapsed();
+        // Símbolos com a árvore do arquivo inteiro (antes de uma possível troca de modo).
+        let start = Instant::now();
+        let symbols = if request.symbols { self.tree.as_ref().map(|t| crate::symbols::document_symbols(t, &request.rope, self.language)) } else { None };
+        let symbols_time = start.elapsed();
         if self.slow_streak >= self.budget.slow_reparse_count {
             // Este resultado ainda vale; os próximos pedidos usam a janela.
             self.slow_streak = 0;
@@ -524,7 +544,10 @@ impl Highlighter {
             self.tree = None;
             self.complete_since = None;
         }
-        Some(self.result(request, spans, None, has_error, parse_time, query_time))
+        let mut result = self.result(request, spans, None, has_error, parse_time, query_time);
+        result.symbols = symbols;
+        result.symbols_time = symbols_time;
+        Some(result)
     }
 
     /// Modo janela: parse do zero só da janela em volta do viewport, sem copiar o texto
@@ -565,6 +588,9 @@ impl Highlighter {
             retry_after: (self.mode == HighlightMode::WindowSlow).then_some(self.retry_idle),
             parse_time,
             query_time,
+            symbols: None,
+            symbols_requested: request.symbols,
+            symbols_time: Duration::ZERO,
         }
     }
 
@@ -586,6 +612,13 @@ impl Highlighter {
             captures.push(Capture { start: r.start, end: r.end, pattern: m.pattern_index as u32, style });
         }
         resolve_captures(captures, range)
+    }
+
+    /// Símbolos pela consulta oficial, sobre a árvore atual e o texto do pedido já
+    /// processado (testes: referência da extração por percurso, bloco 7).
+    #[doc(hidden)]
+    pub fn reference_symbols(&self, request: &SyntaxRequest) -> Option<Vec<crate::symbols::Symbol>> {
+        self.tree.as_ref().map(|t| crate::symbols::document_symbols_by_query(t, &request.rope, self.language))
     }
 
     /// Árvore atual em texto (testes: comparação do incremental com o parse do zero).
@@ -745,8 +778,14 @@ impl<'a> Reader<'a> {
 }
 
 /// Texto dos nós para os predicados da consulta (`#match?`, `#eq?`), em pedaços.
-struct RopeText<'a> {
+pub(crate) struct RopeText<'a> {
     rope: &'a Rope,
+}
+
+impl<'a> RopeText<'a> {
+    pub(crate) fn new(rope: &'a Rope) -> RopeText<'a> {
+        RopeText { rope }
+    }
 }
 
 type ChunkBytes<'a> = std::iter::Map<Chunks<'a>, fn(&'a str) -> &'a [u8]>;
@@ -919,6 +958,16 @@ impl Document {
     /// Pedido com o viewport e o trecho a destacar em bytes (segmentos de linhas
     /// longas, R1). Os limites são ajustados ao texto e a limites de caractere.
     pub fn syntax_request_bytes(&mut self, viewport: Range<usize>, range: Range<usize>) -> Option<SyntaxRequest> {
+        self.make_syntax_request(viewport, range, false)
+    }
+
+    /// Pedido de destaque que também pede os símbolos do documento (bloco 7). Mesmo
+    /// viewport e trecho de um pedido comum: o resultado também atualiza as cores.
+    pub fn symbols_request(&mut self, viewport: Range<usize>, range: Range<usize>) -> Option<SyntaxRequest> {
+        self.make_syntax_request(viewport, range, true)
+    }
+
+    fn make_syntax_request(&mut self, viewport: Range<usize>, range: Range<usize>, symbols: bool) -> Option<SyntaxRequest> {
         self.syntax.as_ref()?;
         let fit = |r: Range<usize>| -> Range<usize> {
             let len = self.rope.byte_len();
@@ -942,7 +991,7 @@ impl Document {
         let superseded = Arc::new(AtomicBool::new(false));
         s.last_request = Some(superseded.clone());
         s.issued_seq += 1;
-        let request = SyntaxRequest { rope, revision, seq: s.issued_seq, edits: std::mem::take(&mut s.pending), reset: std::mem::take(&mut s.reset), viewport, range, language: s.language, superseded };
+        let request = SyntaxRequest { rope, revision, seq: s.issued_seq, edits: std::mem::take(&mut s.pending), reset: std::mem::take(&mut s.reset), viewport, range, language: s.language, superseded, symbols };
         Some(request)
     }
 

@@ -111,10 +111,10 @@ final class SyntaxHighlighting {
         }
     }
 
-    private func sendRequest() {
-        scheduled = false
+    private func sendRequest(symbols: Bool = false) {
+        if !symbols { scheduled = false }
         guard let view, view.document === document, let (viewport, range) = view.syntaxRanges(),
-              let job = document.syntaxRequest(viewport: viewport, range: range) else { return }
+              let job = symbols ? document.symbolsRequest(viewport: viewport, range: range) : document.syntaxRequest(viewport: viewport, range: range) else { return }
         requests += 1
         pending += 1
         let worker = self.worker
@@ -157,6 +157,66 @@ final class SyntaxHighlighting {
             }
         }
         onResult?(outcome, changed)
+        if outcome.symbolsRequested() { receivedSymbols(outcome) }
+    }
+
+    // MARK: Símbolos do documento (bloco 7)
+
+    /// Resposta a um pedido de símbolos.
+    enum SymbolsAnswer: Equatable {
+        /// Símbolos na revisão atual do documento.
+        case symbols([DocumentSymbol])
+        /// Fora do modo completo: a lista seria parcial e não é mostrada.
+        case unavailable(String)
+    }
+
+    private var symbolsWaiting: ((SymbolsAnswer) -> Void)?
+    private var symbolsAttempts = 0
+    /// Tempo, em segundos, do pedido até a resposta (instrumentação).
+    private(set) var lastSymbolsLatency: CFTimeInterval = 0
+    private var symbolsStart: CFTimeInterval = 0
+
+    /// Pede os símbolos do documento; `done` é chamado na thread principal com a lista
+    /// na revisão atual. Um pedido em andamento é substituído pelo novo.
+    func requestSymbols(_ done: @escaping (SymbolsAnswer) -> Void) {
+        symbolsWaiting = done
+        symbolsAttempts = 0
+        symbolsStart = CACurrentMediaTime()
+        sendRequest(symbols: true)
+    }
+
+    private func receivedSymbols(_ outcome: SyntaxOutcome) {
+        guard let done = symbolsWaiting else { return }
+        guard let list = outcome.documentSymbols else {
+            symbolsWaiting = nil
+            done(.unavailable(Self.unavailableReason(outcome.mode())))
+            return
+        }
+        // O texto mudou depois do pedido (teclas enquanto a lista era preparada): as
+        // posições seriam de outra revisão. Pede de novo, poucas vezes.
+        if Int(outcome.revision()) != document.revision {
+            symbolsAttempts += 1
+            if symbolsAttempts < 4 {
+                sendRequest(symbols: true)
+            } else {
+                symbolsWaiting = nil
+                done(.unavailable("O texto mudou enquanto a lista era preparada. Tente de novo."))
+            }
+            return
+        }
+        symbolsWaiting = nil
+        lastSymbolsLatency = CACurrentMediaTime() - symbolsStart
+        done(.symbols(list))
+    }
+
+    private static func unavailableReason(_ mode: HighlightModeKind) -> String {
+        switch mode {
+        case .windowTooLarge: "Lista de símbolos indisponível: arquivo grande demais para análise completa."
+        case .windowSlow: "Lista de símbolos indisponível agora: a análise completa está lenta. Tente de novo em instantes."
+        case .offTooLarge: "Lista de símbolos indisponível: arquivo grande demais para análise."
+        case .offUnrecognized: "Lista de símbolos indisponível: o texto não foi reconhecido como Rust."
+        case .complete: "Lista de símbolos indisponível."
+        }
     }
 
     func stop() {
