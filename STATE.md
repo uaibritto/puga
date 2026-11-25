@@ -251,7 +251,11 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
   - **Puga.app:** compilado do zero pelo `scripts/build-app.sh`, sem avisos (inclusive o de alvo do código C); assinatura ad hoc com hardened runtime válida (`codesign --verify --strict`: "valid on disk", "satisfies its Designated Requirement"); `Info.plist` válido; alvo mínimo macOS 15.0. **Executável: 4,53 MB** (`main` 1,91 MB; S1 4,46 MB; complemento 4,48 MB): +2,62 MB em relação a `main`, quase todo da gramática do Rust, do Tree-sitter e do `regex`; o S2 acrescentou cerca de 50 KB. Nenhum símbolo de rede.
   - **Regressões finais (pelos scripts oficiais):** fronteira 110; sintaxe (S2) 37; superfície de texto 42; **acessibilidade 45 de 45** (a falha da madrugada era mesmo de ambiente); documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51; edição 129 de 132 (as mesmas 3 cenas de pixels com seleção que falham igualmente com `main` neste ambiente). Digitação, p99: `.txt` 4,25 e 4,22 ms (1 e 100 MiB) e 8,19 ms (linha de 100 mil caracteres), na faixa de `main`; Rust 2,68 / 1,69 / 1,22 / 2,18 ms (1 MiB, 4 MiB, 100 MiB, linha longa).
   - R1 e R3 continuam **pendentes**, com os critérios originais.
-- **Pendente:** validação manual pelo fundador (cores nas duas aparências, composição em japonês dentro de string, arquivo grande e o aviso na barra) e a aprovação para encerrar o bloco 6.
+- **Validação manual pelo fundador (2026-11-25), parcial:**
+  - **Destaque de sintaxe em arquivos `.rs`:** validado; funcionamento aparentemente correto.
+  - **Cores:** a paleta e a escolha das cores não estão ideais, mas são aceitáveis neste momento. **Decisão do fundador:** não abrir agora uma etapa de refinamento visual. A paleta fica registrada como ponto a revisitar.
+  - **Ainda aguardando a confirmação do fundador:** os demais testes manuais (aparências clara e escura, composição em japonês dentro de string com confirmação e cancelamento, arquivo `.rs` acima de 4,1 MiB com o modo janela e o aviso na barra).
+- **Pendente:** a confirmação dos demais testes manuais e a aprovação para encerrar o bloco 6. Sem merge em `main` e sem envio ao GitHub até lá.
 
 ### Bloco 4: nota sobre o histórico de commits
 
@@ -296,7 +300,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 6 concluído na branch `bloco-6-sintaxe`, aguardando a validação manual e a aprovação do fundador para encerrar.** Sem merge em `main` e sem envio ao GitHub. Sem merge em `main` e sem envio ao GitHub.
+**Bloco 6 concluído na branch `bloco-6-sintaxe`.** Destaque em `.rs` validado manualmente pelo fundador (cores aceitáveis, sem refinamento visual agora); aguardando a confirmação dos demais testes manuais e a aprovação para encerrar. Sem merge em `main` e sem envio ao GitHub. Sem merge em `main` e sem envio ao GitHub.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
