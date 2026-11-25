@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant};
 
-use orka_core::syntax::{COMPLETE_LIMIT_BYTES, HighlightMode, Highlighter, Style, StyleSpan, SyntaxLanguage, SyntaxResult};
+use orka_core::syntax::{COMPLETE_LIMIT_BYTES, HighlightBudget, HighlightMode, Highlighter, Style, StyleSpan, SyntaxLanguage, SyntaxResult, WINDOW_LIMIT_BYTES};
 use orka_core::{Document, SearchQuery};
 
 const SAMPLE: &str = include_str!("../src/edit.rs");
@@ -44,7 +44,7 @@ fn text(d: &Document) -> String {
 
 /// Pede o documento inteiro, processa e aceita.
 fn highlight_all(d: &mut Document, h: &mut Highlighter) -> SyntaxResult {
-    let req = d.syntax_request(0, u64::MAX).unwrap();
+    let req = d.syntax_request(0, u64::MAX, 0).unwrap();
     let r = h.process(&req).expect("pedido não superado é processado");
     d.accept_syntax(r.clone());
     r
@@ -325,45 +325,332 @@ fn entradas_aleatorias_e_mutadas() {
             t
         };
         let start = Instant::now();
-        // Alterna entre highlighter reaproveitado (pedido com reset) e documento novo.
+        // Alterna entre highlighter reaproveitado (pedido com reset), documento novo e
+        // modo janela com viewport, trecho e margem aleatórios (cortes em qualquer byte).
         let mut d = doc_with(&t);
-        let req = d.syntax_request(0, u64::MAX).unwrap();
-        let r = if rng.below(2) == 0 { h.process(&req) } else { Highlighter::new(SyntaxLanguage::Rust).process(&req) }.unwrap();
+        let r = match rng.below(3) {
+            0 => h.process(&d.syntax_request(0, u64::MAX, 0).unwrap()),
+            1 => Highlighter::new(SyntaxLanguage::Rust).process(&d.syntax_request(0, u64::MAX, 0).unwrap()),
+            _ => {
+                let n = t.len() as u64 + 1;
+                let (a, b) = (rng.below(n) as usize, rng.below(n) as usize);
+                let (c, e) = (rng.below(n) as usize, rng.below(n) as usize);
+                let budget = HighlightBudget { complete_limit: 0, window_margin: rng.below(2048) as usize, window_viewport_max: 1 + rng.below(4096) as usize, ..HighlightBudget::default() };
+                let req = d.syntax_request_bytes(a.min(b)..a.max(b), c.min(e)..c.max(e)).unwrap();
+                let r = Highlighter::with_budget(SyntaxLanguage::Rust, budget).process(&req);
+                if let Some(r) = &r
+                    && let Some(w) = &r.window
+                {
+                    assert!(t.is_char_boundary(w.start) && t.is_char_boundary(w.end) && w.start <= w.end);
+                    assert!(r.spans.iter().all(|s| s.start >= w.start && s.end <= w.end));
+                }
+                r
+            }
+        }
+        .unwrap();
         worst = worst.max(start.elapsed());
         check_spans(&r.spans, &t);
-        assert!(d.accept_syntax(r) || d.highlight_mode() != Some(HighlightMode::Complete));
+        let mode = r.mode;
+        assert!(d.accept_syntax(r) || mode != HighlightMode::Complete);
+        // Conversão para UTF-16 em limites quaisquer, sem pânico.
+        let lines = t.split('\n').count() as u64;
+        let line = rng.below(lines);
+        let _ = d.syntax_lines(line, 3, rng.below(200));
+        let _ = d.syntax_runs(line, rng.below(300), rng.below(300));
         cases += 1;
     }
     assert!(worst < Duration::from_secs(2), "pior parse {worst:?}");
     println!("aleatórias e mutadas: {cases} entradas em {secs} s, pior parse {worst:?}");
 }
 
+/// Documento de `n` bytes (aproximados) de código Rust válido.
+fn code(n: usize) -> String {
+    let line = "let x: u32 = 1; // comentario\n";
+    format!("fn f() {{\n{}}}\n", line.repeat(n / line.len()))
+}
+
+/// Ajusta o documento para `n` bytes, apagando ou acrescentando linhas no meio.
+fn resize(d: &mut Document, n: usize) {
+    let len = d.bytes().len();
+    let line = "let x: u32 = 1; // comentario\n";
+    let at = 9u64; // depois de "fn f() {\n"
+    // Linhas inteiras e o resto em espaços: o tamanho fica exato.
+    if n < len {
+        let cut = len - n;
+        let whole = cut / line.len() * line.len();
+        d.edit(at..at + whole as u64, "").unwrap();
+        let rest = cut - whole;
+        // Tira o resto de dentro de um comentário (o texto continua válido).
+        let c = String::from_utf8(d.bytes()).unwrap().find("// ").unwrap() as u64 + 3;
+        d.edit(c..c + rest as u64, "").unwrap();
+    } else {
+        let add = n - len;
+        d.edit(at..at, &(line.repeat(add / line.len()) + &" ".repeat(add % line.len()))).unwrap();
+    }
+}
+
+fn small_budget() -> HighlightBudget {
+    HighlightBudget { complete_limit: 10_000, window_limit: 50_000, window_margin: 1_000, ..HighlightBudget::default() }
+}
+
 #[test]
 fn modos_tamanho_e_histerese() {
-    let line = "let x: u32 = 1; // comentário\n";
-    let big = line.repeat(COMPLETE_LIMIT_BYTES / line.len() + 1000);
-    assert!(big.len() > COMPLETE_LIMIT_BYTES);
-    let mut d = doc_with(&big);
+    // Limites pequenos injetados: completo até 10 000, janela até 50 000 bytes.
+    let mut d = doc_with(&code(9_000));
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, small_budget());
+    let mut step = |d: &mut Document, n: usize, expected: HighlightMode| {
+        resize(d, n);
+        let r = highlight_all(d, &mut h);
+        assert_eq!(r.mode, expected, "{} bytes", d.bytes().len());
+        assert_eq!(d.highlight_mode(), Some(expected));
+        assert_eq!(r.window.is_some(), expected.is_window());
+        assert_eq!(r.spans.is_empty(), matches!(expected, HighlightMode::OffTooLarge), "{expected:?}");
+        r
+    };
+    step(&mut d, 9_000, HighlightMode::Complete);
+    step(&mut d, 10_500, HighlightMode::WindowTooLarge); // passou do limite: sai
+    step(&mut d, 9_600, HighlightMode::WindowTooLarge); // abaixo do limite, acima de 90%: fica
+    step(&mut d, 8_800, HighlightMode::Complete); // abaixo de 90%: volta
+    step(&mut d, 10_000, HighlightMode::Complete); // no limite: continua completo
+    step(&mut d, 50_600, HighlightMode::OffTooLarge); // acima do limite da janela
+    step(&mut d, 47_000, HighlightMode::OffTooLarge); // acima de 90% de 50 000: fica
+    step(&mut d, 44_000, HighlightMode::WindowTooLarge); // volta à janela
+    step(&mut d, 50_000, HighlightMode::WindowTooLarge); // no limite: continua na janela
+    step(&mut d, 8_000, HighlightMode::Complete); // encolheu de uma vez: completo
+    // Abrir já entre os limites: janela; acima: desligado.
+    let mut d = doc_with(&code(20_000));
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, small_budget());
+    assert_eq!(highlight_all(&mut d, &mut h).mode, HighlightMode::WindowTooLarge);
+    let mut d = doc_with(&code(60_000));
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, small_budget());
+    assert_eq!(highlight_all(&mut d, &mut h).mode, HighlightMode::OffTooLarge);
+    // Limites reais do ADR.
+    let b = HighlightBudget::default();
+    assert_eq!(b.complete_limit, COMPLETE_LIMIT_BYTES);
+    assert_eq!(COMPLETE_LIMIT_BYTES, (192 << 20) / 47);
+    assert_eq!(b.window_limit, WINDOW_LIMIT_BYTES);
+    assert_eq!(WINDOW_LIMIT_BYTES, 128 << 20);
+    assert_eq!((b.window_margin, b.hysteresis), (32 << 10, 0.10));
+    assert_eq!(b.mode_for_size(COMPLETE_LIMIT_BYTES, None), HighlightMode::Complete);
+    assert_eq!(b.mode_for_size(COMPLETE_LIMIT_BYTES + 1, Some(HighlightMode::Complete)), HighlightMode::WindowTooLarge);
+    assert_eq!(b.mode_for_size(COMPLETE_LIMIT_BYTES * 9 / 10 + 1, Some(HighlightMode::WindowTooLarge)), HighlightMode::WindowTooLarge);
+    assert_eq!(b.mode_for_size(COMPLETE_LIMIT_BYTES * 9 / 10 - 1, Some(HighlightMode::WindowTooLarge)), HighlightMode::Complete);
+    assert_eq!(b.mode_for_size(WINDOW_LIMIT_BYTES, Some(HighlightMode::WindowTooLarge)), HighlightMode::WindowTooLarge);
+    assert_eq!(b.mode_for_size(WINDOW_LIMIT_BYTES + 1, Some(HighlightMode::WindowTooLarge)), HighlightMode::OffTooLarge);
+    assert_eq!(b.mode_for_size(WINDOW_LIMIT_BYTES - 1, Some(HighlightMode::OffTooLarge)), HighlightMode::OffTooLarge);
+    assert_eq!(b.mode_for_size(WINDOW_LIMIT_BYTES * 9 / 10 - 1, Some(HighlightMode::OffTooLarge)), HighlightMode::WindowTooLarge);
+    // Arquivo de verdade acima de 4,1 MiB, com o orçamento padrão: janela.
+    let mut d = doc_with(&code(COMPLETE_LIMIT_BYTES + 100_000));
     let mut h = Highlighter::new(SyntaxLanguage::Rust);
     let r = highlight_all(&mut d, &mut h);
-    assert_eq!(r.mode, HighlightMode::OffTooLarge);
-    assert!(r.spans.is_empty());
-    assert_eq!(d.highlight_mode(), Some(HighlightMode::OffTooLarge));
-    // Abaixo do limite, mas dentro da histerese: continua desligado.
-    let cut = big.len() - (COMPLETE_LIMIT_BYTES / 20);
-    d.edit(cut as u64..big.len() as u64, "").unwrap();
-    assert!(d.bytes().len() < COMPLETE_LIMIT_BYTES);
-    assert_eq!(highlight_all(&mut d, &mut h).mode, HighlightMode::OffTooLarge);
-    // Abaixo de 90%: volta ao modo completo, com parse do zero.
-    let len = d.bytes().len();
-    d.edit((COMPLETE_LIMIT_BYTES * 8 / 10) as u64..len as u64, "").unwrap();
-    let r = highlight_all(&mut d, &mut h);
-    assert_eq!(r.mode, HighlightMode::Complete);
+    assert_eq!(r.mode, HighlightMode::WindowTooLarge);
     assert!(!r.spans.is_empty());
-    // Cresce até acima de 110%: desliga de novo.
-    let len = d.bytes().len() as u64;
-    d.edit(len..len, &line.repeat(COMPLETE_LIMIT_BYTES * 4 / 10 / line.len())).unwrap();
-    assert_eq!(highlight_all(&mut d, &mut h).mode, HighlightMode::OffTooLarge);
+}
+
+/// Código real e variado: fontes do núcleo, concatenadas.
+const CORPUS: &[&str] = &[
+    include_str!("../src/edit.rs"),
+    include_str!("../src/search.rs"),
+    include_str!("../src/document.rs"),
+    include_str!("../src/recovery.rs"),
+    include_str!("../src/viewport.rs"),
+    include_str!("../src/syntax.rs"),
+    include_str!("../src/indent.rs"),
+    include_str!("../src/lines.rs"),
+];
+
+/// Pedido das linhas `first..first+count` (viewport) com `margin` linhas de folga.
+fn request_lines(d: &mut Document, h: &mut Highlighter, first: u64, count: u64, margin: u64) -> SyntaxResult {
+    let req = d.syntax_request(first, count, margin).unwrap();
+    let r = h.process(&req).unwrap();
+    d.accept_syntax(r.clone());
+    r
+}
+
+#[test]
+fn janela_alinhada_e_limitada() {
+    let t = CORPUS.concat();
+    let budget = HighlightBudget { complete_limit: 0, ..HighlightBudget::default() };
+    let mut d = doc_with(&t);
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, budget);
+    let lines = t.lines().count() as u64;
+    for first in [0, lines / 3, lines / 2, lines - 50] {
+        let r = request_lines(&mut d, &mut h, first, 50, 10);
+        assert_eq!(r.mode, HighlightMode::WindowTooLarge);
+        let w = r.window.clone().unwrap();
+        // Viewport ± 32 KiB; início no começo de uma linha (ou no começo do texto).
+        assert!(w.start == 0 || t.as_bytes()[w.start - 1] == b'\n', "início alinhado à linha");
+        assert!(w.start <= r.viewport.start.saturating_sub(32 << 10) && r.viewport.start.saturating_sub(32 << 10) - w.start <= 32 << 10);
+        assert_eq!(w.end, (r.viewport.end + (32 << 10)).min(t.len()));
+        // Estilos só dentro da janela e do trecho pedido.
+        check_spans(&r.spans, &t);
+        assert!(r.spans.iter().all(|s| s.start >= w.start.max(r.range.start) && s.end <= w.end.min(r.range.end)));
+        assert!(!r.spans.is_empty());
+    }
+    // Uma linha gigante (sem quebras): a janela corta em bytes e não vira o documento.
+    let long = format!("fn f() {{ {} }}", "let a = \"ç\"; ".repeat(400_000));
+    let mut d = doc_with(&long);
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, budget);
+    let mid = long.len() / 2;
+    let req = d.syntax_request_bytes(mid..mid + 4096, mid - 1000..mid + 5096).unwrap();
+    let r = h.process(&req).unwrap();
+    let w = r.window.clone().unwrap();
+    assert!(w.len() <= 4096 + 2 * (32 << 10) + 4, "janela de {} bytes", w.len());
+    assert!(w.start >= mid - (32 << 10) - 4);
+    check_spans(&r.spans, &long);
+    assert!(r.spans.iter().any(|s| s.style == Style::String));
+    // Margem que cai no meio de um caractere (texto de várias linhas com "ç", 2 bytes):
+    // sem pânico, janela em limites de caractere.
+    let accents = "// çççççççççççççççççççç\n".repeat(200);
+    let mut da = doc_with(&accents);
+    for k in 0..8 {
+        let at = 2_000 + k * 2;
+        let req = da.syntax_request_bytes(at..at + 10, at..at + 10).unwrap();
+        let w = Highlighter::with_budget(SyntaxLanguage::Rust, HighlightBudget { window_margin: 1001 + k, ..budget }).process(&req).unwrap().window.unwrap();
+        assert!(accents.is_char_boundary(w.start) && accents.is_char_boundary(w.end));
+    }
+    // Viewport gigante (a linha inteira como viewport): limitado a 1 MiB + margens.
+    let req = d.syntax_request(0, 1, 0).unwrap();
+    let r = h.process(&req).unwrap();
+    assert!(r.window.unwrap().len() <= (1 << 20) + 2 * (32 << 10) + 4);
+}
+
+/// Concordância do modo janela com o modo completo no viewport (ADR 0004, §4: ≥ 98%).
+#[test]
+fn janela_concorda_com_o_modo_completo() {
+    let t = CORPUS.concat();
+    let lines = t.lines().count() as u64;
+    let mut full_doc = doc_with(&t);
+    let mut full = Highlighter::new(SyntaxLanguage::Rust);
+    let complete = highlight_all(&mut full_doc, &mut full);
+    assert_eq!(complete.mode, HighlightMode::Complete);
+    let reference = paint(&complete.spans, t.len());
+    let mut d = doc_with(&t);
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, HighlightBudget { complete_limit: 0, ..HighlightBudget::default() });
+    let (mut same, mut total, mut worst) = (0usize, 0usize, 1.0f64);
+    let views = 80u64;
+    for i in 0..views {
+        let first = i * (lines - 60) / views;
+        let r = request_lines(&mut d, &mut h, first, 60, 0);
+        let got = paint(&r.spans, t.len());
+        let v = r.viewport.clone();
+        let eq = v.clone().filter(|&b| got[b] == reference[b]).count();
+        worst = worst.min(eq as f64 / v.len() as f64);
+        same += eq;
+        total += v.len();
+    }
+    let ratio = same as f64 / total as f64;
+    println!("concordância janela × completo: {:.2}% no total, pior viewport {:.2}% ({views} viewports de 60 linhas, {} KiB de código)", ratio * 100.0, worst * 100.0, t.len() >> 10);
+    assert!(ratio >= 0.98, "concordância {ratio}");
+}
+
+#[test]
+fn janela_quadruplas_utf16() {
+    let line = "let s = \"olá 日本 🙂\"; // ç\r\n";
+    let t = format!("fn f() {{\r\n{}}}\r\n", line.repeat(5_000));
+    let mut d = doc_with(&t);
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, HighlightBudget { complete_limit: 0, ..HighlightBudget::default() });
+    let r = request_lines(&mut d, &mut h, 2_500, 30, 5);
+    assert_eq!(r.mode, HighlightMode::WindowTooLarge);
+    let q = d.syntax_lines(2_500, 30, 1 << 20);
+    let quads: Vec<[u32; 4]> = q.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    let l16: Vec<u16> = line.trim_end_matches("\r\n").encode_utf16().collect();
+    let open = line.find('"').unwrap() as u32; // ASCII antes da aspa
+    let comment = line[..line.find("//").unwrap()].encode_utf16().count() as u32;
+    for n in 2_500..2_530u32 {
+        let mine: Vec<_> = quads.iter().filter(|q| q[0] == n).collect();
+        assert!(mine.iter().all(|q| (q[1] + q[2]) as usize <= l16.len()));
+        assert!(mine.iter().any(|q| q[1] == open && q[3] == Style::String as u32 && q[2] == "\"olá 日本 🙂\"".encode_utf16().count() as u32), "linha {n}: string em UTF-16");
+        assert!(mine.iter().any(|q| q[1] == comment && q[1] + q[2] == l16.len() as u32 && q[3] == Style::Comment as u32), "linha {n}: comentário até antes do \\r");
+    }
+}
+
+/// Proteção por latência com relógio injetado: o limite de "reparse lento" é zero
+/// (todo reparse incremental conta), e o tempo passa só por `process_at`.
+#[test]
+fn latencia_janela_e_nova_tentativa() {
+    let budget = HighlightBudget { slow_reparse: Duration::ZERO, ..HighlightBudget::default() };
+    let mut d = doc_with(&code(5_000));
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, budget);
+    let t0 = Instant::now();
+    let mut now = t0;
+    let mut go = |d: &mut Document, h: &mut Highlighter, advance_ms: u64, edit: bool| -> SyntaxResult {
+        now += Duration::from_millis(advance_ms);
+        if edit {
+            d.edit(20..20, " ").unwrap();
+        }
+        let req = d.syntax_request(0, 40, 0).unwrap();
+        let r = h.process_at(&req, now).unwrap();
+        d.accept_syntax(r.clone());
+        r
+    };
+    // Primeiro parse (do zero) não conta.
+    assert_eq!(go(&mut d, &mut h, 0, false).mode, HighlightMode::Complete);
+    // 4 reparses lentos: continua completo; o 5º leva à janela.
+    for _ in 0..4 {
+        assert_eq!(go(&mut d, &mut h, 100, true).mode, HighlightMode::Complete);
+    }
+    let r = go(&mut d, &mut h, 100, true);
+    assert_eq!(r.mode, HighlightMode::WindowSlow);
+    assert_eq!(r.retry_after, Some(Duration::from_secs(2)));
+    assert_eq!(h.slow_degradations, 1);
+    // Em atividade (pedidos a cada 500 ms), fica na janela, com estilos.
+    for _ in 0..6 {
+        let r = go(&mut d, &mut h, 500, true);
+        assert_eq!(r.mode, HighlightMode::WindowSlow);
+        assert!(r.window.is_some() && !r.spans.is_empty());
+    }
+    // 1,9 s parado: ainda não; 2 s: nova tentativa, de volta ao completo.
+    assert_eq!(go(&mut d, &mut h, 1_900, false).mode, HighlightMode::WindowSlow);
+    let r = go(&mut d, &mut h, 2_000, false);
+    assert_eq!(r.mode, HighlightMode::Complete);
+    assert!(r.window.is_none() && !r.spans.is_empty());
+    assert_eq!((h.retries, h.retry_idle()), (1, Duration::from_secs(4)));
+    // O parse da nova tentativa é do zero e não conta: são precisos mais 5 lentos.
+    for _ in 0..4 {
+        assert_eq!(go(&mut d, &mut h, 100, true).mode, HighlightMode::Complete);
+    }
+    assert_eq!(go(&mut d, &mut h, 100, true).retry_after, Some(Duration::from_secs(4)));
+    // Intervalo crescente: 4, 8, 16, 32, 60, 60 s.
+    for expected in [4u64, 8, 16, 32, 60, 60] {
+        assert_eq!(h.mode(), HighlightMode::WindowSlow);
+        assert_eq!(go(&mut d, &mut h, expected * 1000 - 1, false).mode, HighlightMode::WindowSlow, "antes de {expected} s");
+        assert_eq!(go(&mut d, &mut h, expected * 1000, false).mode, HighlightMode::Complete, "depois de {expected} s");
+        for _ in 0..5 {
+            go(&mut d, &mut h, 100, true);
+        }
+    }
+    assert_eq!(h.retry_idle(), Duration::from_secs(60));
+    // Volta a 2 s depois de 60 s seguidos no modo completo (decisão do fundador).
+    assert_eq!(go(&mut d, &mut h, 60_000, false).mode, HighlightMode::Complete);
+    assert_eq!(go(&mut d, &mut h, 30_000, true).mode, HighlightMode::Complete); // 30 s
+    assert_eq!(go(&mut d, &mut h, 29_999, true).mode, HighlightMode::Complete); // 59,999 s
+    assert_eq!(h.retry_idle(), Duration::from_secs(60), "ainda não completou 60 s");
+    assert_eq!(go(&mut d, &mut h, 1, true).mode, HighlightMode::Complete); // 60 s
+    assert_eq!(h.retry_idle(), Duration::from_secs(2));
+    assert_eq!(go(&mut d, &mut h, 100, true).mode, HighlightMode::Complete); // 4º lento
+    let r = go(&mut d, &mut h, 100, true); // 5º lento desde a volta
+    assert_eq!((r.mode, r.retry_after), (HighlightMode::WindowSlow, Some(Duration::from_secs(2))));
+    // Um reparse rápido zera a sequência: com limite alto, nunca degrada.
+    let mut d = doc_with(&code(5_000));
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, HighlightBudget { slow_reparse: Duration::from_secs(3600), ..HighlightBudget::default() });
+    for _ in 0..20 {
+        assert_eq!(go(&mut d, &mut h, 100, true).mode, HighlightMode::Complete);
+    }
+    // Arquivo que cresce acima do limite enquanto está na janela por latência: janela
+    // por tamanho; ao encolher, a latência continua valendo até a nova tentativa.
+    let mut d = doc_with(&code(5_000));
+    let mut h = Highlighter::with_budget(SyntaxLanguage::Rust, HighlightBudget { slow_reparse: Duration::ZERO, ..small_budget() });
+    go(&mut d, &mut h, 0, false);
+    for _ in 0..5 {
+        go(&mut d, &mut h, 100, true);
+    }
+    assert_eq!(h.mode(), HighlightMode::WindowSlow);
+    resize(&mut d, 12_000);
+    assert_eq!(go(&mut d, &mut h, 100, false).mode, HighlightMode::WindowTooLarge);
+    resize(&mut d, 5_000);
+    assert_eq!(go(&mut d, &mut h, 100, false).mode, HighlightMode::WindowSlow);
+    assert_eq!(go(&mut d, &mut h, 2_000, false).mode, HighlightMode::Complete);
 }
 
 #[test]
@@ -389,9 +676,9 @@ fn modo_nao_reconhecido() {
 fn resultado_antigo_nao_e_aplicado_e_mais_novo_e_deslocado() {
     let mut d = doc_with("fn a() {}\nfn b() {}\n");
     let mut h = Highlighter::new(SyntaxLanguage::Rust);
-    let first = d.syntax_request(0, u64::MAX).unwrap();
+    let first = d.syntax_request(0, u64::MAX, 0).unwrap();
     d.edit(0..0, "// x\n").unwrap();
-    let second = d.syntax_request(0, u64::MAX).unwrap();
+    let second = d.syntax_request(0, u64::MAX, 0).unwrap();
     assert!(first.is_superseded() && !second.is_superseded());
     // A fila processa em ordem; o primeiro pode ser agrupado (superado, sem trabalho).
     let r1 = h.process(&first);
@@ -402,7 +689,7 @@ fn resultado_antigo_nao_e_aplicado_e_mais_novo_e_deslocado() {
     }
     assert_eq!(d.syntax_spans(), r2.spans);
     // Resultado de uma revisão anterior chega depois de edições: aceito, deslocado.
-    let req = d.syntax_request(0, u64::MAX).unwrap();
+    let req = d.syntax_request(0, u64::MAX, 0).unwrap();
     d.edit(0..0, "\n\n").unwrap(); // 2 bytes antes de tudo
     let r = h.process(&req).unwrap();
     let spans_before = r.spans.clone();
@@ -413,7 +700,7 @@ fn resultado_antigo_nao_e_aplicado_e_mais_novo_e_deslocado() {
         assert_eq!((a.start, a.end, a.style), (b.start + 2, b.end + 2, b.style));
     }
     // Mesma revisão, outro trecho (rolagem): aceito.
-    let req = d.syntax_request(1, 1).unwrap();
+    let req = d.syntax_request(1, 1, 0).unwrap();
     let r = h.process(&req).unwrap();
     assert!(d.accept_syntax(r));
 }
@@ -449,13 +736,13 @@ fn agrupamento_e_cancelamento() {
     let mut reqs = Vec::new();
     for i in 0..3u64 {
         d.edit(i..i, "x").unwrap();
-        reqs.push(d.syntax_request(0, u64::MAX).unwrap());
+        reqs.push(d.syntax_request(0, u64::MAX, 0).unwrap());
     }
     // Mais pedidos superados que o limite: o terceiro seguido é processado mesmo assim.
     let mut more = Vec::new();
     for i in 0..3u64 {
         d.edit(i..i, "y").unwrap();
-        more.push(d.syntax_request(0, u64::MAX).unwrap());
+        more.push(d.syntax_request(0, u64::MAX, 0).unwrap());
     }
     let results: Vec<_> = reqs.iter().chain(&more[..2]).map(|r| h.process(r)).collect();
     assert!(results[0].is_none() && results[1].is_none(), "superados agrupados");
@@ -469,7 +756,7 @@ fn agrupamento_e_cancelamento() {
 }
 
 fn manual(seq: u64, revision: u64, range: std::ops::Range<usize>, spans: Vec<StyleSpan>, has_error: bool) -> SyntaxResult {
-    SyntaxResult { revision, seq, range, spans, mode: HighlightMode::Complete, has_error, parse_time: Duration::ZERO, query_time: Duration::ZERO }
+    SyntaxResult { revision, seq, viewport: range.clone(), range, spans, mode: HighlightMode::Complete, window: None, has_error, retry_after: None, parse_time: Duration::ZERO, query_time: Duration::ZERO }
 }
 
 #[test]
@@ -484,22 +771,43 @@ fn protecao_contra_atualizacao_destrutiva() {
     let mut seq = 1;
     // Resultados com erro que perdem mais da metade: mantidos os anteriores, 3 vezes.
     for _ in 0..3 {
-        d.syntax_request(0, 1).unwrap();
+        d.syntax_request(0, 1, 0).unwrap();
         seq += 1;
         assert!(!d.accept_syntax(manual(seq, rev, 0..t.len(), Vec::new(), true)));
         assert_eq!(d.syntax_spans(), good.spans);
     }
     // Na quarta, desiste da proteção.
-    d.syntax_request(0, 1).unwrap();
+    d.syntax_request(0, 1, 0).unwrap();
     seq += 1;
     assert!(d.accept_syntax(manual(seq, rev, 0..t.len(), Vec::new(), true)));
     assert!(d.syntax_spans().is_empty());
     // Sem erro na árvore, a perda é legítima e é aplicada logo.
     let mut d = doc_with(t);
     highlight_all(&mut d, &mut h);
-    d.syntax_request(0, 1).unwrap();
-    d.syntax_request(0, 1).unwrap();
+    d.syntax_request(0, 1, 0).unwrap();
+    d.syntax_request(0, 1, 0).unwrap();
     assert!(d.accept_syntax(manual(3, rev, 0..t.len(), Vec::new(), false)));
+    // A perda é medida no viewport: fora dele, um resultado com erro é aplicado logo.
+    let two = format!("{t}{t}");
+    let mut d = doc_with(&two);
+    let good = highlight_all(&mut d, &mut h);
+    let rev = d.revision();
+    d.syntax_request(1, 1, 0).unwrap();
+    d.syntax_request(1, 1, 0).unwrap();
+    // Perde todos os estilos da linha 0; a linha 1 (o viewport) fica igual.
+    let kept: Vec<StyleSpan> = good.spans.iter().copied().filter(|s| s.start >= t.len()).collect();
+    let mut r = manual(3, rev, 0..two.len(), kept.clone(), true);
+    r.viewport = t.len()..two.len();
+    assert!(d.accept_syntax(r), "perda fora do viewport não aciona a proteção");
+    assert_eq!(d.syntax_spans(), kept);
+    // A mesma perda dentro do viewport aciona a proteção.
+    let mut d = doc_with(&two);
+    highlight_all(&mut d, &mut h);
+    d.syntax_request(0, 1, 0).unwrap();
+    d.syntax_request(0, 1, 0).unwrap();
+    let mut r = manual(3, rev, 0..two.len(), kept, true);
+    r.viewport = 0..t.len();
+    assert!(!d.accept_syntax(r), "perda no viewport aciona a proteção");
 }
 
 #[test]
@@ -536,13 +844,26 @@ fn quadruplas_utf16() {
     // Limite de bytes por linha.
     let short = d.syntax_lines(0, 1, 3);
     assert!(short.chunks(4).all(|c| c[1] + c[2] <= 3));
+    // Limites no meio de um caractere (o "á" de "olá", o emoji) recuam até o começo
+    // dele, sem pânico.
+    let a = lines[0].find('á').unwrap() as u64;
+    let e = lines[0].find('🙂').unwrap() as u64;
+    for (from, to) in [(a + 1, a + 6), (a, e + 2), (e + 1, e + 3), (e + 3, e + 1)] {
+        let seg = d.syntax_runs(0, from, to);
+        assert!(seg.chunks(4).all(|c| c.len() == 4));
+    }
+    assert_eq!(d.syntax_runs(0, a + 1, a + 2), d.syntax_runs(0, a, a + 2), "início recua até o começo do caractere");
+    for max in 0..40u64 {
+        let q = d.syntax_lines(0, 1, max);
+        assert!(q.chunks(4).all(|c| c[1] + c[2] <= max as u32));
+    }
 }
 
 #[test]
 fn documento_sem_destaque_nao_registra_nada() {
     let mut d = Document::new_untitled();
     d.replace_selection("fn main() {}").unwrap();
-    assert!(d.syntax_request(0, 10).is_none());
+    assert!(d.syntax_request(0, 10, 0).is_none());
     assert!(d.syntax_lines(0, 10, 100).is_empty());
     assert_eq!(d.highlight_mode(), None);
 }
@@ -556,7 +877,7 @@ fn medicoes() {
     for (name, t) in [("1 MiB", &base), ("4 MiB", &near)] {
         let mut d = doc_with(t);
         let mut h = Highlighter::new(SyntaxLanguage::Rust);
-        let req = d.syntax_request(0, 80).unwrap();
+        let req = d.syntax_request(0, 80, 0).unwrap();
         let start = Instant::now();
         let r = h.process(&req).unwrap();
         let first = start.elapsed();
@@ -568,7 +889,7 @@ fn medicoes() {
             let at = mid + i;
             let m = Instant::now();
             d.edit(at..at, "x").unwrap();
-            let req = d.syntax_request(mid_line.saturating_sub(40), 120).unwrap();
+            let req = d.syntax_request(mid_line.saturating_sub(40), 120, 0).unwrap();
             let main_req = m.elapsed();
             let s = Instant::now();
             let r = h.process(&req).unwrap();
@@ -598,3 +919,128 @@ fn medicoes() {
     }
 }
 
+
+/// Memória residente do processo (KiB), pelo `ps` do sistema.
+fn rss_kib() -> u64 {
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+}
+
+fn pct(v: &mut [Duration], p: f64) -> f64 {
+    v.sort();
+    v[((v.len() - 1) as f64 * p) as usize].as_secs_f64() * 1000.0
+}
+
+/// Arquivos grandes no modo janela (rodar em release com `--ignored --nocapture
+/// --test-threads=1`): tempo por pedido, custo na thread principal e memória.
+#[test]
+#[ignore]
+fn medicoes_arquivos_grandes() {
+    let corpus = CORPUS.concat();
+    let lines_text = |n: usize| -> String {
+        let mut t = corpus.repeat(n / corpus.len() + 1);
+        let mut cut = n;
+        while !t.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        t.truncate(cut);
+        t
+    };
+    let one_line = |n: usize| -> String {
+        let unit = "let a = \"ç\"; /* c */ f(1, 2); ";
+        unit.repeat(n / unit.len())
+    };
+    let cases: Vec<(&str, String)> = vec![
+        ("100 MiB", lines_text(100 << 20)),
+        ("128 MiB (64 KiB abaixo do limite)", lines_text((128 << 20) - (64 << 10))),
+        ("128 MiB numa linha só (64 KiB abaixo do limite)", one_line((128 << 20) - (64 << 10))),
+        ("128 MiB + 64 KiB", lines_text((128 << 20) + (64 << 10))),
+    ];
+    for (name, t) in cases {
+        let base = rss_kib();
+        // O texto de origem continua vivo até o fim: memória liberada no meio da
+        // medição seria reaproveitada pelo destaque e esconderia o custo dele.
+        let mut d = doc_with(&t);
+        let with_doc = rss_kib();
+        let mut h = Highlighter::new(SyntaxLanguage::Rust);
+        let len = t.len();
+        let single = !t.contains('\n');
+        // Viewport: 60 linhas no meio (ou 4 KiB no meio da linha única).
+        let mid = len / 2;
+        let mid_line = if single { 0 } else { t.as_bytes()[..mid].iter().filter(|&&b| b == b'\n').count() as u64 };
+        let request = |d: &mut Document| {
+            if single { d.syntax_request_bytes(mid..mid + 4096, mid.saturating_sub(4096)..mid + 8192).unwrap() } else { d.syntax_request(mid_line, 60, 20).unwrap() }
+        };
+        let req = request(&mut d);
+        let s = Instant::now();
+        let r = h.process(&req).unwrap();
+        let first = s.elapsed();
+        let mode = r.mode;
+        let window = r.window.clone().map_or(0, |w| w.len());
+        d.accept_syntax(r);
+        let mut peak = rss_kib();
+        let (mut work, mut main) = (Vec::new(), Vec::new());
+        let at = mid as u64 + 100;
+        for i in 0..200u64 {
+            let m = Instant::now();
+            d.edit(at + i..at + i, "x").unwrap();
+            let req = request(&mut d);
+            let main_req = m.elapsed();
+            let s = Instant::now();
+            let r = h.process(&req).unwrap();
+            work.push(s.elapsed());
+            let m = Instant::now();
+            d.accept_syntax(r);
+            let _ = if single { d.syntax_runs(0, mid as u64, mid as u64 + 4096) } else { d.syntax_lines(mid_line, 60, 4096) };
+            main.push(main_req + m.elapsed());
+            if i % 20 == 0 {
+                peak = peak.max(rss_kib());
+            }
+        }
+        println!(
+            "{name}: modo {mode:?}, janela {} KiB | primeiro pedido {:.1} ms | por tecla: trabalho na fila p50 {:.2} p99 {:.2} máx {:.2} ms; thread principal p50 {:.3} p99 {:.3} ms | memória: documento {} MiB, destaque (pico acima do documento) {:.1} MiB",
+            window >> 10,
+            first.as_secs_f64() * 1000.0,
+            pct(&mut work, 0.5),
+            pct(&mut work, 0.99),
+            pct(&mut work, 1.0),
+            pct(&mut main, 0.5),
+            pct(&mut main, 0.99),
+            (with_doc.saturating_sub(base)) >> 10,
+            peak.saturating_sub(with_doc) as f64 / 1024.0,
+        );
+        drop(t);
+    }
+}
+
+/// Casos reais de latência no modo completo, perto do limite de 4,1 MiB: abrir uma
+/// string, uma string bruta ou um comentário de bloco no começo do arquivo e continuar
+/// digitando (orçamento padrão: 5 reparses seguidos de 100 ms ou mais → janela).
+#[test]
+#[ignore]
+fn medicao_latencia_estrutura_quebrada() {
+    let corpus = CORPUS.concat();
+    let t = corpus.repeat(COMPLETE_LIMIT_BYTES / corpus.len());
+    for (name, opener) in [("aspa", "fn x() { let s = \""), ("string bruta", "const S: &str = r#\""), ("comentário de bloco", "/*")] {
+        let mut d = doc_with(&t);
+        let mut h = Highlighter::new(SyntaxLanguage::Rust);
+        let req = d.syntax_request(0, 60, 20).unwrap();
+        let r = h.process(&req).unwrap();
+        d.accept_syntax(r);
+        let base = rss_kib();
+        let (mut times, mut modes, mut peak) = (Vec::new(), Vec::new(), base);
+        let mut at = 0u64;
+        for piece in [opener, "a", "b", "c", "d", "e", "f", "g", "h", "i"] {
+            d.edit(at..at, piece).unwrap();
+            at += piece.len() as u64;
+            let req = d.syntax_request(0, 60, 20).unwrap();
+            let s = Instant::now();
+            let r = h.process(&req).unwrap();
+            times.push(format!("{:.0}", s.elapsed().as_secs_f64() * 1000.0));
+            modes.push(match r.mode { HighlightMode::Complete => "C", HighlightMode::WindowSlow => "J", _ => "?" });
+            d.accept_syntax(r);
+            peak = peak.max(rss_kib());
+        }
+        println!("{name} em {} KiB: trabalho por tecla (ms) {:?}; modo após cada tecla {:?} (C completo, J janela por latência); degradações {}; memória acima do documento {:.1} MiB", t.len() >> 10, times, modes, h.slow_degradations, peak.saturating_sub(base) as f64 / 1024.0);
+    }
+}

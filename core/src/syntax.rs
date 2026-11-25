@@ -16,10 +16,16 @@
 //! A tecla nunca espera pelo parser: a thread principal não toca na árvore nem trava
 //! nada que o parser segure.
 //!
-//! Modos (ADR 0004, §2.5; parâmetros da §4): completo até o orçamento de memória do
-//! código (192 MiB ÷ 47 ≈ 4,1 MiB), com histerese de 10%; acima dele, desligado (o
-//! modo janela fica para depois deste bloco); desligado também se o primeiro parse
-//! não reconhece mais da metade dos bytes.
+//! Modos (ADR 0004, §2.5 e §2.6; parâmetros da §4, em `HighlightBudget`):
+//! - completo até o orçamento de memória do código (192 MiB ÷ 47 ≈ 4,1 MiB);
+//! - janela (viewport ± 32 KiB, início alinhado à linha) até 128 MiB;
+//! - desligado acima disso;
+//! - histerese de 10%: sai do modo ao passar do limite, só volta abaixo de 90% dele;
+//! - latência: 5 reparses incrementais seguidos de 100 ms ou mais levam à janela; o
+//!   modo completo é tentado de novo depois de 2 s sem pedidos, com o intervalo
+//!   dobrando até 60 s, e o intervalo volta a 2 s depois de 60 s seguidos no modo
+//!   completo (decisão do fundador, 2026-11-24);
+//! - desligado também se o primeiro parse não reconhece mais da metade dos bytes.
 
 use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,25 +127,131 @@ fn config(language: SyntaxLanguage) -> &'static LanguageConfig {
 pub enum HighlightMode {
     /// Árvore incremental do arquivo inteiro.
     Complete,
-    /// Arquivo acima do orçamento do modo completo (o modo janela ainda não existe).
+    /// Arquivo acima do orçamento do modo completo: só uma janela em volta do viewport.
+    WindowTooLarge,
+    /// Reparses lentos seguidos no modo completo: janela até a nova tentativa.
+    WindowSlow,
+    /// Arquivo acima do limite do modo janela.
     OffTooLarge,
     /// O primeiro parse não reconheceu mais da metade dos bytes: desligado até reabrir.
     OffUnrecognized,
 }
 
-/// Orçamento do modo completo em código: pico de 192 MiB por documento ÷ fator 47.
-pub const COMPLETE_LIMIT_BYTES: usize = (192 << 20) / 47;
-/// Histerese da troca de modo (10%).
-const HYSTERESIS: f64 = 0.10;
-/// Fração de bytes não reconhecidos no primeiro parse acima da qual o destaque desliga.
-const UNRECOGNIZED_LIMIT: f64 = 0.5;
-/// Cancelamento: só depois deste tempo de trabalho, e no máximo `MAX_CANCELS` seguidos.
-const CANCEL_AFTER: Duration = Duration::from_millis(8);
-const MAX_CANCELS: u32 = 2;
-/// Atualização destrutiva: perda de mais da metade dos bytes com estilo (mínimo de 64)
-/// num resultado de árvore com erro; desiste depois de 3 proteções seguidas.
-const GUARD_MIN_BYTES: u64 = 64;
-const GUARD_MAX: u32 = 3;
+impl HighlightMode {
+    pub fn is_window(self) -> bool {
+        matches!(self, HighlightMode::WindowTooLarge | HighlightMode::WindowSlow)
+    }
+}
+
+/// Orçamento de memória por documento, no modo completo (ADR 0004, §4).
+const PER_DOCUMENT_PEAK: usize = 192 << 20;
+/// Fator de pico de memória do Tree-sitter em código (T4 da PoC-4).
+const CODE_PEAK_FACTOR: usize = 47;
+/// Limite do modo completo em código: 192 MiB ÷ 47 ≈ 4,1 MiB.
+pub const COMPLETE_LIMIT_BYTES: usize = PER_DOCUMENT_PEAK / CODE_PEAK_FACTOR;
+/// Limite do modo janela: acima dele, desligado.
+pub const WINDOW_LIMIT_BYTES: usize = 128 << 20;
+
+/// Parâmetros operacionais do destaque (ADR 0004, §4). Os valores padrão são os do
+/// ADR; os testes injetam outros para exercitar as transições sem arquivos enormes
+/// nem dependência do relógio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HighlightBudget {
+    /// Maior documento no modo completo.
+    pub complete_limit: usize,
+    /// Maior documento no modo janela.
+    pub window_limit: usize,
+    /// Margem da janela em volta do viewport (bytes, cada lado).
+    pub window_margin: usize,
+    /// Maior viewport considerado para a janela (proteção contra um "viewport" que
+    /// seja uma linha gigante inteira: a janela nunca vira o documento).
+    pub window_viewport_max: usize,
+    /// Histerese da troca de modo: sair ao passar do limite, voltar abaixo de
+    /// `limite × (1 − histerese)`.
+    pub hysteresis: f64,
+    /// Fração de bytes não reconhecidos no primeiro parse que desliga o destaque.
+    pub unrecognized_limit: f64,
+    /// Reparse incremental lento, e quantos seguidos levam ao modo janela.
+    pub slow_reparse: Duration,
+    pub slow_reparse_count: u32,
+    /// Nova tentativa do modo completo depois deste tempo sem pedidos, dobrando a cada
+    /// tentativa até `retry_idle_max`; volta a `retry_idle` depois de
+    /// `retry_reset_after` seguidos no modo completo (decisão do fundador, 2026-11-24).
+    pub retry_idle: Duration,
+    pub retry_idle_max: Duration,
+    pub retry_reset_after: Duration,
+    /// Cancelamento: só depois deste tempo de trabalho, no máximo `max_cancels` seguidos.
+    pub cancel_after: Duration,
+    pub max_cancels: u32,
+    /// Atualização destrutiva: perda de mais da metade dos bytes com estilo no viewport
+    /// (mínimo `guard_min_bytes`), num resultado de árvore com erro; desiste depois de
+    /// `guard_max` proteções seguidas.
+    pub guard_min_bytes: u64,
+    pub guard_max: u32,
+}
+
+impl Default for HighlightBudget {
+    fn default() -> Self {
+        HighlightBudget {
+            complete_limit: COMPLETE_LIMIT_BYTES,
+            window_limit: WINDOW_LIMIT_BYTES,
+            window_margin: 32 << 10,
+            window_viewport_max: 1 << 20,
+            hysteresis: 0.10,
+            unrecognized_limit: 0.5,
+            slow_reparse: Duration::from_millis(100),
+            slow_reparse_count: 5,
+            retry_idle: Duration::from_secs(2),
+            retry_idle_max: Duration::from_secs(60),
+            retry_reset_after: Duration::from_secs(60),
+            cancel_after: Duration::from_millis(8),
+            max_cancels: 2,
+            guard_min_bytes: 64,
+            guard_max: 3,
+        }
+    }
+}
+
+impl HighlightBudget {
+    fn shrink(&self, limit: usize) -> usize {
+        (limit as f64 * (1.0 - self.hysteresis)) as usize
+    }
+
+    /// Modo pelo tamanho, partindo do atual (histerese: sai ao passar do limite e só
+    /// volta para o modo melhor abaixo de 90% dele). Não trata latência nem
+    /// reconhecimento.
+    pub fn mode_for_size(&self, len: usize, current: Option<HighlightMode>) -> HighlightMode {
+        let degraded_by_size = matches!(current, Some(HighlightMode::WindowTooLarge | HighlightMode::OffTooLarge));
+        let complete_ok = if degraded_by_size { len <= self.shrink(self.complete_limit) } else { len <= self.complete_limit };
+        if complete_ok {
+            return HighlightMode::Complete;
+        }
+        let window_ok = if current == Some(HighlightMode::OffTooLarge) { len <= self.shrink(self.window_limit) } else { len <= self.window_limit };
+        if window_ok { HighlightMode::WindowTooLarge } else { HighlightMode::OffTooLarge }
+    }
+
+    /// Janela do modo janela: viewport (limitado a `window_viewport_max`) com
+    /// `window_margin` de cada lado; o início é alinhado ao começo da linha quando isso
+    /// não aumenta a janela em mais de uma margem (numa linha gigante, corta em bytes).
+    pub fn window_for(&self, rope: &Rope, viewport: &Range<usize>) -> Range<usize> {
+        let len = rope.byte_len();
+        let vs = viewport.start.min(len);
+        let ve = viewport.end.clamp(vs, len).min(vs.saturating_add(self.window_viewport_max));
+        // Margem em bytes: os cortes recuam (início) ou avançam (fim) até um limite de
+        // caractere antes de qualquer consulta à rope.
+        let mut start = vs.saturating_sub(self.window_margin);
+        while !rope.is_char_boundary(start) {
+            start -= 1;
+        }
+        let aligned = rope.byte_of_line(rope.line_of_byte(start));
+        let start = if start - aligned <= self.window_margin { aligned } else { start };
+        let mut end = ve.saturating_add(self.window_margin).min(len);
+        while !rope.is_char_boundary(end) {
+            end += 1;
+        }
+        start..end
+    }
+}
 
 /// Trecho de bytes com uma categoria. Os trechos de um resultado são ordenados e não
 /// se sobrepõem.
@@ -161,7 +273,9 @@ pub struct SyntaxRequest {
     edits: Vec<InputEdit>,
     /// O texto mudou de um jeito que não vira `InputEdit`: parse do zero.
     reset: bool,
-    /// Trecho a destacar (bytes), normalmente o viewport com folga.
+    /// Trecho visível (bytes): centro da janela e medida da proteção destrutiva.
+    viewport: Range<usize>,
+    /// Trecho a destacar (bytes): o viewport com folga.
     range: Range<usize>,
     language: SyntaxLanguage,
     /// Um pedido mais novo já existe.
@@ -182,12 +296,18 @@ impl SyntaxRequest {
 pub struct SyntaxResult {
     pub revision: u64,
     pub seq: u64,
+    pub viewport: Range<usize>,
     pub range: Range<usize>,
     pub spans: Vec<StyleSpan>,
     pub mode: HighlightMode,
+    /// Trecho parseado no modo janela.
+    pub window: Option<Range<usize>>,
     /// A árvore tem nós de erro (para a proteção contra atualização destrutiva).
     pub has_error: bool,
-    /// Tempo do reparse e da consulta (instrumentação).
+    /// No modo janela por latência: tempo sem pedidos depois do qual um pedido faz a
+    /// nova tentativa do modo completo (o app agenda um pedido para esse momento).
+    pub retry_after: Option<Duration>,
+    /// Tempo do parse e da consulta (instrumentação).
     pub parse_time: Duration,
     pub query_time: Duration,
 }
@@ -195,30 +315,77 @@ pub struct SyntaxResult {
 /// Parser e árvore de um documento. Vive na fila de segundo plano.
 pub struct Highlighter {
     language: SyntaxLanguage,
+    budget: HighlightBudget,
     parser: Parser,
+    /// Árvore incremental do modo completo (a do modo janela não é guardada).
     tree: Option<Tree>,
     cursor: QueryCursor,
     mode: HighlightMode,
     parsed_once: bool,
     cancels_in_row: u32,
+    /// O parser está limitado a uma janela (`set_included_ranges`).
+    windowed: bool,
+    /// Proteção por latência.
+    slow_streak: u32,
+    slow_degraded: bool,
+    retry_idle: Duration,
+    last_request: Option<Instant>,
+    complete_since: Option<Instant>,
+    /// Instrumentação: degradações por latência e novas tentativas.
+    pub slow_degradations: u32,
+    pub retries: u32,
 }
 
 impl Highlighter {
     pub fn new(language: SyntaxLanguage) -> Highlighter {
+        Highlighter::with_budget(language, HighlightBudget::default())
+    }
+
+    pub fn with_budget(language: SyntaxLanguage, budget: HighlightBudget) -> Highlighter {
         let mut parser = Parser::new();
         parser.set_language(&config(language).language).expect("versão de ABI da gramática");
-        Highlighter { language, parser, tree: None, cursor: QueryCursor::new(), mode: HighlightMode::Complete, parsed_once: false, cancels_in_row: 0 }
+        Highlighter {
+            language,
+            budget,
+            parser,
+            tree: None,
+            cursor: QueryCursor::new(),
+            mode: HighlightMode::Complete,
+            parsed_once: false,
+            cancels_in_row: 0,
+            windowed: false,
+            slow_streak: 0,
+            slow_degraded: false,
+            retry_idle: budget.retry_idle,
+            last_request: None,
+            complete_since: None,
+            slow_degradations: 0,
+            retries: 0,
+        }
     }
 
     pub fn mode(&self) -> HighlightMode {
         self.mode
     }
 
-    /// Processa um pedido. Todo pedido tem de passar por aqui, em ordem (as edições
-    /// dele precisam chegar à árvore); um pedido superado pode deixar de fazer o
-    /// reparse (agrupamento) ou ser cancelado depois de `CANCEL_AFTER` de trabalho,
-    /// no máximo `MAX_CANCELS` vezes seguidas. `None`: cancelado.
+    /// Intervalo atual da nova tentativa do modo completo.
+    pub fn retry_idle(&self) -> Duration {
+        self.retry_idle
+    }
+
     pub fn process(&mut self, request: &SyntaxRequest) -> Option<SyntaxResult> {
+        self.process_at(request, Instant::now())
+    }
+
+    /// Processa um pedido no instante `now` (relógio injetável nos testes). Todo pedido
+    /// tem de passar por aqui, em ordem (as edições dele precisam chegar à árvore); um
+    /// pedido superado pode deixar de fazer o reparse (agrupamento) ou ser cancelado
+    /// depois de `cancel_after` de trabalho, no máximo `max_cancels` vezes seguidas.
+    /// `None`: cancelado.
+    pub fn process_at(&mut self, request: &SyntaxRequest, now: Instant) -> Option<SyntaxResult> {
+        let b = self.budget;
+        let idle = self.last_request.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        self.last_request = Some(now);
         if request.reset {
             self.tree = None;
         } else if let Some(tree) = self.tree.as_mut() {
@@ -232,60 +399,163 @@ impl Highlighter {
             self.tree = None;
         }
         // Agrupamento: um pedido já superado, sem começar, não faz o reparse.
-        if request.is_superseded() && self.cancels_in_row < MAX_CANCELS {
+        if request.is_superseded() && self.cancels_in_row < b.max_cancels {
             self.cancels_in_row += 1;
             return None;
         }
-        let len = request.rope.byte_len();
-        self.mode = match self.mode {
-            HighlightMode::OffUnrecognized => HighlightMode::OffUnrecognized,
-            HighlightMode::Complete if len as f64 > COMPLETE_LIMIT_BYTES as f64 * (1.0 + HYSTERESIS) => HighlightMode::OffTooLarge,
-            HighlightMode::OffTooLarge if (len as f64) < COMPLETE_LIMIT_BYTES as f64 * (1.0 - HYSTERESIS) => HighlightMode::Complete,
-            HighlightMode::Complete if !self.parsed_once && len > COMPLETE_LIMIT_BYTES => HighlightMode::OffTooLarge,
-            other => other,
-        };
-        if self.mode != HighlightMode::Complete {
-            self.tree = None; // devolve a memória
-            self.cancels_in_row = 0;
-            return Some(self.result(request, Vec::new(), false, Duration::ZERO, Duration::ZERO));
-        }
 
+        // Modo: tamanho (com histerese), depois latência; não reconhecido é definitivo.
+        let previous = self.mode;
+        if previous != HighlightMode::OffUnrecognized {
+            let current = if self.parsed_once { Some(previous) } else { None };
+            let mut mode = b.mode_for_size(request.rope.byte_len(), current);
+            if mode == HighlightMode::Complete && self.slow_degraded {
+                if idle >= self.retry_idle {
+                    // Nova tentativa do modo completo; a próxima espera o dobro.
+                    self.slow_degraded = false;
+                    self.retries += 1;
+                    self.retry_idle = (self.retry_idle * 2).min(b.retry_idle_max);
+                } else {
+                    mode = HighlightMode::WindowSlow;
+                }
+            }
+            self.mode = mode;
+        }
+        if self.mode == HighlightMode::Complete {
+            let since = *self.complete_since.get_or_insert(now);
+            if previous != HighlightMode::Complete {
+                self.complete_since = Some(now);
+            } else if now.saturating_duration_since(since) >= b.retry_reset_after {
+                self.retry_idle = b.retry_idle; // 60 s seguidos no modo completo
+            }
+        } else {
+            self.complete_since = None;
+            self.slow_streak = 0;
+            self.tree = None; // sair do modo completo devolve a memória
+        }
+        match self.mode {
+            HighlightMode::OffTooLarge | HighlightMode::OffUnrecognized => {
+                self.cancels_in_row = 0;
+                Some(self.result(request, Vec::new(), None, false, Duration::ZERO, Duration::ZERO))
+            }
+            HighlightMode::Complete => self.process_complete(request),
+            HighlightMode::WindowTooLarge | HighlightMode::WindowSlow => self.process_window(request),
+        }
+    }
+
+    fn parse(&mut self, request: &SyntaxRequest, old: Option<&Tree>) -> Option<Tree> {
         let start = Instant::now();
         let superseded = request.superseded.clone();
-        let allow_cancel = self.cancels_in_row < MAX_CANCELS;
+        let allow_cancel = self.cancels_in_row < self.budget.max_cancels;
+        let cancel_after = self.budget.cancel_after;
         let mut progress = |_: &ParseState| {
-            if allow_cancel && superseded.load(Ordering::Relaxed) && start.elapsed() >= CANCEL_AFTER { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+            if allow_cancel && superseded.load(Ordering::Relaxed) && start.elapsed() >= cancel_after { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
         };
         let mut reader = Reader { rope: &request.rope, chunk_start: 0, chunk: "", rest: None };
         let options = ParseOptions::new().progress_callback(&mut progress);
-        let old = self.tree.take();
-        let parsed = self.parser.parse_with_options(&mut |offset, _| reader.read(offset), old.as_ref(), Some(options));
-        let Some(tree) = parsed else {
-            // Cancelado: a árvore antiga (já editada) continua sendo a base.
+        let parsed = self.parser.parse_with_options(&mut |offset, _| reader.read(offset), old, Some(options));
+        if parsed.is_none() {
             self.parser.reset();
-            self.tree = old;
             self.cancels_in_row += 1;
+        } else {
+            self.cancels_in_row = 0;
+        }
+        parsed
+    }
+
+    /// Primeiro parse: texto não reconhecido desliga o destaque até reabrir.
+    fn unrecognized(&mut self, tree: &Tree) -> bool {
+        if self.parsed_once {
+            return false;
+        }
+        self.parsed_once = true;
+        if error_fraction(tree) > self.budget.unrecognized_limit {
+            self.mode = HighlightMode::OffUnrecognized;
+            self.tree = None;
+            return true;
+        }
+        false
+    }
+
+    fn process_complete(&mut self, request: &SyntaxRequest) -> Option<SyntaxResult> {
+        if self.windowed {
+            self.parser.set_included_ranges(&[]).expect("documento inteiro");
+            self.windowed = false;
+        }
+        let start = Instant::now();
+        let old = self.tree.take();
+        let incremental = old.is_some();
+        let Some(tree) = self.parse(request, old.as_ref()) else {
+            // Cancelado: a árvore antiga (já editada) continua sendo a base.
+            self.tree = old;
             return None;
         };
-        self.cancels_in_row = 0;
+        drop(old);
         let parse_time = start.elapsed();
-        if !self.parsed_once {
-            self.parsed_once = true;
-            if error_fraction(&tree) > UNRECOGNIZED_LIMIT {
-                self.mode = HighlightMode::OffUnrecognized;
-                return Some(self.result(request, Vec::new(), true, parse_time, Duration::ZERO));
-            }
+        if self.unrecognized(&tree) {
+            return Some(self.result(request, Vec::new(), None, true, parse_time, Duration::ZERO));
+        }
+        // Proteção por latência: só reparses incrementais contam.
+        if incremental && parse_time >= self.budget.slow_reparse {
+            self.slow_streak += 1;
+        } else {
+            self.slow_streak = 0;
         }
         let has_error = tree.root_node().has_error();
         self.tree = Some(tree);
         let start = Instant::now();
         let spans = self.highlight(&request.rope, request.range.clone());
         let query_time = start.elapsed();
-        Some(self.result(request, spans, has_error, parse_time, query_time))
+        if self.slow_streak >= self.budget.slow_reparse_count {
+            // Este resultado ainda vale; os próximos pedidos usam a janela.
+            self.slow_streak = 0;
+            self.slow_degraded = true;
+            self.slow_degradations += 1;
+            self.mode = HighlightMode::WindowSlow;
+            self.tree = None;
+            self.complete_since = None;
+        }
+        Some(self.result(request, spans, None, has_error, parse_time, query_time))
     }
 
-    fn result(&self, request: &SyntaxRequest, spans: Vec<StyleSpan>, has_error: bool, parse_time: Duration, query_time: Duration) -> SyntaxResult {
-        SyntaxResult { revision: request.revision, seq: request.seq, range: request.range.clone(), spans, mode: self.mode, has_error, parse_time, query_time }
+    /// Modo janela: parse do zero só da janela em volta do viewport, sem copiar o texto
+    /// (`set_included_ranges`); a árvore da janela não é guardada.
+    fn process_window(&mut self, request: &SyntaxRequest) -> Option<SyntaxResult> {
+        let rope = &request.rope;
+        let window = self.budget.window_for(rope, &request.viewport);
+        let range = tree_sitter::Range { start_byte: window.start, end_byte: window.end, start_point: point(rope, window.start), end_point: point(rope, window.end) };
+        self.parser.set_included_ranges(&[range]).expect("janela válida");
+        self.windowed = true;
+        let start = Instant::now();
+        let tree = self.parse(request, None)?;
+        let parse_time = start.elapsed();
+        if self.unrecognized(&tree) {
+            return Some(self.result(request, Vec::new(), Some(window), true, parse_time, Duration::ZERO));
+        }
+        let has_error = tree.root_node().has_error();
+        self.tree = Some(tree);
+        let start = Instant::now();
+        let r = request.range.start.max(window.start)..request.range.end.min(window.end);
+        let spans = if r.start < r.end { self.highlight(rope, r) } else { Vec::new() };
+        let query_time = start.elapsed();
+        self.tree = None;
+        Some(self.result(request, spans, Some(window), has_error, parse_time, query_time))
+    }
+
+    fn result(&self, request: &SyntaxRequest, spans: Vec<StyleSpan>, window: Option<Range<usize>>, has_error: bool, parse_time: Duration, query_time: Duration) -> SyntaxResult {
+        SyntaxResult {
+            revision: request.revision,
+            seq: request.seq,
+            viewport: request.viewport.clone(),
+            range: request.range.clone(),
+            spans,
+            mode: self.mode,
+            window,
+            has_error,
+            retry_after: (self.mode == HighlightMode::WindowSlow).then_some(self.retry_idle),
+            parse_time,
+            query_time,
+        }
     }
 
     /// Trechos de estilo de `range`. A consulta é limitada ao trecho: o custo depende
@@ -597,15 +867,39 @@ impl Document {
         }
     }
 
-    /// Pedido de destaque das linhas `first_line..first_line+line_count` (com folga
-    /// escolhida pelo chamador). Barato: cópia O(1) da rope e as edições pendentes.
-    /// Marca o pedido anterior como superado.
-    pub fn syntax_request(&mut self, first_line: u64, line_count: u64) -> Option<SyntaxRequest> {
+    /// Início em bytes da linha `line` (o fim do texto depois da última).
+    fn byte_of_display_line(&self, line: u64) -> usize {
+        if (line as usize) < self.rope.line_len() { self.rope.byte_of_line(line as usize) } else { self.rope.byte_len() }
+    }
+
+    /// Pedido de destaque das linhas visíveis `first_line..first_line+line_count`, com
+    /// `margin_lines` de folga de cada lado no trecho destacado. Barato: cópia O(1) da
+    /// rope e as edições pendentes. Marca o pedido anterior como superado.
+    pub fn syntax_request(&mut self, first_line: u64, line_count: u64, margin_lines: u64) -> Option<SyntaxRequest> {
         let total = self.display_line_count();
-        let len = self.rope.byte_len();
-        let start = if (first_line as usize) < self.rope.line_len() { self.rope.byte_of_line(first_line as usize) } else { len };
         let end_line = first_line.saturating_add(line_count).min(total);
-        let end = if (end_line as usize) < self.rope.line_len() { self.rope.byte_of_line(end_line as usize) } else { len };
+        let viewport = self.byte_of_display_line(first_line)..self.byte_of_display_line(end_line);
+        let range = self.byte_of_display_line(first_line.saturating_sub(margin_lines))..self.byte_of_display_line(end_line.saturating_add(margin_lines).min(total));
+        self.syntax_request_bytes(viewport, range)
+    }
+
+    /// Pedido com o viewport e o trecho a destacar em bytes (segmentos de linhas
+    /// longas, R1). Os limites são ajustados ao texto e a limites de caractere.
+    pub fn syntax_request_bytes(&mut self, viewport: Range<usize>, range: Range<usize>) -> Option<SyntaxRequest> {
+        self.syntax.as_ref()?;
+        let fit = |r: Range<usize>| -> Range<usize> {
+            let len = self.rope.byte_len();
+            let mut a = r.start.min(len);
+            while !self.rope.is_char_boundary(a) {
+                a -= 1;
+            }
+            let mut b = r.end.clamp(a, len);
+            while !self.rope.is_char_boundary(b) {
+                b += 1;
+            }
+            a..b
+        };
+        let (viewport, range) = (fit(viewport), fit(range));
         let revision = self.revision();
         let rope = self.rope.clone();
         let s = self.syntax.as_mut()?;
@@ -615,7 +909,7 @@ impl Document {
         let superseded = Arc::new(AtomicBool::new(false));
         s.last_request = Some(superseded.clone());
         s.issued_seq += 1;
-        let request = SyntaxRequest { rope, revision, seq: s.issued_seq, edits: std::mem::take(&mut s.pending), reset: std::mem::take(&mut s.reset), range: start.min(end)..end, language: s.language, superseded };
+        let request = SyntaxRequest { rope, revision, seq: s.issued_seq, edits: std::mem::take(&mut s.pending), reset: std::mem::take(&mut s.reset), viewport, range, language: s.language, superseded };
         Some(request)
     }
 
@@ -635,12 +929,14 @@ impl Document {
         }
         s.since_shown.retain(|(revision, _)| *revision > result.revision);
         s.mode = result.mode;
-        // Proteção contra atualização destrutiva (ADR 0004, §2.6), no trecho do resultado.
+        // Proteção contra atualização destrutiva (ADR 0004, §2.6 e §4), medida no
+        // viewport do pedido, deslocado até a revisão atual.
+        let budget = HighlightBudget::default();
         let styled = |v: &[StyleSpan], r: &Range<usize>| -> u64 { v.iter().map(|x| x.end.min(r.end).saturating_sub(x.start.max(r.start)) as u64).sum() };
-        let window = shifted_range(&result.range, &s.since_shown);
-        let before = styled(&s.spans, &window);
-        let after = styled(&spans, &window);
-        if result.has_error && before >= GUARD_MIN_BYTES && after * 2 < before && s.guards_in_row < GUARD_MAX {
+        let viewport = shifted_range(&result.viewport, &s.since_shown);
+        let before = styled(&s.spans, &viewport);
+        let after = styled(&spans, &viewport);
+        if result.has_error && before >= budget.guard_min_bytes && after * 2 < before && s.guards_in_row < budget.guard_max {
             s.guards_in_row += 1;
             s.shown_seq = result.seq;
             s.shown_revision = Some(result.revision);
@@ -698,7 +994,19 @@ impl Document {
 
     /// Converte os trechos que caem em `from..to` (bytes absolutos) para UTF-16 a
     /// partir de `origin`. Percorre só o texto até o fim do último trecho.
+    /// Limites no meio de um caractere (segmento cortado em bytes, `max_bytes`) recuam
+    /// até o começo dele.
     fn utf16_runs(&self, spans: &[StyleSpan], line: u32, origin: usize, from: usize, to: usize, out: &mut Vec<u32>) {
+        let floor = |mut i: usize| {
+            while !self.rope.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let (origin, from, to) = (floor(origin), floor(from), floor(to));
+        if from >= to {
+            return;
+        }
         let first = spans.partition_point(|x| x.end <= from);
         let mut iter = spans[first..].iter().take_while(|x| x.start < to).peekable();
         if iter.peek().is_none() {

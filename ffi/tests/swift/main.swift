@@ -450,7 +450,7 @@ func quads(_ d: Data) -> [[UInt32]] {
     let v = d.withUnsafeBytes { raw in stride(from: 0, to: raw.count, by: 4).map { raw.loadUnaligned(fromByteOffset: $0, as: UInt32.self).littleEndian } }
     return stride(from: 0, to: v.count, by: 4).map { Array(v[$0..<$0 + 4]) }
 }
-let job = hDoc.syntaxRequest(firstLine: 0, lineCount: 100)!
+let job = hDoc.syntaxRequest(firstLine: 0, lineCount: 100, marginLines: 0)!
 let bg = DispatchQueue(label: "puga.sintaxe.teste")
 var outcome: SyntaxOutcome?
 bg.sync { outcome = worker.process(job: job) }
@@ -464,15 +464,30 @@ let line1 = Array("    let s = \"olá 🙂\";".utf16)
 let open16 = UInt32(line1.firstIndex(of: 34)!)
 check(q.contains { $0[0] == 1 && $0[1] <= open16 && $0[1] + $0[2] >= open16 + 8 && $0[3] == 3 }, "B6 string com acento e emoji: colunas UTF-16")
 // Edição depois do pedido: resultado antigo deslocado; pedido novo supera o anterior.
-let old = hDoc.syntaxRequest(firstLine: 0, lineCount: 100)!
+let old = hDoc.syntaxRequest(firstLine: 0, lineCount: 100, marginLines: 0)!
 _ = try! hDoc.edit(start: 0, end: 0, text: "// c\n")
-let new = hDoc.syntaxRequest(firstLine: 0, lineCount: 100)!
+let new = hDoc.syntaxRequest(firstLine: 0, lineCount: 100, marginLines: 0)!
 var r1: SyntaxOutcome?
 var r2: SyntaxOutcome?
 bg.sync { r1 = worker.process(job: old); r2 = worker.process(job: new) }
 check(r1 == nil, "B6 pedido superado agrupado (sem reparse)")
 check(r2 != nil && hDoc.acceptSyntax(outcome: r2!) && quads(hDoc.syntaxLines(firstLine: 0, count: 1, maxBytes: 4096)) == [[0, 0, 4, 1]], "B6 pedido novo: comentário na linha nova")
 check(quads(hDoc.syntaxRuns(line: 1, from: 3, to: 7)) == [[1, 0, 4, 8]], "B6 segmento de linha ('main', função): colunas relativas ao segmento")
+
+// Complemento do S1: arquivo acima de 4,1 MiB → modo janela; pedido por bytes.
+let bigLine = "let x: u32 = 1; // comentário\n"
+let wDoc = CoreDocument.newUntitled()
+_ = try! wDoc.replaceSelection(text: "fn f() {\n" + String(repeating: bigLine, count: (5 << 20) / bigLine.utf8.count) + "}\n")
+let wWorker = wDoc.enableSyntax(fileName: "grande.rs")!
+var wOut: SyntaxOutcome?
+let wJob = wDoc.syntaxRequest(firstLine: 80_000, lineCount: 40, marginLines: 10)!
+bg.sync { wOut = wWorker.process(job: wJob) }
+check(wOut?.mode() == .windowTooLarge && wOut?.retryAfterMillis() == nil && wDoc.acceptSyntax(outcome: wOut!) && wDoc.highlightMode() == .windowTooLarge, "B6 5 MiB: modo janela por tamanho")
+check(quads(wDoc.syntaxLines(firstLine: 80_000, count: 40, maxBytes: 4096)).contains([80_010, 0, 3, 2]), "B6 modo janela: 'let' com estilo no viewport")
+let mid = UInt64(9 + 79_999 * bigLine.utf8.count) // início da linha 80 000 (a linha 0 é "fn f() {")
+let bJob = wDoc.syntaxRequestBytes(viewportStart: mid, viewportEnd: mid + 100, rangeStart: mid, rangeEnd: mid + 100)!
+bg.sync { wOut = wWorker.process(job: bJob) }
+check(wOut != nil && wDoc.acceptSyntax(outcome: wOut!) && quads(wDoc.syntaxRuns(line: 80_000, from: 0, to: 3)) == [[80_000, 0, 3, 2]], "B6 pedido por bytes e segmento de linha no modo janela")
 
 print("\nB5.13: \(passes) ok, \(failures) falha(s)")
 exit(failures == 0 ? 0 : 1)

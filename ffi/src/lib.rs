@@ -864,6 +864,8 @@ impl CoreDocument {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum HighlightModeKind {
     Complete,
+    WindowTooLarge,
+    WindowSlow,
     OffTooLarge,
     OffUnrecognized,
 }
@@ -872,6 +874,8 @@ impl From<HighlightMode> for HighlightModeKind {
     fn from(m: HighlightMode) -> Self {
         match m {
             HighlightMode::Complete => HighlightModeKind::Complete,
+            HighlightMode::WindowTooLarge => HighlightModeKind::WindowTooLarge,
+            HighlightMode::WindowSlow => HighlightModeKind::WindowSlow,
             HighlightMode::OffTooLarge => HighlightModeKind::OffTooLarge,
             HighlightMode::OffUnrecognized => HighlightModeKind::OffUnrecognized,
         }
@@ -897,6 +901,7 @@ pub struct SyntaxOutcome {
     inner: Mutex<Option<SyntaxResult>>,
     revision: u64,
     mode: HighlightModeKind,
+    retry_after_millis: Option<u64>,
     parse_micros: u64,
     query_micros: u64,
 }
@@ -908,6 +913,11 @@ impl SyntaxOutcome {
     }
     pub fn mode(&self) -> HighlightModeKind {
         self.mode
+    }
+    /// No modo janela por latência: depois de quantos milissegundos sem pedidos o app
+    /// deve mandar um pedido para a nova tentativa do modo completo.
+    pub fn retry_after_millis(&self) -> Option<u64> {
+        self.retry_after_millis
     }
     /// Tempo do reparse e da consulta, em microssegundos (instrumentação).
     pub fn parse_micros(&self) -> u64 {
@@ -934,6 +944,7 @@ impl SyntaxWorker {
         Some(Arc::new(SyntaxOutcome {
             revision: r.revision,
             mode: r.mode.into(),
+            retry_after_millis: r.retry_after.map(|d| d.as_millis() as u64),
             parse_micros: r.parse_time.as_micros() as u64,
             query_micros: r.query_time.as_micros() as u64,
             inner: Mutex::new(Some(r)),
@@ -960,10 +971,16 @@ impl CoreDocument {
         Some(Arc::new(SyntaxWorker { inner: Mutex::new(Highlighter::new(language)) }))
     }
 
-    /// Pedido das linhas `first_line..first_line+line_count` (o chamador inclui a folga).
-    /// Barato: pode rodar a cada tecla. Marca o pedido anterior como superado.
-    pub fn syntax_request(&self, first_line: u64, line_count: u64) -> Option<Arc<SyntaxJob>> {
-        self.doc().syntax_request(first_line, line_count).map(|inner| Arc::new(SyntaxJob { inner }))
+    /// Pedido das linhas visíveis `first_line..first_line+line_count`, destacando também
+    /// `margin_lines` de cada lado. Barato: pode rodar a cada tecla. Marca o pedido
+    /// anterior como superado.
+    pub fn syntax_request(&self, first_line: u64, line_count: u64, margin_lines: u64) -> Option<Arc<SyntaxJob>> {
+        self.doc().syntax_request(first_line, line_count, margin_lines).map(|inner| Arc::new(SyntaxJob { inner }))
+    }
+
+    /// Pedido com o viewport e o trecho a destacar em bytes (segmentos de linhas longas).
+    pub fn syntax_request_bytes(&self, viewport_start: u64, viewport_end: u64, range_start: u64, range_end: u64) -> Option<Arc<SyntaxJob>> {
+        self.doc().syntax_request_bytes(viewport_start as usize..viewport_end as usize, range_start as usize..range_end as usize).map(|inner| Arc::new(SyntaxJob { inner }))
     }
 
     /// Aceita um resultado (só se for o mais novo; deslocado pelas edições feitas
