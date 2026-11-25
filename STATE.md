@@ -5,7 +5,7 @@ Fotografia curta do que está decidido, do que está em andamento e do que bloqu
 - **Atualizado em:** 2026-11-24
 - **Nome:** o projeto passou a se chamar **Puga** (antes Orka) em 2026-11-24, antes do primeiro envio ao repositório remoto. Mudaram a identidade e a apresentação: nome exibido do app e do pacote (`Puga.app`, executável `Puga`), textos da interface e documentação ativa. Ficaram com o nome antigo, por compatibilidade: o identificador do pacote `dev.orka.Orka` (e os que derivam dele: pasta de recuperação `dev.orka.Orka/Recovery.noindex`, `dev.orka.document`, filas `dev.orka.*`), os crates e módulos `orka-core`/`orka-ffi`/`orka_ffi`, o formato das cópias de recuperação (`ORKAREC`, `.orkarec`), o prefixo dos temporários de salvamento, nomes técnicos dos testes (`ORKA_*`, pastas temporárias), os ADRs, a avaliação de viabilidade, as evidências em `docs/benchmarks`, o código de `poc/`, a PoC-5 e o histórico Git.
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1 a 6 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70`, `691ad7d` e `357598a`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5); destaque de sintaxe para Rust (bloco 6). R1 e R3 pendentes; R4 aprovado no bloco 6; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1 a 7 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70`, `691ad7d`, `357598a` e `7305ea7`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5); destaque de sintaxe para Rust (bloco 6); símbolos do documento (bloco 7). R1 e R3 pendentes; R4 aprovado no bloco 6; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -43,7 +43,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
 | 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). **Integrado em `main` (`357598a`), autorizado pelo fundador em 2026-11-25.** Encerrado pelo fundador em 2026-11-25. S1 `628417c`, complemento do S1 `a8bbfc3`, S2 `3f76cea` + `f4c7bba`: aprovados; validação manual aprovada (aparências, composição, arquivo grande); paleta aceita provisoriamente. Ver abaixo |
-| 7 | Símbolos do documento (Rust): Editar > Símbolos do documento… (⌃6) | **Concluído na branch `bloco-7-simbolos`, aprovado para execução pelo fundador em 2026-11-25; aguardando a validação manual do fundador antes de qualquer integração.** N1 `05ebd7f`, N2 `05e4281`, N3 `5cba3c1`, N4 (este registro). Ver abaixo |
+| 7 | Símbolos do documento (Rust): Editar > Símbolos do documento… (⌃6) | **Integrado em `main` (`7305ea7`), autorizado pelo fundador em 2026-11-25.** N1 `05ebd7f`, N2 `05e4281`, N3 `5cba3c1`, N4 `71d2642`. Ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -269,7 +269,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Verificações em `main` depois do merge:** clippy com `-D warnings` sem avisos (workspace, e a fronteira com a feature `fault-injection`); núcleo 88 de 88; Puga.app compilado sem avisos, assinatura válida, `Info.plist` válido, executável de 4,53 MB, nenhum símbolo de rede; fronteira 110; sintaxe (S2) 37; superfície de texto 42; edição **132 de 132** (as 3 cenas de pixels com seleção, que vinham falhando também com `main` por causa do ambiente, passaram desta vez; critério inalterado); acessibilidade 45; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51.
 - **Envio:** só `main` foi enviado ao GitHub; a branch `bloco-6-sintaxe` continua só local.
 
-### Bloco 7: símbolos do documento (2026-11-25, aguardando a validação manual)
+### Bloco 7: símbolos do documento (2026-11-25, integrado em `main`)
 
 - **Escopo aprovado:** lista dos símbolos do arquivo Rust aberto (funções, métodos, structs, enums, unions, tipos, traits, módulos, macros e blocos `impl`), aberta por Editar > Símbolos do documento… (⌃6), que leva o cursor ao símbolo escolhido. Fora do escopo: símbolos do projeto, *breadcrumbs*, histórico de navegação, outras linguagens, constantes, `static` e variantes de enum. Nenhuma dependência nova, nenhum ADR alterado, nenhuma decisão do Workspace usada.
 - **N1, núcleo (`05ebd7f`):** `core/src/symbols.rs`.
@@ -296,13 +296,19 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
   - **Executável:** 4,58 MB (bloco 6: 4,53 MB; +47 KB). Assinatura válida, `Info.plist` válido, nenhum símbolo de rede.
 - **Regressões:** núcleo 97 de 97; clippy `-D warnings` sem avisos (workspace e fronteira com a feature de testes); fronteira 116; destaque (S2) 37; superfície de texto 42; edição 132; acessibilidade 45; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51.
 - **Correção de teste (N4):** `janela_alinhada_e_limitada` (bloco 6) usa as fontes do núcleo como texto e esperava a janela terminando exatamente em "viewport + 32 KiB". Com o `syntax.rs` alterado, esse ponto caiu no meio de um caractere acentuado; o produto avança até o próximo limite de caractere, como o bloco 6 define. O teste passou a esperar o fim arredondado ao limite (comparação continua exata). Não é defeito do produto.
-- **Limitações:**
+- **Limitações** (decisão do fundador: são **oportunidades de evolução**, não exclusões definitivas do produto):
   - A consulta oficial não inclui constantes, `static`, variantes de enum, campos, assinaturas de método sem corpo (em `trait` e em `extern`), nem itens gerados por macros; blocos `impl` sem métodos não aparecem.
   - Sem lista fora do modo completo (arquivos acima de ~4,1 MiB, análise lenta, texto não reconhecido): mensagem explicando.
   - O nível de recuo do menu é limitado a 15 (limite do AppKit).
   - Arquivos com milhares de símbolos geram menus longos (7.616 itens em ~4 MiB); a navegação pela digitação do menu ajuda, mas não há filtro próprio.
   - ⌃6 pode coincidir com "Ir para a Mesa 6" do Controle de Missão, se o usuário ativou esse atalho.
-- **Pendente:** validação manual do fundador (lista em arquivos reais, ⌃6 pelo teclado, VoiceOver no menu, arquivos grandes) e autorização para integrar.
+- **Validação manual do fundador (2026-11-25), parcial:** ⌃6 testado em arquivos Rust reais, funcionando corretamente. Os demais itens do roteiro (VoiceOver no menu, arquivos de ~4 MiB e acima de 4,1 MiB, `.txt`) não foram reproduzidos manualmente, por dificuldade de execução dos procedimentos, **não por falhas observadas**; o fundador considerou os resultados automatizados suficientes para prosseguir. **Continua pendente:** validação manual do VoiceOver no menu de símbolos.
+
+### Bloco 7: integração em `main` (2026-11-25)
+
+- **Integração:** autorizada pelo fundador. Merge `--no-ff` `7305ea7`, com os 4 commits da branch preservados (`05ebd7f`, `05e4281`, `5cba3c1`, `71d2642`). O conteúdo de `main` depois do merge é idêntico ao da branch; nenhum ADR, dependência ou `Cargo.lock` alterado.
+- **Verificações em `main` depois do merge:** clippy com `-D warnings` sem avisos (workspace e fronteira com a feature de testes); núcleo 97 de 97; Puga.app compilado sem avisos, assinatura válida, `Info.plist` válido, executável de 4,58 MB, nenhum símbolo de rede; fronteira 116; símbolos 21; destaque (S2) 37; superfície de texto 42; edição 132; acessibilidade 45; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51; `git fsck` sem erros (só objetos órfãos inofensivos).
+- **Envio:** **não** enviado ao GitHub (sem autorização de push). `origin/main` continua em `006e7ad`.
 
 ### Bloco 4: nota sobre o histórico de commits
 
@@ -347,7 +353,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 7 (símbolos do documento) concluído na branch `bloco-7-simbolos`, aguardando a validação manual do fundador.** Sem merge em `main` e sem envio ao GitHub.
+**Bloco 7 (símbolos do documento) integrado em `main` (`7305ea7`), ainda não enviado ao GitHub.** Aguardando decisão do fundador sobre o envio e os próximos passos.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).
