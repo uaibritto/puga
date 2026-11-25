@@ -606,3 +606,58 @@ extension EditorDocument {
         core.typeCloser(ch: ch).map(EditChange.init)
     }
 }
+
+// MARK: - Destaque de sintaxe (bloco 6, ADR 0004)
+
+/// Estilos de uma linha ou segmento, em UTF-16: trincas `[início, tamanho, estilo]`
+/// planas, com o início relativo à peça (linha ou segmento).
+typealias StyleRuns = [UInt32]
+
+extension EditorDocument {
+    /// Liga o destaque se `fileName` tem uma linguagem conhecida; devolve o trabalhador
+    /// da fila de fundo (nil: sem destaque, e o destaque anterior é desligado).
+    func enableSyntax(fileName: String) -> SyntaxWorker? {
+        if let w = core.enableSyntax(fileName: fileName) { return w }
+        core.disableSyntax()
+        return nil
+    }
+
+    /// Pedido de destaque: `viewport` e `range` em bytes. Barato (cópia O(1)).
+    func syntaxRequest(viewport: Range<Int>, range: Range<Int>) -> SyntaxJob? {
+        core.syntaxRequestBytes(viewportStart: UInt64(viewport.lowerBound), viewportEnd: UInt64(viewport.upperBound),
+                                rangeStart: UInt64(range.lowerBound), rangeEnd: UInt64(range.upperBound))
+    }
+
+    func acceptSyntax(_ outcome: SyntaxOutcome) -> Bool { core.acceptSyntax(outcome: outcome) }
+    var highlightMode: HighlightModeKind? { core.highlightMode() }
+    var highlightPartial: Bool { core.highlightPartial() }
+
+    /// Estilos das linhas `first..<first+count` (só os primeiros `maxBytes` de cada),
+    /// por linha.
+    func syntaxLines(first: Int, count: Int, maxBytes: Int) -> [Int: StyleRuns] {
+        Self.byLine(core.syntaxLines(firstLine: UInt64(first), count: UInt64(count), maxBytes: UInt64(maxBytes)))
+    }
+
+    /// Estilos do trecho `from..<to` (bytes na linha), relativos a `from`.
+    func syntaxRuns(line: Int, from: Int, to: Int) -> StyleRuns {
+        Self.byLine(core.syntaxRuns(line: UInt64(line), from: UInt64(from), to: UInt64(to)))[line] ?? []
+    }
+
+    private static func byLine(_ data: Data) -> [Int: StyleRuns] {
+        var out: [Int: StyleRuns] = [:]
+        data.withUnsafeBytes { raw in
+            var i = 0
+            while i + 16 <= raw.count {
+                let line = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: i, as: UInt32.self)))
+                for k in 1...3 { out[line, default: []].append(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: i + 4 * k, as: UInt32.self))) }
+                i += 16
+            }
+        }
+        return out
+    }
+}
+
+extension EditorDocument {
+    /// Liga o destaque com um trabalhador criado por `make` (testes: orçamento injetado).
+    func enableSyntax(using make: (CoreDocument) -> SyntaxWorker?) -> SyntaxWorker? { make(core) }
+}

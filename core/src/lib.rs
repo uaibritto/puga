@@ -9,6 +9,7 @@ mod lines;
 mod position;
 mod recovery;
 mod search;
+pub mod syntax;
 pub mod sys;
 pub mod text;
 mod viewport;

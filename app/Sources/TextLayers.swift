@@ -33,7 +33,9 @@ final class LineLayer: CALayer {
         let line: CTLine
         /// Posição na linha (coordenadas do texto).
         let x: CGFloat
-        static func == (a: Piece, b: Piece) -> Bool { a.line === b.line && a.x == b.x }
+        /// Estilos de sintaxe da peça (UTF-16 relativo ao texto da peça; bloco 6).
+        var styles: StyleRuns = []
+        static func == (a: Piece, b: Piece) -> Bool { a.line === b.line && a.x == b.x && a.styles == b.styles }
     }
 
     struct Colors: Equatable {
@@ -44,6 +46,8 @@ final class LineLayer: CALayer {
         let match: CGColor
         let number: CGColor
         let separator: CGColor
+        /// Cor de cada categoria de estilo (índice = categoria; bloco 6).
+        let syntax: [CGColor]
     }
 
     /// Glifos de um run do Core Text (posições em coordenadas da linha).
@@ -51,7 +55,9 @@ final class LineLayer: CALayer {
         let font: CTFont
         var glyphs: [CGGlyph]
         var positions: [CGPoint]
-        static func == (a: GlyphRun, b: GlyphRun) -> Bool { a.glyphs == b.glyphs && a.positions == b.positions && CFEqual(a.font, b.font) }
+        /// Categoria de estilo dos glifos (0: cor do texto; bloco 6).
+        var style: UInt8 = 0
+        static func == (a: GlyphRun, b: GlyphRun) -> Bool { a.style == b.style && a.glyphs == b.glyphs && a.positions == b.positions && CFEqual(a.font, b.font) }
     }
 
     /// Um ladrilho do texto de uma linha, numa camada transparente com folga acima e
@@ -155,9 +161,10 @@ final class LineLayer: CALayer {
         case .tile(let p):
             ctx.clear(CGRect(origin: .zero, size: p.size))
             let dx = p.shift - p.start
-            ctx.setFillColor(p.colors.text)
             ctx.textPosition = .zero
             for run in p.runs {
+                let s = Int(run.style)
+                ctx.setFillColor(s > 0 && s < p.colors.syntax.count ? p.colors.syntax[s] : p.colors.text)
                 // Como o CTLineDraw: posições no espaço do texto, que a matriz de texto
                 // invertida leva a (x, linha de base - y) no espaço da camada.
                 let pts = run.positions.map { CGPoint(x: dx + $0.x, y: $0.y - p.baseline) }
@@ -314,10 +321,12 @@ extension TextViewport {
         if let c = cachedColors, c.appearance == effectiveAppearance.name { return c.colors }
         var c: LineLayer.Colors!
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            c = LineLayer.Colors(background: NSColor.textBackgroundColor.cgColor, text: NSColor.textColor.cgColor,
+            let text = NSColor.textColor.cgColor
+            c = LineLayer.Colors(background: NSColor.textBackgroundColor.cgColor, text: text,
                                  selection: NSColor.selectedTextBackgroundColor.cgColor, match: TextViewport.matchColor.cgColor,
                                  number: NSColor.secondaryLabelColor.cgColor,
-                                 separator: NSColor.separatorColor.cgColor)
+                                 separator: NSColor.separatorColor.cgColor,
+                                 syntax: SyntaxPalette.resolved(text: text))
         }
         cachedColors = (effectiveAppearance.name, c)
         colorsVersion += 1
@@ -385,7 +394,7 @@ extension TextViewport {
 
             // Caminho rápido: linha comum sem seleção, com a mesma CTLine, posição, faixa
             // de ladrilhos e cores do último ciclo, e número igual: nada muda na tela.
-            if compGeom?.line != vl.index, let known = lineTiles[vl.index], let cached = lineCache[vl.index], known.signature.isSame(cached, y: y, ox0: ox0, first: tileFirst, colors: colorsVersion, scale: scale),
+            if compGeom?.line != vl.index, let known = lineTiles[vl.index], let cached = lineCache[vl.index], known.signature.isSame(cached, styles: lineStyles(vl), y: y, ox0: ox0, first: tileFirst, colors: colorsVersion, scale: scale),
                sel.isEmpty || !(selFirst...selLast).contains(vl.index),
                numberLayers[vl.index] != nil, lineNumbers[vl.index] == NumberSignature(y: y, gutterWidth: gutterWidth, colors: colorsVersion, scale: scale) {
                 usedTiles.formUnion(known.keys)
@@ -407,7 +416,7 @@ extension TextViewport {
                 }
                 right = Self.width(line)
                 widest = max(widest, right)
-                pieces = [.init(line: line, x: 0)]
+                pieces = [.init(line: line, x: 0, styles: lineStyles(vl))]
             } else {
                 (pieces, right) = segmentPieces(vl, doc: doc, from: base + CGFloat(tileFirst) * T, to: base + CGFloat(tileLast + 1) * T, deadline: deadline, widest: &widest, stats: &stats)
             }
@@ -448,15 +457,15 @@ extension TextViewport {
                 for p in pieces { usedGlyphs.insert(ObjectIdentifier(p.line)) }
             } else if tileFirst <= lastWithText {
                 var keys: [TileKey] = []
-                let tables = pieces.map { p -> (LineGlyphs, CGFloat) in
+                let tables = pieces.map { p -> (LineGlyphs, CGFloat, StyleRuns) in
                     let g = glyphs(of: p.line)
                     usedGlyphs.insert(ObjectIdentifier(p.line))
-                    return (g, p.x)
+                    return (g, p.x, p.styles)
                 }
                 for k in tileFirst...lastWithText {
                     let start = base + CGFloat(k) * T
                     var runs: [LineLayer.GlyphRun] = []
-                    for (g, x) in tables { runs += g.runs(tile: k, base: base, width: T, offset: x, overhang: inkMargin) }
+                    for (g, x, st) in tables { runs += g.runs(tile: k, base: base, width: T, offset: x, overhang: inkMargin, styles: st) }
                     let key = TileKey(line: vl.index, index: k)
                     guard !runs.isEmpty else {
                         if let l = tileLayers[key] { l.isHidden = true; l.content = nil }
@@ -676,7 +685,7 @@ extension TextViewport {
             } else {
                 continue
             }
-            pieces.append(.init(line: line, x: e.x))
+            pieces.append(.init(line: line, x: e.x, styles: syntax == nil ? [] : styles(forSegment: vl.index, start: e.start, bytes: e.bytes)))
         }
         return (pieces, s.measuredWidth)
     }
@@ -697,6 +706,8 @@ final class LineGlyphs {
         let glyphs: [CGGlyph]
         let positions: [CGPoint]
         let advances: [CGSize]
+        /// Índice UTF-16 (no texto da linha) de cada glifo: a cor vem do estilo dele.
+        let indices: [CFIndex]
     }
     let line: CTLine
     private let ctRuns: [CTRun]
@@ -704,7 +715,7 @@ final class LineGlyphs {
     private var extents: [ClosedRange<CGFloat>?]
     private var data: [Int: Run] = [:]
     private struct Key: Hashable { let tile: Int; let base: CGFloat; let width: CGFloat; let offset: CGFloat }
-    private var tiles: [Key: [LineLayer.GlyphRun]] = [:]
+    private var tiles: [Key: [TileRun]] = [:]
 
     init(_ line: CTLine) {
         self.line = line
@@ -729,36 +740,79 @@ final class LineGlyphs {
         let run = ctRuns[i]
         let n = CTRunGetGlyphCount(run)
         var g = [CGGlyph](repeating: 0, count: n), p = [CGPoint](repeating: .zero, count: n), a = [CGSize](repeating: .zero, count: n)
+        var ix = [CFIndex](repeating: 0, count: n)
         CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &g)
         CTRunGetPositions(run, CFRange(location: 0, length: 0), &p)
         CTRunGetAdvances(run, CFRange(location: 0, length: 0), &a)
+        CTRunGetStringIndices(run, CFRange(location: 0, length: 0), &ix)
         let attrs = CTRunGetAttributes(run) as NSDictionary
-        let r = Run(font: attrs[kCTFontAttributeName as String] as! CTFont, glyphs: g, positions: p, advances: a)
+        let r = Run(font: attrs[kCTFontAttributeName as String] as! CTFont, glyphs: g, positions: p, advances: a, indices: ix)
         data[i] = r
         return r
     }
 
+    /// Glifos de um run que caem num ladrilho, com o índice UTF-16 de cada um.
+    private struct TileRun {
+        let font: CTFont
+        var glyphs: [CGGlyph]
+        var positions: [CGPoint]
+        var indices: [CFIndex]
+    }
+
     /// Glifos cuja tinta pode cair no ladrilho `k` (de largura `width`, a partir de
     /// `base`, em coordenadas do texto), com as posições deslocadas por `offset`
-    /// (posição desta linha no texto).
-    func runs(tile k: Int, base: CGFloat, width: CGFloat, offset: CGFloat, overhang: CGFloat) -> [LineLayer.GlyphRun] {
+    /// (posição desta linha no texto), divididos pela categoria de estilo de cada glifo
+    /// (`styles`: trincas UTF-16 `[início, tamanho, estilo]` relativas ao texto da linha).
+    /// A cor não muda a composição: as posições são as mesmas com ou sem estilos.
+    func runs(tile k: Int, base: CGFloat, width: CGFloat, offset: CGFloat, overhang: CGFloat, styles: StyleRuns = []) -> [LineLayer.GlyphRun] {
+        let pieces = tileRuns(tile: k, base: base, width: width, offset: offset, overhang: overhang)
+        guard !styles.isEmpty else { return pieces.map { .init(font: $0.font, glyphs: $0.glyphs, positions: $0.positions) } }
+        func style(at i: CFIndex) -> UInt8 {
+            // Busca binária nas trincas (ordenadas, sem sobreposição).
+            var lo = 0, hi = styles.count / 3
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let s = Int(styles[3 * mid]), e = s + Int(styles[3 * mid + 1])
+                if i < s { hi = mid } else if i >= e { lo = mid + 1 } else { return UInt8(truncatingIfNeeded: styles[3 * mid + 2]) }
+            }
+            return 0
+        }
+        var out: [LineLayer.GlyphRun] = []
+        for r in pieces {
+            var cur: LineLayer.GlyphRun?
+            for j in r.glyphs.indices {
+                let st = style(at: r.indices[j])
+                if cur?.style != st {
+                    if let c = cur { out.append(c) }
+                    cur = .init(font: r.font, glyphs: [], positions: [], style: st)
+                }
+                cur!.glyphs.append(r.glyphs[j])
+                cur!.positions.append(r.positions[j])
+            }
+            if let c = cur { out.append(c) }
+        }
+        return out
+    }
+
+    private func tileRuns(tile k: Int, base: CGFloat, width: CGFloat, offset: CGFloat, overhang: CGFloat) -> [TileRun] {
         let key = Key(tile: k, base: base, width: width, offset: offset)
         if let cached = tiles[key] { return cached }
         let a = base + CGFloat(k) * width - offset, b = a + width
-        var out: [LineLayer.GlyphRun] = []
+        var out: [TileRun] = []
         for i in ctRuns.indices {
             let e = extent(i)
             guard e.lowerBound - overhang < b && e.upperBound + overhang > a else { continue }
             let r = run(i)
-            var gs: [CGGlyph] = [], ps: [CGPoint] = []
+            var gs: [CGGlyph] = [], ps: [CGPoint] = [], ix: [CFIndex] = []
             for j in r.glyphs.indices {
                 let x = r.positions[j].x
                 if x - overhang < b && x + r.advances[j].width + overhang > a {
                     gs.append(r.glyphs[j])
                     ps.append(CGPoint(x: x + offset, y: r.positions[j].y))
+                    ix.append(r.indices[j])
                 }
             }
-            if !gs.isEmpty { out.append(.init(font: r.font, glyphs: gs, positions: ps)) }
+            if !gs.isEmpty { out.append(.init(font: r.font, glyphs: gs, positions: ps, indices: ix)) }
         }
         tiles[key] = out
         return out
@@ -777,8 +831,8 @@ struct LineSignature: Equatable {
     let scale: CGFloat
 
     /// Mesma linha comum (uma só peça, a `line`) na mesma posição e faixa.
-    func isSame(_ line: CTLine, y: CGFloat, ox0: CGFloat, first: Int, colors: Int, scale: CGFloat) -> Bool {
-        pieces.count == 1 && pieces[0].line === line && pieces[0].x == 0 && self.y == y && self.ox0 == ox0 && self.first == first && self.colors == colors && self.scale == scale
+    func isSame(_ line: CTLine, styles: StyleRuns, y: CGFloat, ox0: CGFloat, first: Int, colors: Int, scale: CGFloat) -> Bool {
+        pieces.count == 1 && pieces[0].line === line && pieces[0].x == 0 && pieces[0].styles == styles && self.y == y && self.ox0 == ox0 && self.first == first && self.colors == colors && self.scale == scale
     }
 }
 

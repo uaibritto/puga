@@ -319,6 +319,8 @@ extension TextViewport {
         updateSpacerSize()
         restartBlink()
         scrollCaretToVisible()
+        // Destaque (bloco 6): o núcleo já deslocou os estilos; pede um resultado novo.
+        syntax?.edited()
         // As camadas comparam o plano de cada linha: só as que mudaram são redesenhadas.
         needsDisplay = true
         onChange?()
@@ -339,6 +341,7 @@ extension TextViewport {
         updateSpacerSize()
         restartBlink()
         scrollCaretToVisible()
+        syntax?.edited()
         needsDisplay = true
         onChange?()
         postValueChanged()

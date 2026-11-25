@@ -10,7 +10,7 @@
 - `NSScrollView` com uma view de documento que é só um **espaçador**: altura = número de linhas × altura da linha; largura = extensão horizontal conhecida até o momento (seção 3). Nada é desenhado nela.
 - `TextViewport`: `NSView` do tamanho da área visível, presa ao recorte da rolagem. A cada mudança de posição, pede ao núcleo **só as linhas visíveis** e desenha cada uma com `CTLine`. O custo de um quadro depende do tamanho da janela, não do documento.
 - Fonte monoespaçada do sistema (13 pt), altura de linha fixa, tabulação a cada 4 espaços. Margem com números de linha, com largura pelo número de dígitos da última linha.
-- Sem cores de sintaxe neste bloco (Fase 3, ADR 0004).
+- Sem cores de sintaxe neste bloco (Fase 3, ADR 0004). As cores entraram no bloco 6 (seção 5, R4).
 
 ## 2. Dados pela fronteira (ADR 0002)
 
@@ -38,13 +38,20 @@
   - **Fidelidade:** um teste compara pixel a pixel a tela com um desenho de referência independente (um contexto por etapa, composição nova a partir do texto do núcleo), com tolerância de 1 nível de cor.
   - **Destaque das ocorrências da busca (bloco 4, D3):** uma camada por linha visível com ocorrências, num contêiner próprio, atrás da seleção e do texto (ordem: destaque, seleção, texto, texto marcado, cursor, margem, números). Cada camada cobre a largura da linha e é **opaca**: pinta o fundo e, por cima, os retângulos das ocorrências na cor de destaque do sistema (`findHighlightColor`, 45% de opacidade), para a mistura da cor translúcida acontecer no próprio desenho, como no desenho direto; numa camada transparente, a composição mudaria a cor. Entra na reconciliação do plano como as demais: só é redesenhada se os retângulos, a posição ou as cores mudam. O destaque só é desenhado na revisão do documento em que a busca foi feita; depois de uma edição, some até a busca nova terminar, e nunca aparece no lugar errado. As ocorrências visíveis são achadas por busca binária na lista do núcleo, sem percorrer o documento. O teste de pixels inclui 5 cenas com destaque (com acentos e CRLF, sob a seleção, atravessando a quebra de linha e na aparência escura).
 - **R4, destaque preservado:** os estilos chegam do núcleo por linha visível, em UTF-16 (ADR 0004). Durante a composição, os estilos anteriores são mantidos deslocados até o resultado novo chegar.
+  - **Implementação (bloco 6, S2):** `app/Sources/TextSyntax.swift`.
+    - **Cores por trecho sem recompor:** a `CTLine` continua composta sem cor. Cada ladrilho divide os glifos pela categoria de estilo (índice UTF-16 de cada glifo no run) e pinta cada grupo com a cor dele. A posição dos glifos não depende das cores, então o cursor, a seleção, os ladrilhos e a medição das linhas longas continuam iguais; um resultado novo só redesenha os ladrilhos cujas cores mudaram (os estilos entram no plano da linha).
+    - **Estilos:** pedidos ao núcleo por linha visível (`syntax_lines`) ou por segmento de linha longa (`syntax_runs`), em cache até a próxima edição ou o próximo resultado aceito.
+    - **Agendamento:** cada edição e cada mudança da área visível pedem um destaque; os pedidos do mesmo ciclo viram um só. O parse roda numa fila serial de fundo; o resultado volta à thread principal, que o entrega ao núcleo (só o mais novo, deslocado pelas edições feitas depois dele) e redesenha. O viewport do pedido é a faixa de bytes visível; numa linha longa, só os segmentos visíveis (R1).
+    - **Composição:** o texto marcado fica fora do núcleo (E6), então nada é pedido durante a composição. A peça da linha com o texto marcado usa os estilos da linha deslocados: o texto antes continua igual, o depois é deslocado, e o texto marcado herda o estilo do trecho em que entra (dentro dele ou colado ao fim). Ao confirmar, o núcleo desloca os estilos da mesma forma até o resultado novo chegar.
+    - **Modos:** a barra de estado avisa quando o destaque está degradado (janela por tamanho ou por latência, desligado, ou parcial). No modo janela por latência, um temporizador manda um pedido depois do tempo ocioso que o núcleo informa, para a nova tentativa do modo completo.
+    - **Cores:** tabela fixa categoria → cor, com variantes clara e escura e contraste de pelo menos 4,5:1 sobre o fundo do texto (não é um tema configurável).
 - **R5, método de entrada:** os segmentos e sublinhados vêm dos atributos de `setMarkedText`, com o segmento ativo em destaque. O `firstRect` usa a geometria dos segmentos (seção 4) e o deslocamento horizontal (seção 3), para a janela de candidatos ficar junto ao cursor também em linhas longas.
   - **Implementação (bloco 3, E6):** `app/Sources/TextComposition.swift`.
     - **Fora do núcleo:** o texto marcado fica fora do núcleo até ser confirmado, como na PoC-1. A view desenha a linha do cursor com o texto marcado inserido (a linha inteira, ou o segmento de uma linha longa, com os seguintes deslocados). Ela responde ao método de entrada em coordenadas virtuais: o documento com o texto marcado.
     - **Sublinhados:** cada segmento (`NSMarkedClauseSegment`) tem o seu, numa camada própria; o ativo é grosso, e a cor e o estilo duplo vêm dos atributos.
     - **Desfazer:** a composição inteira é uma unidade, incluindo a seleção substituída no início. Cancelar não deixa rastro.
     - **Confirmação:** um clique, salvar, fechar, sair, perder o foco, copiar, recortar, colar, selecionar tudo e qualquer comando não tratado pelo método de entrada confirmam o texto marcado. Desfazer e refazer o descartam.
-  - **R4:** o app ainda não tem destaque de sintaxe; a regra de manter os estilos deslocados durante a composição se aplica quando o destaque entrar.
+  - **R4:** com o destaque do bloco 6, os estilos são mantidos deslocados durante a composição (ver R4 acima).
 
 ## 6. Acessibilidade
 

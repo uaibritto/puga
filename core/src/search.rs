@@ -395,6 +395,7 @@ impl Document {
         let before_sel = self.selection();
         let before = self.rope.clone();
         self.endings.set(None); // trocas direto na rope: recontar na próxima consulta
+        self.syntax_reset(); // várias trocas de uma vez: parse do zero (ADR 0004)
         let mut size = 0usize;
         // Do fim para o começo: as posições de antes continuam valendo.
         for r in ranges.iter().rev() {

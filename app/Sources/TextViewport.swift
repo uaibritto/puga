@@ -131,6 +131,15 @@ final class TextViewport: NSView {
     var segmentCache: [SegmentKey: CTLine] = [:]
     var segmented: [Int: SegmentedLine] = [:]
 
+    // Destaque de sintaxe (bloco 6, TextSyntax.swift).
+    var syntax: SyntaxHighlighting?
+    /// Estilos das linhas e segmentos visíveis, válidos para `styleCacheVersion`.
+    var styleCache: [Int: StyleRuns] = [:]
+    var segmentStyleCache: [SegmentStyleKey: StyleRuns] = [:]
+    var styleCacheVersion = -1
+    /// Nome do arquivo com que o destaque foi configurado.
+    var syntaxFileName: String?
+
     // Edição (bloco 3, E3; comportamento em TextEditing.swift).
     /// Cursor visível nesta fase do piscar.
     var caretOn = true
@@ -228,6 +237,11 @@ final class TextViewport: NSView {
     // MARK: Documento e geometria
 
     func setDocument(_ doc: EditorDocument?) {
+        syntax?.stop()
+        syntax = nil
+        syntaxFileName = nil
+        styleCache.removeAll()
+        segmentStyleCache.removeAll()
         document = doc
         lineCache.removeAll()
         lineInfo.removeAll()
@@ -272,7 +286,11 @@ final class TextViewport: NSView {
     func reposition() {
         guard let sv = scrollView else { return }
         let r = sv.contentView.bounds
-        if frame != r { frame = r }
+        if frame != r {
+            frame = r
+            // Outra área visível: o destaque acompanha (no modo janela, a janela muda).
+            syntax?.schedule()
+        }
         needsDisplay = true
     }
 

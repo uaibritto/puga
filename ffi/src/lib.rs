@@ -7,6 +7,8 @@
 //! - Não há `unsafe` neste arquivo.
 
 use std::path::Path;
+
+use orka_core::syntax::{HighlightMode, Highlighter, SyntaxLanguage, SyntaxRequest, SyntaxResult};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use orka_core::{
@@ -856,6 +858,166 @@ impl CoreDocument {
 
 // ───────────── só para os testes da fronteira ─────────────
 
+// ───────────── destaque de sintaxe (bloco 6, ADR 0004) ─────────────
+
+/// Modo de destaque (a renderização avisa quando está degradado).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HighlightModeKind {
+    Complete,
+    WindowTooLarge,
+    WindowSlow,
+    OffTooLarge,
+    OffUnrecognized,
+}
+
+impl From<HighlightMode> for HighlightModeKind {
+    fn from(m: HighlightMode) -> Self {
+        match m {
+            HighlightMode::Complete => HighlightModeKind::Complete,
+            HighlightMode::WindowTooLarge => HighlightModeKind::WindowTooLarge,
+            HighlightMode::WindowSlow => HighlightModeKind::WindowSlow,
+            HighlightMode::OffTooLarge => HighlightModeKind::OffTooLarge,
+            HighlightMode::OffUnrecognized => HighlightModeKind::OffUnrecognized,
+        }
+    }
+}
+
+/// Pedido de destaque: cópia instantânea do texto e edições, sem tocar no documento.
+#[derive(uniffi::Object)]
+pub struct SyntaxJob {
+    inner: SyntaxRequest,
+}
+
+#[uniffi::export]
+impl SyntaxJob {
+    pub fn revision(&self) -> u64 {
+        self.inner.revision()
+    }
+}
+
+/// Resultado de um pedido, devolvido ao documento na thread principal.
+#[derive(uniffi::Object)]
+pub struct SyntaxOutcome {
+    inner: Mutex<Option<SyntaxResult>>,
+    revision: u64,
+    mode: HighlightModeKind,
+    retry_after_millis: Option<u64>,
+    parse_micros: u64,
+    query_micros: u64,
+}
+
+#[uniffi::export]
+impl SyntaxOutcome {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn mode(&self) -> HighlightModeKind {
+        self.mode
+    }
+    /// No modo janela por latência: depois de quantos milissegundos sem pedidos o app
+    /// deve mandar um pedido para a nova tentativa do modo completo.
+    pub fn retry_after_millis(&self) -> Option<u64> {
+        self.retry_after_millis
+    }
+    /// Tempo do reparse e da consulta, em microssegundos (instrumentação).
+    pub fn parse_micros(&self) -> u64 {
+        self.parse_micros
+    }
+    pub fn query_micros(&self) -> u64 {
+        self.query_micros
+    }
+}
+
+/// Parser e árvore de um documento. Use só de uma fila de segundo plano, em série:
+/// todo pedido emitido precisa passar por `process`, na ordem.
+#[derive(uniffi::Object)]
+pub struct SyntaxWorker {
+    inner: Mutex<Highlighter>,
+}
+
+#[uniffi::export]
+impl SyntaxWorker {
+    /// Processa um pedido. `None`: agrupado ou cancelado (há um pedido mais novo).
+    pub fn process(&self, job: Arc<SyntaxJob>) -> Option<Arc<SyntaxOutcome>> {
+        let mut h = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let r = h.process(&job.inner)?;
+        Some(Arc::new(SyntaxOutcome {
+            revision: r.revision,
+            mode: r.mode.into(),
+            retry_after_millis: r.retry_after.map(|d| d.as_millis() as u64),
+            parse_micros: r.parse_time.as_micros() as u64,
+            query_micros: r.query_time.as_micros() as u64,
+            inner: Mutex::new(Some(r)),
+        }))
+    }
+}
+
+/// Quádruplas `u32` em bytes little-endian (ADR 0004, §3).
+fn pack_u32(values: Vec<u32>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+#[uniffi::export]
+impl CoreDocument {
+    /// Liga o destaque se o nome do arquivo tem uma linguagem conhecida (`.rs`) e
+    /// devolve o trabalhador da fila de segundo plano. `None`: sem destaque.
+    pub fn enable_syntax(&self, file_name: String) -> Option<Arc<SyntaxWorker>> {
+        let language = SyntaxLanguage::from_path(Path::new(&file_name))?;
+        self.doc().enable_syntax(language);
+        Some(Arc::new(SyntaxWorker { inner: Mutex::new(Highlighter::new(language)) }))
+    }
+
+    /// Desliga o destaque (o arquivo deixou de ter uma linguagem conhecida).
+    pub fn disable_syntax(&self) {
+        self.doc().disable_syntax();
+    }
+
+    /// Pedido das linhas visíveis `first_line..first_line+line_count`, destacando também
+    /// `margin_lines` de cada lado. Barato: pode rodar a cada tecla. Marca o pedido
+    /// anterior como superado.
+    pub fn syntax_request(&self, first_line: u64, line_count: u64, margin_lines: u64) -> Option<Arc<SyntaxJob>> {
+        self.doc().syntax_request(first_line, line_count, margin_lines).map(|inner| Arc::new(SyntaxJob { inner }))
+    }
+
+    /// Pedido com o viewport e o trecho a destacar em bytes (segmentos de linhas longas).
+    pub fn syntax_request_bytes(&self, viewport_start: u64, viewport_end: u64, range_start: u64, range_end: u64) -> Option<Arc<SyntaxJob>> {
+        self.doc().syntax_request_bytes(viewport_start as usize..viewport_end as usize, range_start as usize..range_end as usize).map(|inner| Arc::new(SyntaxJob { inner }))
+    }
+
+    /// Aceita um resultado (só se for o mais novo; deslocado pelas edições feitas
+    /// depois dele). Devolve se os estilos exibidos mudaram.
+    pub fn accept_syntax(&self, outcome: Arc<SyntaxOutcome>) -> bool {
+        let Some(r) = outcome.inner.lock().unwrap_or_else(|e| e.into_inner()).take() else { return false };
+        self.doc().accept_syntax(r)
+    }
+
+    pub fn highlight_mode(&self) -> Option<HighlightModeKind> {
+        self.doc().highlight_mode().map(Into::into)
+    }
+
+    /// O destaque do viewport está parcial (viewport acima de 1 MiB no modo janela).
+    pub fn highlight_partial(&self) -> bool {
+        self.doc().highlight_partial()
+    }
+
+    /// Estilos das linhas visíveis: quádruplas `[linha, início16, comprimento16,
+    /// estilo]` (`u32` little-endian), colunas relativas ao início da linha; só os
+    /// primeiros `max_bytes` de cada linha.
+    pub fn syntax_lines(&self, first_line: u64, count: u64, max_bytes: u64) -> Vec<u8> {
+        pack_u32(self.doc().syntax_lines(first_line, count, max_bytes))
+    }
+
+    /// Estilos de um segmento `from..to` (bytes a partir do início da linha `line`),
+    /// com colunas UTF-16 relativas a `from` (linhas longas, R1).
+    pub fn syntax_runs(&self, line: u64, from: u64, to: u64) -> Vec<u8> {
+        pack_u32(self.doc().syntax_runs(line, from, to))
+    }
+}
+
 #[cfg(feature = "fault-injection")]
 mod fault_injection {
     use std::fs::File;
@@ -940,8 +1102,37 @@ mod fault_injection {
         }
     }
 
+    /// Orçamento do destaque injetado (testes das transições de modo no app).
+    #[derive(Debug, Clone, Copy, uniffi::Record)]
+    pub struct InjectedHighlightBudget {
+        pub complete_limit: u64,
+        pub window_limit: u64,
+        pub slow_reparse_millis: u64,
+        pub retry_idle_millis: u64,
+        pub retry_idle_max_millis: u64,
+        pub retry_reset_after_millis: u64,
+    }
+
     #[uniffi::export]
     impl CoreDocument {
+        /// Como `enable_syntax`, com outro orçamento (só para testes).
+        pub fn enable_syntax_with_budget(&self, file_name: String, budget: InjectedHighlightBudget) -> Option<Arc<SyntaxWorker>> {
+            use std::time::Duration;
+            use orka_core::syntax::HighlightBudget;
+            let language = SyntaxLanguage::from_path(Path::new(&file_name))?;
+            self.doc().enable_syntax(language);
+            let b = HighlightBudget {
+                complete_limit: budget.complete_limit as usize,
+                window_limit: budget.window_limit as usize,
+                slow_reparse: Duration::from_millis(budget.slow_reparse_millis),
+                retry_idle: Duration::from_millis(budget.retry_idle_millis),
+                retry_idle_max: Duration::from_millis(budget.retry_idle_max_millis),
+                retry_reset_after: Duration::from_millis(budget.retry_reset_after_millis),
+                ..HighlightBudget::default()
+            };
+            Some(Arc::new(SyntaxWorker { inner: Mutex::new(Highlighter::with_budget(language, b)) }))
+        }
+
         pub fn save_with_injected_fault(&self, fault: InjectedFault) -> Result<SaveOutcome, SaveFailure> {
             Ok(self.doc().save_with(&FaultSys(fault))?.into())
         }
