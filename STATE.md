@@ -43,6 +43,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 4 | Documentos e janelas (D1), recuperação após falha (D2), busca (D3), indentação (D4) | **Integrado em `main` (`409ae70`), autorizado pelo fundador após a revisão de prontidão e as correções documentais dela (`120d0a0`).** D1 `9d4892e` + `4997c3a` + `492dd00`: **aprovada em 2026-11-23**, ver abaixo. D2 `ced65db` (proteção do trabalho): **aprovada em 2026-11-23**, ver abaixo. D3 `7333e51` + `e2a7b63` (busca e substituição, sem expressões regulares): **aprovada em 2026-11-23**, ver abaixo. D4 `f84306b` + `dd8c0e7` + `69df5c2` (conveniências de edição): **aprovada em 2026-11-24**, ver abaixo. **Decisão do fundador (2026-11-23):** com várias linhas selecionadas, Tab indenta e ⇧Tab desindenta todas as linhas abrangidas pela seleção, cada operação numa única unidade de desfazer, e a seleção continua abrangendo as linhas depois da operação (muda o comportamento do E3 para seleções de várias linhas) |
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
 | 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). **Integrado em `main` (`357598a`), autorizado pelo fundador em 2026-11-25.** Encerrado pelo fundador em 2026-11-25. S1 `628417c`, complemento do S1 `a8bbfc3`, S2 `3f76cea` + `f4c7bba`: aprovados; validação manual aprovada (aparências, composição, arquivo grande); paleta aceita provisoriamente. Ver abaixo |
+| 7 | Símbolos do documento (Rust): Editar > Símbolos do documento… (⌃6) | **Concluído na branch `bloco-7-simbolos`, aprovado para execução pelo fundador em 2026-11-25; aguardando a validação manual do fundador antes de qualquer integração.** N1 `05ebd7f`, N2 `05e4281`, N3 `5cba3c1`, N4 (este registro). Ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -268,6 +269,41 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 - **Verificações em `main` depois do merge:** clippy com `-D warnings` sem avisos (workspace, e a fronteira com a feature `fault-injection`); núcleo 88 de 88; Puga.app compilado sem avisos, assinatura válida, `Info.plist` válido, executável de 4,53 MB, nenhum símbolo de rede; fronteira 110; sintaxe (S2) 37; superfície de texto 42; edição **132 de 132** (as 3 cenas de pixels com seleção, que vinham falhando também com `main` por causa do ambiente, passaram desta vez; critério inalterado); acessibilidade 45; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51.
 - **Envio:** só `main` foi enviado ao GitHub; a branch `bloco-6-sintaxe` continua só local.
 
+### Bloco 7: símbolos do documento (2026-11-25, aguardando a validação manual)
+
+- **Escopo aprovado:** lista dos símbolos do arquivo Rust aberto (funções, métodos, structs, enums, unions, tipos, traits, módulos, macros e blocos `impl`), aberta por Editar > Símbolos do documento… (⌃6), que leva o cursor ao símbolo escolhido. Fora do escopo: símbolos do projeto, *breadcrumbs*, histórico de navegação, outras linguagens, constantes, `static` e variantes de enum. Nenhuma dependência nova, nenhum ADR alterado, nenhuma decisão do Workspace usada.
+- **N1, núcleo (`05ebd7f`):** `core/src/symbols.rs`.
+  - Definições em ordem, com hierarquia por contenção (métodos sob o `impl`, itens sob o `mod`), sem duplicatas. O tipo vem da posição real na árvore: a consulta oficial marca como método qualquer função dentro de um bloco de declarações, inclusive as de um `mod` em linha; aqui só é método o que está num `impl` ou `trait`.
+  - Blocos `impl` como contêineres ("impl Trait for Tipo"), inclusive com tipos genéricos, que a consulta oficial não captura. Rótulos numa linha, com limite de 200 caracteres. Linha do nome calculada no núcleo.
+  - **Extração por percurso direto da árvore**, com os mesmos nós e o mesmo campo `name` da consulta oficial de símbolos (`tree_sitter_rust::TAGS_QUERY`). Motivo, medido: a consulta, sozinha, custava ~32 ms em 1 MiB; desligar os padrões de referência quase não mudou isso. **A consulta oficial continua sendo a referência:** todos os testes comparam as duas formas, com igualdade exigida.
+  - Pedido de símbolos pela fila do destaque, **nunca agrupado nem cancelado**; símbolos **só no modo completo** (nunca uma lista parcial).
+- **N2, fronteira (`05e4281`):** pedido `symbols_request`; resultado em bytes (nove campos `u64` por símbolo e os rótulos num texto só, ADR 0002).
+- **N3, app (`5cba3c1`):**
+  - Item "Símbolos do documento…" no menu Editar, logo depois de "Ir para a linha…", com ⌃6; habilitado só com destaque (arquivos `.rs`).
+  - Menu nativo (`NSMenu`): recuo por nível, ícone do sistema por tipo (em cache), rótulo de acessibilidade com o tipo ("método café"), dica com tipo e linha, seleção por digitação do próprio menu; abre posicionado no símbolo que contém o cursor.
+  - Escolher leva o cursor ao início do nome, mostra a linha e devolve o foco ao texto. Uma posição de outra revisão nunca é usada; se o texto mudar enquanto a lista é preparada, o pedido é refeito (até 4 vezes).
+  - Fora do modo completo, o menu traz uma linha desabilitada explicando o motivo (arquivo grande demais, análise lenta, texto não reconhecido); arquivo sem símbolos: "Nenhum símbolo neste arquivo.".
+- **Testes:**
+  - **Núcleo (9 novos):** referência com todos os tipos e a hierarquia; sem duplicatas; nomes Unicode com CRLF e tabulação, posição exata do nome; rótulos numa linha e limitados; arquivo sem símbolos; só no modo completo (janela, desligado, não reconhecido); pedido nunca agrupado e com a revisão do pedido; incremental igual ao parse do zero; **entradas aleatórias e mutadas: 10.133 em 3 minutos, pior caso 272 ms em compilação de depuração; 8.443 comparações com a consulta oficial, nenhuma diferença**.
+  - **Fronteira:** 116 de 116 (6 novos).
+  - **App (bateria nova `app/tests/run-symbols-tests.sh`, 21):** item, atalho e posição no menu Editar; habilitado em `.rs` e desabilitado em `.txt`; itens, recuo, ícones, ações e rótulos de acessibilidade; menu posicionado no símbolo do cursor; dica com tipo e linha; ir ao nome (byte, UTF-16 na acessibilidade, foco, linha visível, nome com acento); posição de revisão antiga nunca usada; edição durante o pedido (lista da revisão atual, posições exatas); arquivo vazio; modo janela; texto não reconhecido; a ação chega ao controlador pela cadeia de respostas a partir do texto.
+  - **Não coberto automaticamente:** o caminho real do teclado (⌃6 pelo menu principal), porque o app de teste roda como acessório e a janela não vira a principal (as demais baterias também só conferem a definição dos atalhos); fica para a validação manual, junto com o VoiceOver no menu.
+- **Medições (Mac de referência):**
+  - Extração no núcleo (release, árvore já montada): 1 MiB, 1.815 símbolos, **22 ms**; ~4 MiB, 7.235 símbolos, **91 ms** (antes do percurso direto: 40 ms e 161 ms).
+  - **Do pedido até o menu montado (app): 1 MiB, 1.892 símbolos, p50 32 ms, máximo 39 ms (meta proposta: abaixo de 50 ms); ~4 MiB, 7.616 símbolos, p50 128 ms, máximo 139 ms.** Só montar o menu: 7 ms e 29 ms (antes do cache de ícones e da linha vinda do núcleo: 64 ms e 260 ms).
+  - Abrir o menu na tela não está incluído (desenho do AppKit), e fica para a validação manual com arquivos grandes.
+  - **Digitação, p99, alternando com `main` (`006e7ad`), duas rodadas:** `.txt` 1 MiB 4,30/3,85 ms (main 4,19/5,19); 100 MiB 4,13/3,88 (main 4,06/4,88); linha de 100 mil caracteres 7,82/9,18 (main 7,63/7,73); Rust 1 MiB 2,27/2,79 (main 2,33/2,46); 4 MiB 1,25/1,16 (main 1,41/1,20); 100 MiB 1,01/0,96 (main 1,17/1,05); linha longa 2,19/2,21 (main 2,42/2,13). **Equivalente**: o bloco não acrescenta trabalho por tecla; a oscilação vai nos dois sentidos.
+  - **Executável:** 4,58 MB (bloco 6: 4,53 MB; +47 KB). Assinatura válida, `Info.plist` válido, nenhum símbolo de rede.
+- **Regressões:** núcleo 97 de 97; clippy `-D warnings` sem avisos (workspace e fronteira com a feature de testes); fronteira 116; destaque (S2) 37; superfície de texto 42; edição 132; acessibilidade 45; documentos 40; busca 38; conveniências 67; linhas 28; proteção do trabalho 51.
+- **Correção de teste (N4):** `janela_alinhada_e_limitada` (bloco 6) usa as fontes do núcleo como texto e esperava a janela terminando exatamente em "viewport + 32 KiB". Com o `syntax.rs` alterado, esse ponto caiu no meio de um caractere acentuado; o produto avança até o próximo limite de caractere, como o bloco 6 define. O teste passou a esperar o fim arredondado ao limite (comparação continua exata). Não é defeito do produto.
+- **Limitações:**
+  - A consulta oficial não inclui constantes, `static`, variantes de enum, campos, assinaturas de método sem corpo (em `trait` e em `extern`), nem itens gerados por macros; blocos `impl` sem métodos não aparecem.
+  - Sem lista fora do modo completo (arquivos acima de ~4,1 MiB, análise lenta, texto não reconhecido): mensagem explicando.
+  - O nível de recuo do menu é limitado a 15 (limite do AppKit).
+  - Arquivos com milhares de símbolos geram menus longos (7.616 itens em ~4 MiB); a navegação pela digitação do menu ajuda, mas não há filtro próprio.
+  - ⌃6 pode coincidir com "Ir para a Mesa 6" do Controle de Missão, se o usuário ativou esse atalho.
+- **Pendente:** validação manual do fundador (lista em arquivos reais, ⌃6 pelo teclado, VoiceOver no menu, arquivos grandes) e autorização para integrar.
+
 ### Bloco 4: nota sobre o histórico de commits
 
 Algumas mensagens de commit do bloco 4 descrevem o estado inicial de uma entrega e foram superadas por correções posteriores, registradas nos commits seguintes e nos registros de aprovação acima. O histórico não foi reescrito. Vale o estado descrito neste arquivo:
@@ -311,7 +347,7 @@ Critérios de conclusão adicionais:
 
 ## Próximo passo recomendado
 
-**Bloco 6 integrado em `main` (`357598a`) e enviado ao GitHub. Aguardando decisão do fundador** sobre os próximos passos.
+**Bloco 7 (símbolos do documento) concluído na branch `bloco-7-simbolos`, aguardando a validação manual do fundador.** Sem merge em `main` e sem envio ao GitHub.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).

@@ -481,7 +481,13 @@ fn janela_alinhada_e_limitada() {
         // Viewport ± 32 KiB; início no começo de uma linha (ou no começo do texto).
         assert!(w.start == 0 || t.as_bytes()[w.start - 1] == b'\n', "início alinhado à linha");
         assert!(w.start <= r.viewport.start.saturating_sub(32 << 10) && r.viewport.start.saturating_sub(32 << 10) - w.start <= 32 << 10);
-        assert_eq!(w.end, (r.viewport.end + (32 << 10)).min(t.len()));
+        // Fim: viewport + 32 KiB, avançado até o próximo limite de caractere (o texto
+        // de teste são as fontes do núcleo, que têm acentos).
+        let mut end = (r.viewport.end + (32 << 10)).min(t.len());
+        while !t.is_char_boundary(end) {
+            end += 1;
+        }
+        assert_eq!(w.end, end);
         // Estilos só dentro da janela e do trecho pedido.
         check_spans(&r.spans, &t);
         assert!(r.spans.iter().all(|s| s.start >= w.start.max(r.range.start) && s.end <= w.end.min(r.range.end)));
