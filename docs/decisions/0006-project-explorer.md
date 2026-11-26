@@ -1,12 +1,12 @@
 # ADR 0006 — Projeto: abrir pasta e explorador somente leitura (parte 1 do workspace)
 
-- **Status:** **PROPOSTA EM CONSOLIDAÇÃO.**
+- **Status:** **ACEITO** (fundador, 2026-11-25: texto final confirmado, com as revisões C1–C5).
   - Decisões de produto **D1–D8 aprovadas pelo fundador em 2026-11-25**; D4 e D7 com ajustes do fundador (seção 4).
   - Requisitos obrigatórios RB1–RB6 definidos pelo fundador em 2026-11-25 (seção 3).
   - Decisões técnicas **T1, T2, T4, T5, T6 e T7 aprovadas pelo fundador em 2026-11-25**, T7 com ajuste (seção 6).
-  - **T3 decidida pelo fundador em 2026-11-25: kqueue por pasta expandida nas pastas amplas, FSEvents nos projetos comuns**, com teto de 1.024 descritores no app inteiro e as condições da seção 6.2.
+  - **T3 decidida pelo fundador em 2026-11-25: kqueue por pasta expandida nas pastas amplas, FSEvents nos projetos comuns**, com teto lógico de até 1.024 descritores no app inteiro, orçamento efetivo definido pelas medições da P1, e as condições da seção 6.2.
   - Detalhes da seção 7 aprovados, menos o tempo limite da listagem, ajustado pelo fundador (item 6).
-  - **Todas as decisões do ADR estão tomadas.** O ADR passa a ACEITO quando o fundador confirmar o texto final. A P1 não começa antes disso, nem antes do commit autorizado.
+  - **As decisões do ADR estão tomadas, com quatro pontos para investigação na P1:** (a) como reconhecer a mesma raiz para limitar as conferências pendentes, pelo caminho ou pela identidade (T6); (b) chamadas de listagem presas no sistema (seção 7, item 6); (c) como acompanhar a raiz movida, renomeada, enviada ao Lixo ou removida: comparação de A2 e A3 (T6); (d) limite efetivo de descritores do Puga.app aberto pelo Finder, reserva e orçamento efetivo (seção 6.2). Nenhum desses pontos tem solução escolhida; os resultados voltam ao fundador para aprovação. Texto final confirmado e commit autorizado pelo fundador em 2026-11-25.
 - **Data:** 2026-11-25
 - **Proposta por:** Engenheiro Principal de Produto
 - **Aprovação do escopo:** fundador, 2026-11-25 (Bloco 8, diretrizes 1–6)
@@ -26,7 +26,7 @@ O Puga edita bem um arquivo de cada vez, mas não tem projeto: não abre pasta, 
 2. Uma raiz por projeto; o modelo do núcleo guarda uma **lista** de raízes (consolidação, 1.2(c)).
 3. Janela de projeto: barra lateral nativa (`NSSplitViewController`, `NSOutlineView` em estilo de lista lateral) ao lado do editor atual.
 4. Listagem só das pastas expandidas, em segundo plano, na ordem do Finder.
-5. Estados visíveis: carregando, verificando, possivelmente desatualizado, sem permissão, volume indisponível, pasta não encontrada.
+5. Estados visíveis: carregando, verificando, possivelmente desatualizado, sem permissão, volume indisponível, o volume não responde, pasta não encontrada.
 6. Clique num arquivo do projeto: abre como aba do projeto; se já estiver aberto, traz a aba dele para a frente.
 7. Observação da árvore com reconciliação no núcleo.
 8. Mostrar no Finder; revelar o arquivo atual na árvore.
@@ -52,7 +52,7 @@ O Puga edita bem um arquivo de cada vez, mas não tem projeto: não abre pasta, 
 | RB3 | Enxurradas não comprometem digitação nem responsividade | Tratamento dos eventos fora da thread principal e trivial (T3); ritmo limitado da interface (T7); releitura em segundo plano | **Digitação p99 equivalente a `main`** (medida alternadamente) durante enxurrada de 50 mil arquivos; **nenhuma pausa da thread principal acima de 100 ms** durante a enxurrada, medida por observador do laço de eventos (P4) |
 | RB4 | Identidade dos nomes preserva os bytes originais, sem colisões por normalização | O núcleo guarda e compara nomes em bytes; o texto exibido é derivado, nunca usado como chave; o Swift nunca procura um item pelo nome exibido | Testes com nomes NFC e NFD **coexistindo** numa imagem de disco APFS que diferencia maiúsculas (criada no teste, sem `sudo`), maiúsculas diferentes e nomes com bytes fora de UTF-8 onde o volume permitir (P1) |
 | RB5 | Mudanças na árvore não apresentam informação obsoleta como atual | Pasta marcada para releitura mostra "verificando" se a releitura demorar mais que um limiar curto; depois de perda, a árvore inteira fica "verificando" até reler; volume sem eventos confiáveis fica "possivelmente desatualizado"; projeto encerrado nunca recebe resultados (T5) | Testes de estados com eventos sintéticos e releitura retida artificialmente (P1, P4) |
-| RB6 | Falhas de leitura, permissões negadas e volumes indisponíveis nunca aparecem como pastas vazias | O resultado da listagem distingue lista vazia de erro; erro tem estado próprio ("Sem permissão", "Volume indisponível", "Pasta não encontrada"); demora vira "Demorando", com o carregamento preservado (seção 7, item 6) | Testes com pasta `0o000`, pasta apagada durante a listagem, volume desmontado e listagem retida (P1, P3); P0 já confirmou erro em vez de lista vazia para `0o000` |
+| RB6 | Falhas de leitura, permissões negadas e volumes indisponíveis nunca aparecem como pastas vazias | O resultado da listagem distingue lista vazia de erro; erro tem estado próprio ("Sem permissão", neutro, sem orientar ações de permissão; "Volume indisponível"; "Pasta não encontrada"); demora vira "Demorando", com o carregamento preservado (seção 7, item 6) | Testes com pasta `0o000`, pasta apagada durante a listagem, volume desmontado e listagem retida (P1, P3); P0 já confirmou erro em vez de lista vazia para `0o000` |
 
 ## 4. Decisões de produto aprovadas (fundador, 2026-11-25)
 
@@ -81,12 +81,12 @@ Raízes amplas são `/`, a pasta do usuário (`~`), a raiz de qualquer volume e 
 | Condição do fundador | Como será cumprida |
 | --- | --- |
 | Abrir não concede confiança | Nada executa nesta parte. Pelo ADR 0005, raízes amplas **nunca** recebem confiança; abrir não muda isso |
-| Sem indexação nem busca recursiva automática | Nada recursivo existe na parte 1. A regra passa a valer para o índice, a abertura rápida e a busca global da parte 2 nessas raízes: só por pedido explícito, com aviso. **"Expandir tudo"** (⌥-clique no triângulo, padrão do `NSOutlineView`) expande **um nível só** numa pasta ampla |
+| Sem indexação nem busca recursiva automática | Nada recursivo existe na parte 1. A regra passa a valer para o índice, a abertura rápida e a busca global da parte 2 nessas raízes: só por pedido explícito, com aviso. **"Expandir tudo"** (⌥-clique no triângulo, padrão do `NSOutlineView`) **equivale à expansão normal** numa pasta ampla: mostra só os filhos diretos, sem expandir descendentes. É uma restrição intencional de privacidade (não ler nem observar pastas que o usuário não abriu) e de recursos (limitar listagens e descritores) |
 | Observação limitada ao necessário para as pastas expandidas | **Nas pastas amplas, kqueue por pasta expandida (T3, decidida):** o processo não recebe caminhos de fora das pastas expandidas, só o aviso "esta pasta observada mudou". Nos projetos comuns, FSEvents com a filtragem da seção 5 |
 | Não atravessar links simbólicos automaticamente | A listagem nunca segue links (T1). Um link para pasta aparece como link e **não é expansível** na árvore. Um link para arquivo só é aberto por ação explícita do usuário; se o destino estiver fora da raiz, abre como documento externo (consolidação 2.3). Vale para todos os projetos |
-| Respeitar as permissões e os pedidos de acesso do macOS | Só se lista o que o usuário expande; nenhuma pasta protegida é lida por antecipação. O pedido do sistema aparece em nome do Puga e a escolha é do usuário. Recusa vira "Sem permissão" (RB6), sem nova tentativa em laço. O Puga nunca pede Acesso Total ao Disco |
-| Limites de recursos | Listagem de cada pasta em segundo plano, cancelada ao recolher a pasta ou fechar o projeto; detecção de lentidão sem abandonar a listagem (seção 7, item 6). **Numa pasta ampla, recolher uma pasta descarta os filhos dela do modelo**, que guarda só o caminho até o que está expandido. "Expandir tudo" limitado a um nível |
-| Fechar a raiz a qualquer momento | Fechar a última aba do projeto o encerra (T5: observação parada, trabalho cancelado, modelo liberado). Um item "Fechar projeto" fecha todas as abas dele de uma vez, perguntando pelos documentos não salvos (seção 7, item 3) |
+| Respeitar as permissões e os pedidos de acesso do macOS | Só se lista o que o usuário expande; nenhuma pasta protegida é lida por antecipação. O pedido do sistema aparece em nome do Puga e a escolha é do usuário. Recusa vira "Sem permissão" (RB6), sem nova tentativa em laço. O Puga nunca pede nem orienta o usuário a conceder Acesso Total ao Disco; "Sem permissão" é neutro. Como o macOS responde em pastas protegidas (EPERM, EACCES, `O_EVTONLY`) é hipótese a validar na P3 |
+| Limites de recursos | Listagem de cada pasta em segundo plano, cancelada ao recolher a pasta ou fechar o projeto; detecção de lentidão sem abandonar a listagem (seção 7, item 6). **Numa pasta ampla, recolher uma pasta descarta todos os descendentes dela do modelo e o estado visual das subpastas expandidas**; o modelo guarda só o caminho até o que está expandido, e expandir de novo exige nova leitura. "Expandir tudo" equivale à expansão normal, sem expansão recursiva |
+| Fechar a raiz a qualquer momento | Fechar a última aba do projeto o encerra (T5: observação parada, trabalho cancelado, modelo liberado; uma conferência da raiz presa no sistema tem o resultado descartado e só é liberada quando a chamada voltar). Um item "Fechar projeto" fecha todas as abas dele de uma vez, perguntando pelos documentos não salvos (seção 7, item 3) |
 | A filtragem não é garantia absoluta de privacidade | Seção 5.4 |
 
 ## 5. Filtragem de eventos fora das pastas expandidas (D7)
@@ -128,10 +128,10 @@ O caminho é lido do objeto entregue pelo FSEvents sem montar `String` do Swift 
 
 | Dado | Onde | Quanto tempo |
 | --- | --- | --- |
-| Modelo das pastas conhecidas: nomes (bytes), tipo e identificador das entradas das pastas expandidas e do caminho até elas | Núcleo | Enquanto a pasta estiver expandida. Numa pasta ampla, recolher descarta os filhos; num projeto comum, enquanto o projeto estiver aberto (detalhe em T4) |
+| Modelo das pastas conhecidas: nomes (bytes), tipo e identificador das entradas das pastas expandidas e do caminho até elas | Núcleo | Enquanto a pasta estiver expandida. Numa pasta ampla, recolher descarta os descendentes; num projeto comum, enquanto o projeto estiver aberto (detalhe em T4) |
 | Conjunto de pastas a reler (identificadores internos) | Núcleo | Até a releitura |
 | Sinais de controle (houve perda, reler subárvore, raiz mudou) | Núcleo | Até a reconciliação |
-| Estado visual (expandidas, seleção, rolagem) | Swift, por janela | Enquanto a janela existir |
+| Estado visual (expandidas, seleção, rolagem) | Swift, por janela | Enquanto a janela existir. Numa pasta ampla, recolher uma pasta descarta o estado visual das subpastas expandidas dela |
 | Lote do FSEvents em trânsito | Memória do sistema e do processo | Só durante o tratamento |
 
 **Nada disso é persistido** (D6). Não há contagem de eventos descartados por caminho; contagens agregadas, se existirem, servem só a testes.
@@ -211,7 +211,7 @@ O texto abaixo é a proposta original, que vale para os **projetos comuns**. Nas
 | **Privacidade e exposição de caminhos** | Recebe o caminho de **toda** alteração abaixo da raiz e descarta o que não interessa (seção 5). Pasta do usuário ociosa: 65–87 caminhos em 30 s; `/`: 48–286 | **Não recebe caminhos.** Só avisos das pastas expandidas. Pasta do usuário e `/` ociosas, primeiro nível expandido: **0 avisos** em 30 s; enxurrada numa subpasta não expandida: **0 avisos** |
 | **Confiabilidade da detecção** (o que o explorador mostra: nomes e tipos) | Detecta tudo, com marcadores não confiáveis; **não detectou a raiz apagada depois de movida** | Detecta criar, apagar, renomear, mover, maiúsculas, NFD, pasta e link nas pastas expandidas; **detecta a raiz apagada depois de movida** (`DELETE`) e o volume ejetado (`REVOKE`). Não vê conteúdo nem `chmod` de arquivos, que o explorador não mostra. Pasta recriada no caminho da raiz: sem aviso (a T6 cobre) |
 | **Perda de eventos e recuperação** | Perdas reais: 0 a 115 `UserDropped` por enxurrada, mesmo com consumidor rápido. Recuperação: reler tudo o que é conhecido (T4) | **Sem perdas por construção:** um registro por descritor, cujos marcadores se acumulam no kernel até a leitura; um consumidor parado 5 s recebeu o aviso acumulado. Recuperação: não precisa; a releitura da pasta avisada basta |
-| **Memória, descritores e recursos** | Nenhum descritor por pasta; um fluxo por projeto; trabalho do `fseventsd` com ~20 mil eventos/s em enxurradas | **Um descritor por pasta expandida.** O limite de um app aberto pelo Finder é 256 (precisa ser elevado); a tabela do sistema tem 30.720 descritores para **todos** os apps (5 mil pastas = 16%). Memória do processo desprezível (+0,27 MiB para 5 mil); registrar 12–16 µs por pasta. `O_EVTONLY` não impede ejetar volumes |
+| **Memória, descritores e recursos** | Nenhum descritor por pasta; um fluxo por projeto; trabalho do `fseventsd` com ~20 mil eventos/s em enxurradas | **Um descritor por pasta expandida.** O limite de um app aberto pelo Finder costuma ser 256 (`launchctl limit maxfiles`); o limite efetivo do Puga.app aberto pelo Finder não foi medido (seção 6.2); a tabela do sistema tem 30.720 descritores para **todos** os apps (5 mil pastas = 16%). Memória do processo desprezível (+0,27 MiB para 5 mil); registrar 12–16 µs por pasta. `O_EVTONLY` não impede ejetar volumes |
 | **Desempenho em pastas grandes e enxurradas** | ~3.400 entregas e ~100 mil caminhos numa enxurrada de 50 mil arquivos | Lido a cada 50 ms: **70 despertares** na mesma enxurrada; latência p50 0,33 ms (FSEvents: 12–13 ms) |
 | **Desempenho em raízes amplas** | O fluxo cobre a árvore inteira, inclusive o que nunca será expandido | Proporcional ao que o usuário expandiu |
 | **Complexidade** | Um fluxo por projeto; filtragem em bytes; tratamento de perdas | Ciclo de vida de um descritor por pasta (abrir ao expandir, fechar ao recolher, encerrar o projeto); pasta movida para fora da raiz precisa ter o descritor fechado; elevar o limite de descritores; orçamento com teto |
@@ -223,13 +223,13 @@ O texto abaixo é a proposta original, que vale para os **projetos comuns**. Nas
 - **K-todas:** T3-K em todos os projetos na parte 1. Exigiria um teto de descritores também nos projetos comuns, onde "expandir tudo" pode abrir milhares de pastas, e uma troca de mecanismo na parte 2.
 
 **Recomendação: K-amplas** (aceita pelo fundador, seção 6.2):
-- **Por quê:** nas pastas amplas, a exposição cai de "toda a atividade da pasta do usuário ou do disco" para zero caminhos, e a confiabilidade melhora (sem perdas; raiz apagada detectada). O desempenho também melhora. O custo de descritores fica limitado, porque "expandir tudo" abre um nível só nessas raízes (D7). Nos projetos comuns, os caminhos recebidos são do próprio projeto, e o FSEvents será necessário na parte 2 de qualquer jeito.
-- **Orçamento proposto:** elevar o limite do processo a 4.096 na abertura do app, dentro do máximo do sistema, e reservar **no máximo 1.024 descritores** para o T3-K no app inteiro. Uma pasta expandida além do orçamento é listada normalmente, mas fica marcada como "possivelmente desatualizada", com a ação "Atualizar" (RB5). Ela nunca passa a ser observada de outro jeito sem aviso.
+- **Por quê:** nas pastas amplas, a exposição cai de "toda a atividade da pasta do usuário ou do disco" para zero caminhos, e a confiabilidade melhora (sem perdas; raiz apagada detectada). O desempenho também melhora. O custo de descritores fica limitado, porque nessas raízes "expandir tudo" equivale à expansão normal (D7). Nos projetos comuns, os caminhos recebidos são do próprio projeto, e o FSEvents será necessário na parte 2 de qualquer jeito.
+- **Orçamento considerado na comparação (alternativa anterior, não é decisão nem orçamento aprovado; a definição atual é a da seção 6.2):** elevar o limite do processo a 4.096 na abertura do app, dentro do máximo do sistema, e reservar **no máximo 1.024 descritores** para o T3-K no app inteiro. Uma pasta expandida além do orçamento é listada normalmente, mas fica marcada como "possivelmente desatualizada", com a ação "Atualizar" (RB5). Ela nunca passa a ser observada de outro jeito sem aviso.
 - **Riscos:**
   - dois mecanismos para testar: o núcleo é o mesmo, mas há dois adaptadores no Swift;
   - pasta movida para fora da raiz (o descritor tem de ser fechado);
   - compartilhamentos de rede não medidos em nenhum dos dois.
-- **Complemento, para todos os projetos, sem mudar a T6 aprovada:** um descritor `O_EVTONLY` na raiz dá à T6 os avisos `DELETE`, `RENAME` e `REVOKE`, inclusive no caso que o FSEvents não viu.
+- **Complemento em investigação (candidata A2 da T6):** um descritor `O_EVTONLY` na raiz dá à T6 os avisos `DELETE`, `RENAME` e `REVOKE`, inclusive no caso que o FSEvents não viu. Não está adotado: depende da comparação com A3 na P1 e de aprovação.
 
 **Se preferir não ter dois mecanismos:** F, com a filtragem da seção 5 e os limites da seção 5.4. K-todas não é recomendada.
 
@@ -238,27 +238,45 @@ O texto abaixo é a proposta original, que vale para os **projetos comuns**. Nas
 **K-amplas:** kqueue por pasta expandida nas pastas amplas (D7); FSEvents na raiz nos projetos comuns (T3 original).
 
 **Orçamento:**
-- **Teto inicial de 1.024 descritores para o kqueue no app inteiro**, somando todas as pastas amplas abertas.
-- O limite de descritores do processo é elevado a 4.096 na abertura do app, dentro do máximo do sistema, para acomodar o teto, os documentos abertos (dois descritores cada) e as listagens em andamento.
-- O teto pode ser revisto com medições; não é um valor fixo do produto.
+- **Teto lógico de até 1.024 descritores para o kqueue no app inteiro**, somando todas as pastas amplas abertas. O teto é lógico: não é uma reserva independente do sistema operacional. Pode ser revisto com medições; não é um valor fixo do produto.
+- **Nenhum limite novo de descritores do processo está aprovado, nem 4.096.**
+  - A P0 rodou pelo terminal, que herda limite flexível de 1.048.576.
+  - O limite de 256 foi simulado com `setrlimit` e chegou a ~252 pastas observadas antes de `EMFILE`.
+  - Um app aberto pelo Finder costuma ter limite flexível de 256 (`launchctl limit maxfiles`). Com ele, o teto de 1.024 não é viável.
+  - O limite efetivo do Puga.app aberto pelo Finder ainda não foi medido.
+- **Medições obrigatórias na P1, antes de propor um limite:**
+  1. limites flexível e rígido do Puga.app aberto diretamente pelo Finder;
+  2. descritores em uso ao abrir o app, com 1, 10 e 50 documentos, com um projeto comum e durante listagens;
+  3. consumo de base do AppKit, de fontes, XPC, logs e demais componentes;
+  4. uma reserva explícita para operações normais e transitórias, sobretudo abrir e salvar documentos.
+- Só depois disso se propõe um limite (2.048, 4.096 ou outro), justificado pelas medições.
+- **Orçamento efetivo do kqueue:** `max(0, min(1.024, limite efetivo − reserva))`.
+- **Se o sistema não permitir o limite necessário:** degradação controlada. As pastas afetadas ficam "possivelmente desatualizadas" (condições abaixo), sem comprometer documentos, salvamentos e operações essenciais, que a reserva protege contra `EMFILE`.
+- O limite não é elevado a 10.240 para esconder vazamentos. O 256 também não fica como decisão definitiva sem avaliar a capacidade necessária.
 
 **Condições do fundador e como serão cumpridas:**
 
 | Condição | Como |
 | --- | --- |
-| Ao atingir o teto, não abrir novos observadores silenciosamente | Ao expandir uma pasta ampla sem descritor disponível, o núcleo **não registra** o observador e devolve o estado "não observada". Nenhum mecanismo alternativo passa a observá-la sem aviso: nem FSEvents, nem releitura periódica |
+| Ao atingir o orçamento efetivo, não abrir novos observadores silenciosamente | Ao expandir uma pasta ampla sem descritor disponível, o núcleo **não registra** o observador e devolve o estado "não observada". Nenhum mecanismo alternativo passa a observá-la sem aviso: nem FSEvents, nem releitura periódica |
 | Identificar a pasta afetada como possivelmente desatualizada | A pasta é listada normalmente e fica marcada como **"possivelmente desatualizada"**, na própria linha e no rótulo de acessibilidade |
 | Ação "Atualizar" | Disponível na linha marcada (e no menu de contexto): relê a pasta pelo núcleo. Se houver descritor livre nesse momento, ela passa a ser observada e a marca sai |
 | Não apresentar dados desatualizados como atuais | A marca fica enquanto a pasta não estiver observada. Ela só sai por uma releitura que termina com a pasta observada; uma releitura sem descritor livre atualiza o conteúdo e mantém a marca. Liberar descritores (recolher outras pastas) não tira a marca sozinho: é preciso reler, porque a pasta pode ter mudado enquanto não era observada |
-| Encerramento correto e liberação dos descritores | Recolher uma pasta fecha o descritor dela; numa pasta ampla, recolher também descarta os filhos e os descritores deles. Pasta observada que some (`DELETE`), sai da raiz (`RENAME` + releitura da pai) ou cujo volume é ejetado (`REVOKE`) tem o descritor fechado. Fechar o projeto fecha todos os descritores dele na ordem da T5 (parar a observação → marcar encerrado → cancelar → liberar). A contagem do orçamento é verificada por teste: depois de fechar todos os projetos, volta a zero |
+| Encerramento correto e liberação dos descritores | Recolher uma pasta fecha o descritor dela; numa pasta ampla, recolher também descarta os descendentes e os descritores deles. Pasta observada que some (`DELETE`), sai da raiz (`RENAME` + releitura da pai) ou cujo volume é ejetado (`REVOKE`) tem o descritor fechado. Fechar o projeto fecha todos os descritores dele na ordem da T5 (parar a observação → marcar encerrado → cancelar → liberar). A contagem do orçamento é verificada por teste: depois de fechar todos os projetos, volta a zero |
 | Reconciliação centralizada no núcleo | Os dois adaptadores (kqueue e FSEvents, no Swift) só entregam ao núcleo "pasta X suja" e sinais de controle; a releitura, a comparação (T4), os estados e o orçamento de descritores ficam no núcleo. O Swift não decide nada sobre o conteúdo da árvore |
 
 **Testes previstos (P1 e P4):**
 - teto artificialmente baixo (por exemplo, 4 descritores): a quinta pasta fica "possivelmente desatualizada" e nada a observa;
 - "Atualizar" com e sem descritor livre;
 - liberação completa ao recolher, apagar, mover para fora, ejetar (imagem de disco temporária) e fechar;
-- os mesmos testes de reconciliação (T4) alimentados pelos dois adaptadores, com o mesmo resultado.
+- os mesmos testes de reconciliação (T4) alimentados pelos dois adaptadores, com o mesmo resultado;
+- limite do processo artificialmente baixo: o orçamento efetivo cai, as pastas excedentes ficam "possivelmente desatualizadas", abrir e salvar documentos continuam funcionando, e não há vazamento de descritores.
 
+**Riscos que permanecem documentados:**
+- `select()` tem risco ligado ao `FD_SETSIZE` de 1.024 no macOS, sobretudo quando os descritores recebem números acima desse valor.
+- O Rust padrão e o Dispatch não foram identificados como dependentes de `select()` neste projeto. Bibliotecas de terceiros futuras devem ser auditadas.
+- Processos filhos podem herdar o limite elevado. A questão importa para uma parte futura.
+- Se A2 for aprovada (T6), o descritor adicional da raiz entra na reserva ou recebe justificativa orçamentária própria. Nas pastas amplas, ele reutiliza o descritor do kqueue.
 
 ### T4 — Reconciliação (aprovada)
 
@@ -287,6 +305,7 @@ O texto abaixo é a proposta original, que vale para os **projetos comuns**. Nas
 - **Proposta:**
   - Cada projeto aberto recebe uma **geração** que nunca se repete. Todo lote, pedido de listagem e resultado carrega projeto e geração, e um resultado de geração encerrada é descartado.
   - Ordem de encerramento: parar e invalidar o fluxo → marcar o projeto encerrado → cancelar listagens → liberar o modelo.
+  - Uma conferência da raiz (T6) presa no sistema não é liberada no encerramento: o resultado é descartado pela geração, e a pendência continua contando para a raiz até a chamada original voltar.
   - A interface ignora avisos de projetos ou janelas que não existem mais.
 - **Evidência:** a documentação do FSEvents garante que, depois de `FSEventStreamStop`, o tratamento não é mais chamado (consolidação 5.1). As listagens em andamento não têm essa garantia. A P0 não mediu o encerramento.
 - **Alternativas:** confiar só no `Stop` (não cobre listagens em voo); referências fracas no Swift (não protegem o núcleo).
@@ -301,15 +320,34 @@ O texto abaixo é a proposta original, que vale para os **projetos comuns**. Nas
   - identidade diferente no caminho: "A pasta foi substituída", e o projeto deixa de listar até ser reaberto;
   - pasta sumida: "Pasta não encontrada";
   - volume desmontado: "Volume indisponível";
-  - conferência que não responde: "Verificando…", sem concluir nada (mesmo princípio da seção 7, item 6).
+  - conferência em andamento: "Verificando…", sem concluir nada;
+  - conferência que passa do tempo limite: "O volume não responde". Aplica-se o efeito de segurança da desconexão, sem atribuir causa: o Puga não afirma que o volume foi desmontado nem que a pasta sumiu.
+  - **Efeito de segurança da desconexão** ("Volume indisponível" e "O volume não responde"): a árvore deixa de ser apresentada como atual e não fornece dados como válidos. O modelo não é apagado silenciosamente. A situação nunca é tratada como exclusão da pasta ("Pasta não encontrada").
+  - No máximo uma conferência pendente por raiz, inclusive entre fechar e reabrir o projeto. "Tentar de novo" só aparece quando não há chamada pendente. Como reconhecer a mesma raiz para essa regra, pelo caminho ou pela identidade, fica em aberto para investigação na P1.
+- **Como acompanhar a raiz (investigação obrigatória na P1, sem solução escolhida).** O problema é reconhecer a mesma raiz quando ela é renomeada, movida, enviada ao Lixo ou removida, sem confundi-la com outra pasta que apareça no caminho antigo.
+  - **A2 (candidata preferencial):** descritor `O_EVTONLY` na raiz, com kqueue, e investigação do `F_GETPATH` para obter o caminho atual.
+  - **A3 (em avaliação):** `fsgetpath` a partir do identificador da raiz. Ainda não está demonstrado que funcione em todos os volumes.
+  - **Descartadas:**
+    - A4, observar a pasta pai: expõe nomes e caminhos de itens irmãos;
+    - A5, kqueue na pasta pai: só avisa que ela mudou, sem dar o caminho novo da raiz.
+  - **Cenários da comparação, um a um:** raiz movida, renomeada, enviada ao Lixo ou excluída; outra pasta criada no caminho antigo; volume ejetado; volumes APFS e exFAT; volume de rede, se possível.
+  - **Também se examina:** o ciclo de vida do descritor da raiz, o comportamento no Lixo, a identidade instável em exFAT, o SMB (ainda não medido) e as falhas do `F_GETPATH`. A3 é avaliada sem presumir que funcione em todos os volumes.
+  - **Pastas amplas:** o descritor da raiz reutiliza o descritor kqueue que a raiz já tem, sem contar duas vezes no orçamento (seção 6.2).
+  - **Regras de segurança:**
+    1. O projeto nunca é associado automaticamente a outra pasta só porque ela apareceu no caminho antigo.
+    2. Se A2 for confiável nos cenários relevantes, os resultados vão ao fundador para aprovação.
+    3. Se o `F_GETPATH` falhar, avalia-se A3.
+    4. Se nenhuma alternativa preservar a identidade com segurança, a P1 para e apresenta outras opções.
+    5. Nenhum mecanismo alternativo automático é adotado sem demonstrar que a identidade e os estados são preservados.
+    6. A conferência periódica continua obrigatória (ADR 0005, seção 3.2, item 5), qualquer que seja a alternativa.
 - **Evidência:** renomear a raiz gera `RootChanged` (número 0); **apagar a raiz depois de movida não gera evento nenhum**; recriar uma pasta no mesmo caminho gera `RootChanged`.
 - **Alternativas:**
   - só o caminho: rejeitada no ADR 0005;
   - só o `RootChanged`: perde a raiz apagada depois de movida;
-  - manter um descritor da raiz aberto com `O_EVTONLY` e consultar o caminho atual por `F_GETPATH`: acompanha movimentações sem conferência periódica, mas mantém um descritor por projeto; pode complementar a proposta. Medido no complemento da P0: o descritor recebe `RENAME`, `DELETE` (inclusive da raiz apagada depois de movida) e `REVOKE`; ver seção 6.1.
+  - manter um descritor da raiz aberto com `O_EVTONLY` e consultar o caminho atual por `F_GETPATH`: é a candidata A2 (acima), em investigação na P1; mantém um descritor por projeto e **não dispensa** a conferência periódica. Medido no complemento da P0: o descritor recebe `RENAME`, `DELETE` (inclusive da raiz apagada depois de movida) e `REVOKE`; ver seção 6.1.
 - **Benefícios:** coerente com o ADR 0005 (a confiança futura usa a mesma identidade); cobre o caso medido sem evento.
 - **Consequências:** uma conferência periódica por projeto aberto.
-- **Riscos:** o intervalo entre conferências deixa uma janela; volumes sem identificador estável (exFAT, rede, imagens) tratam a raiz como nova a cada abertura (ADR 0005, seção 3.7).
+- **Riscos:** o intervalo entre conferências deixa uma janela; volumes sem identificador estável (exFAT, rede, imagens) tratam a raiz como nova a cada abertura (ADR 0005, seção 3.7); em compartilhamentos SMB, o comportamento não foi medido.
 
 ### T7 — Ritmo das atualizações na interface (aprovada com ajuste)
 
@@ -317,7 +355,7 @@ O texto abaixo é a proposta original, que vale para os **projetos comuns**. Nas
   - O núcleo publica mudanças por pasta, em lotes.
   - **Ajuste do fundador:** ~10 atualizações por segundo é uma **referência de agrupamento, não um limite rígido**. O agrupamento não pode prejudicar a responsividade nem esconder alterações importantes:
     - a primeira mudança depois de um período quieto é aplicada **na hora**; o agrupamento só atua quando as mudanças chegam em sequência;
-    - são aplicadas sem esperar o agrupamento: erro e mudança de estado (sem permissão, indisponível, demorando, pasta não encontrada), mudança na raiz, remoção ou substituição do item selecionado ou de um arquivo aberto numa aba, e o fim de uma releitura depois de perda;
+    - são aplicadas sem esperar o agrupamento: erro e mudança de estado (sem permissão, indisponível, o volume não responde, demorando, pasta não encontrada), mudança na raiz, remoção ou substituição do item selecionado ou de um arquivo aberto numa aba, e o fim de uma releitura depois de perda;
     - enquanto há mudanças agrupadas ainda não aplicadas, a pasta mostra "verificando" pelo limiar de 300 ms (RB5): o agrupamento nunca deixa uma informação antiga parecer atual.
   - A interface atualiza só as pastas expandidas, sem animação durante enxurradas, preservando seleção, expansão e rolagem.
   - Uma mudança grande numa pasta enorme é aplicada como recarga daquela pasta, não item a item.
@@ -336,7 +374,7 @@ Surgiram dos ajustes de D4 e D7 e da P0. **Aprovados pelo fundador em 2026-11-25
 
 | # | Ponto | Decisão |
 | --- | --- | --- |
-| 1 | Ver `.git` e `.DS_Store` (D4, item 3) | **Aprovado:** "Mostrar itens escondidos" no menu Visualizar, com ⇧⌘. (o atalho do Finder), por janela, **sem persistir** a escolha |
+| 1 | Ver `.git` e `.DS_Store` (D4, item 3) | **Aprovado:** "Mostrar itens ocultados pelo Puga" no menu Visualizar, com marca de seleção e ⇧⌘. (o atalho do Finder), por janela, **sem persistir** a escolha |
 | 2 | Abrir pasta pelo menu | **Aprovado:** o painel Abrir (⌘O) passa a aceitar pastas, sem item novo |
 | 3 | Fechar a raiz (D7) | **Aprovado:** item "Fechar projeto" no menu Arquivo, que fecha todas as abas do projeto e pergunta pelos documentos não salvos |
 | 4 | Pastas e arquivos | **Aprovado:** pastas primeiro, cada grupo na ordem do Finder |
@@ -351,14 +389,19 @@ Surgiram dos ajustes de D4 e D7 e da P0. **Aprovados pelo fundador em 2026-11-25
 4. Demora e falha **nunca** são interpretadas como pasta vazia (RB6). "Volume indisponível" só aparece quando o sistema informa isso (volume desmontado ou erro do sistema), nunca só por demora.
 5. Recolher a pasta ou fechar o projeto cancela a espera; a thread presa, se houver, é liberada quando o sistema responder, e o resultado é descartado.
 
+As chamadas de listagem presas no sistema (inclusive o acúmulo de tentativas do item 2) serão investigadas separadamente na P1, com proposta própria. A regra de conferência pendente da T6 não se estende automaticamente às listagens.
+
 ## 8. Privacidade e segurança
 
 - Nenhum acesso de rede; nenhum processo executado.
-- Nada do projeto persistido além dos recentes do sistema: a raiz entra nos recentes como qualquer arquivo.
+- Nesta parte, nada do projeto é persistido além dos recentes do sistema: a raiz entra nos recentes como qualquer arquivo.
 - Nada da árvore é registrado em log.
 - Eventos fora das pastas conhecidas são descartados no tratamento (seção 5), com os limites da seção 5.4.
 - Descritores com `O_CLOEXEC`; nenhum link seguido na listagem nem expandido na árvore.
-- Abrir uma pasta não muda nada do ADR 0005: o projeto fica, de fato, restrito, porque nada executa nesta parte. Raízes amplas nunca recebem confiança.
+- **Estado restrito nesta parte (interpretação adotada para a parte 1 em relação ao ADR 0005, seção 3.4):** todos os projetos são restritos por construção, porque nenhum processo, tarefa, servidor ou código é executado. Como não há decisão de confiança acionável, esta parte não tem faixa explicativa, indicador permanente de estado nem folha de confiança. O ADR 0005 não traz essa condição; ela é uma interpretação desta parte. O núcleo não guarda um estado explícito de "restrito": ele só será introduzido quando algum recurso depender de confiança.
+- Nenhum recurso que execute código ou processos é integrado sem que o fluxo completo de confiança do ADR 0005 esteja definido e implementado: faixa explicativa, indicador permanente, folha de confiança, "Continuar restrito", persistência aplicável e gerenciamento em Ajustes. O desenho desse fluxo passa pela etapa de design do ADR 0005 (seção 8) antes de qualquer implementação que dependa dele.
+- Nenhum texto ou elemento visual sugere que abrir um projeto significa que ele foi verificado, é confiável ou está seguro.
+- Raízes amplas nunca recebem confiança.
 
 ## 9. Critérios de aceitação
 
@@ -368,20 +411,20 @@ Surgiram dos ajustes de D4 e D7 e da P0. **Aprovados pelo fundador em 2026-11-25
 4. Pasta de 100 mil entradas: a thread principal nunca fica parada mais de 100 ms (P0: 94 ms no `expandItem`).
 5. Mudança externa numa pasta expandida aparece em até cerca de 1 s.
 6. RB1–RB6 verificados como na seção 3.
-7. Pastas amplas: observadas por kqueue, sem receber caminhos de pastas não expandidas; teto de 1.024 descritores respeitado, com "possivelmente desatualizada" e "Atualizar" além dele; contagem de descritores de volta a zero depois de fechar os projetos; reconhecidas pelo critério do ADR 0005; "Expandir tudo" limitado a um nível; filhos descartados ao recolher; nenhuma leitura de pasta não expandida (verificada por contagem de listagens em teste).
+7. Pastas amplas: observadas por kqueue, sem receber caminhos de pastas não expandidas; orçamento efetivo do kqueue respeitado (`max(0, min(1.024, limite efetivo − reserva))`, seção 6.2), com "possivelmente desatualizada" e "Atualizar" além dele; contagem de descritores de volta a zero depois de fechar os projetos; reconhecidas pelo critério do ADR 0005; "Expandir tudo" equivale à expansão normal, sem expansão recursiva; descendentes e estado visual das subpastas descartados ao recolher, com nova leitura ao expandir de novo; nenhuma leitura de pasta não expandida (verificada por contagem de listagens em teste).
 8. Abas de projetos diferentes não se misturam sozinhas; arquivos fora de projetos abertos se comportam como hoje.
 9. VoiceOver percorre a árvore com o estado no rótulo.
-10. Nenhum símbolo de rede, nenhum processo executado, nenhum dado do projeto persistido.
+10. Nenhum símbolo de rede, nenhum processo executado, nenhum dado do projeto persistido nesta parte.
 11. Todas as baterias existentes sem regressão.
 
 ## 10. Etapas e pontos de parada
 
 | Etapa | Conteúdo | Ponto de parada |
 | --- | --- | --- |
-| P0 | Medições (inclusive T3-K) e este ADR | **Agora:** confirmação do texto final e autorização do commit |
-| P1 | Núcleo: projeto, raiz com identidade, pasta ampla, listagem, reconciliação, filtragem e orçamento de descritores, com testes diferenciais e de nomes em bytes | — |
+| P0 | Medições (inclusive T3-K) e este ADR | Concluída: texto final confirmado e commit autorizado (2026-11-25) |
+| P1 | Núcleo: projeto, raiz com identidade, pasta ampla, listagem, reconciliação, filtragem e orçamento de descritores, com testes diferenciais e de nomes em bytes; medições de limite e reserva de descritores (seção 6.2); comparação de A2 e A3 (T6) | Resultados de A2 e A3 e proposta de limite de descritores, para aprovação do fundador |
 | P2 | Fronteira (pedidos e mudanças em bytes) | — |
-| P3 | App: abrir pasta, janela de projeto, barra lateral, abrir arquivo como aba, itens escondidos, "Fechar projeto" | Isolamento de abas entre projetos; **VoiceOver real numa pasta de 100 mil itens (RB2)**; pedidos de acesso do macOS |
+| P3 | App: abrir pasta, janela de projeto, barra lateral, abrir arquivo como aba, itens ocultados pelo Puga, "Fechar projeto" | Isolamento de abas entre projetos; **VoiceOver real numa pasta de 100 mil itens (RB2)**; pedidos de acesso do macOS, com validação das hipóteses sobre EPERM, EACCES e `O_EVTONLY` em pastas protegidas |
 | P4 | Observação (FSEvents nos projetos comuns, kqueue nas pastas amplas, teto de descritores) e estados visíveis | **Digitação p99 e pausas da thread principal durante enxurrada (RB3)** |
 | P5 | Medições, regressões, macOS 15 se houver máquina, registro no `STATE.md` | Validação manual do fundador |
 
@@ -394,6 +437,7 @@ Surgiram dos ajustes de D4 e D7 e da P0. **Aprovados pelo fundador em 2026-11-25
 ## 12. Relação com outros documentos
 
 - **ADR 0005:** sem alteração.
+  - A ausência de faixa, indicador e folha de confiança na parte 1 é uma interpretação da seção 3.4 adotada para esta parte (seção 8), não uma condição prevista no ADR 0005.
   - A lista de raízes recusadas (3.1, item 3) continua valendo para a **confiança**; este ADR decide só que elas podem ser **abertas para ler**, como pastas amplas. Era a leitura (i) do `WORKSPACE.md`, seção 6.2, e a recomendação da D-W35.
   - A identidade da raiz (3.2) é a mesma.
 - **Análise consolidada (decisões D-W):**

@@ -157,7 +157,7 @@ Esses itens entram nas etapas P3–P5 como pontos de parada, conforme a ADR 0006
 
 ## 7. Complemento: T3-K, kqueue por pasta expandida (2026-11-25)
 
-Pedido pelo fundador antes de decidir a T3. **Resultado:** a T3 foi decidida com kqueue nas pastas amplas e FSEvents nos projetos comuns, com teto de 1.024 descritores ([ADR 0006, seção 6.2](../decisions/0006-project-explorer.md)). Código em `poc/project/swift/kqueue.swift`:
+Pedido pelo fundador antes de decidir a T3. **Resultado:** a T3 foi decidida com kqueue nas pastas amplas e FSEvents nos projetos comuns, com teto lógico de até 1.024 descritores e orçamento efetivo a definir pelas medições da P1 ([ADR 0006, seção 6.2](../decisions/0006-project-explorer.md)). Código em `poc/project/swift/kqueue.swift`:
 - um `kqueue` com um descritor `O_EVTONLY | O_CLOEXEC` por pasta observada;
 - `EVFILT_VNODE` com `EV_CLEAR` e `NOTE_WRITE | DELETE | RENAME | REVOKE | ATTRIB | LINK | EXTEND`;
 - uma thread esperando.
@@ -199,7 +199,7 @@ O aviso não diz o que mudou. Nos dois mecanismos, quem decide é a releitura (T
 
 | Medição | Resultado |
 | --- | --- |
-| Limite de descritores de um app aberto pelo Finder | **256** (`launchctl limit maxfiles`). Com ele, 252 pastas observadas e depois `EMFILE` |
+| Limite de descritores de um app aberto pelo Finder | **Não medido no app.** A configuração de `launchctl limit maxfiles` indica limite flexível de 256. A medição rodou pelo terminal, que herda limite flexível de 1.048.576; com 256 simulado por `setrlimit`, 252 pastas observadas e depois `EMFILE`. O limite efetivo do Puga.app aberto pelo Finder fica para medir na P1 ([ADR 0006, seção 6.2](../decisions/0006-project-explorer.md)) |
 | Máximo por processo / do sistema inteiro | 10.240 / **30.720**, a tabela do sistema compartilhada por todos os apps |
 | Registrar 100 / 1.000 / 5.000 pastas (limite elevado) | 1,2 / 16 / 81 ms (12–16 µs cada) |
 | Memória do processo | +0,05 / +0,08 / +0,27 MiB (a memória do kernel não aparece aqui) |
@@ -217,7 +217,7 @@ O aviso não diz o que mudou. Nos dois mecanismos, quem decide é a releitura (T
 
 ### 7.5. Riscos encontrados
 
-1. **Orçamento de descritores:** o padrão de 256 exige elevar o limite do processo. A tabela do sistema é compartilhada, então "expandir tudo" num projeto comum (milhares de pastas) não pode ter um descritor por pasta sem um teto.
+1. **Orçamento de descritores:** se o limite efetivo do app aberto pelo Finder for 256, como indica o `launchctl`, ele não comporta o teto de 1.024; o limite efetivo ainda precisa ser medido (ADR 0006, seção 6.2). A tabela do sistema é compartilhada, então "expandir tudo" num projeto comum (milhares de pastas) não pode ter um descritor por pasta sem um teto.
 2. **Pasta movida para fora da raiz** continua observada pelo descritor: o `RENAME` tem de fechar o descritor depois da releitura da pai.
 3. **Pasta recriada no caminho da raiz** não gera aviso: a conferência periódica da T6 cobre.
 4. **Pastas recolhidas não são observadas:** ao expandir de novo, é preciso reler.
