@@ -1,0 +1,613 @@
+//! Projeto: modelo da árvore no núcleo (ADR 0006, parte 1 do workspace; etapa P1).
+//!
+//! - **D2:** o modelo é do núcleo. A ordem de exibição é do Swift (T2); aqui os nomes são
+//!   bytes e não têm ordem de exibição.
+//! - **T4:** avisos nunca são fatos. Eles só marcam pastas a reler; a listagem decide. A
+//!   comparação é por nome (bytes), tipo e identificador: nome novo é criação, nome que
+//!   sumiu é remoção, mesmo identificador em outro nome é renomeação (ou movimentação
+//!   entre pastas conhecidas), mesmo nome com identificador novo é substituição.
+//! - **§5.2:** um caminho de evento é comparado em bytes com as pastas conhecidas (a que
+//!   contém o item, depois o próprio caminho). O que não é conhecido é descartado sem
+//!   deixar rastro.
+//! - **T5:** cada projeto tem uma geração única. Resultados de projeto encerrado, de pasta
+//!   que saiu do modelo ou mais antigos que o último aplicado são descartados.
+//! - **D7, C5.1, C5.2:** numa pasta ampla, recolher descarta a pasta e todos os
+//!   descendentes do modelo (expandir de novo exige nova leitura), e cada pasta
+//!   expandida precisa de um observador do orçamento (seção 6.2). Num projeto comum, as
+//!   pastas já listadas continuam no modelo enquanto o projeto estiver aberto.
+//!
+//! A fronteira (P2), o app (P3) e os adaptadores de observação (P4) não fazem parte
+//! desta etapa: os avisos chegam por [`Project::mark_dirty`], [`Project::mark_dirty_path`],
+//! [`Project::signal_loss`] e [`Project::must_scan_subdirs`].
+
+pub mod broad;
+pub mod budget;
+pub mod listing;
+mod os;
+pub mod root;
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use budget::DescriptorBudget;
+use listing::{Entry, EntryKind, ListError};
+
+/// Pasta do modelo. A raiz é sempre [`ROOT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FolderId(u32);
+
+pub const ROOT: FolderId = FolderId(0);
+
+/// Geração do projeto: nunca se repete no processo (T5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Generation(u64);
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Como a pasta está sendo observada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observation {
+    /// Projeto comum: o fluxo FSEvents da raiz cobre a pasta.
+    ByStream,
+    /// Pasta ampla com um observador do orçamento.
+    Observed,
+    /// Pasta ampla sem observador (orçamento esgotado): "possivelmente desatualizada"
+    /// até uma releitura terminar com a pasta observada (seção 6.2).
+    NotObserved,
+}
+
+/// Pedido de listagem para o executor (thread de fundo).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListRequest {
+    pub generation: Generation,
+    pub folder: FolderId,
+    pub seq: u64,
+    /// Nomes a partir da raiz (vazio: a própria raiz).
+    pub components: Vec<Vec<u8>>,
+}
+
+/// Resultado de uma listagem, devolvido ao modelo.
+#[derive(Clone, Debug)]
+pub struct ListResult {
+    pub generation: Generation,
+    pub folder: FolderId,
+    pub seq: u64,
+    pub outcome: Result<Vec<Entry>, ListError>,
+}
+
+impl ListRequest {
+    /// Executa o pedido a partir do descritor conferido da raiz.
+    pub fn run(&self, root: &std::os::fd::OwnedFd) -> ListResult {
+        ListResult { generation: self.generation, folder: self.folder, seq: self.seq, outcome: listing::list(root, &self.components) }
+    }
+}
+
+/// Mudanças numa pasta depois de uma releitura (nomes em bytes).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderChanges {
+    pub folder: Option<FolderId>,
+    pub first_listing: bool,
+    pub created: Vec<Vec<u8>>,
+    pub removed: Vec<Vec<u8>>,
+    pub renamed: Vec<(Vec<u8>, Vec<u8>)>,
+    pub replaced: Vec<Vec<u8>>,
+}
+
+/// Mudanças de um lote de resultados.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub folders: Vec<FolderChanges>,
+    /// Pasta conhecida que mudou de pasta pai (mesmo identificador): o nó, com a
+    /// expansão dele, acompanha.
+    pub moved: Vec<FolderId>,
+    /// Pastas que saíram do modelo (removidas, substituídas ou com erro na pai).
+    pub dropped: Vec<FolderId>,
+    pub errors: Vec<(FolderId, ListError)>,
+    /// Resultados descartados (geração encerrada, pasta fora do modelo ou resultado
+    /// mais antigo que o aplicado).
+    pub discarded: usize,
+}
+
+/// Uso indevido do modelo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelError {
+    Closed,
+    UnknownFolder,
+    /// A pasta pai ainda não foi listada, ou não tem esse nome.
+    NoSuchEntry,
+    /// Só pastas se expandem: arquivo, link (nunca seguido) ou outro tipo.
+    NotExpandable,
+    /// A raiz não se recolhe nem sai do modelo.
+    Root,
+}
+
+#[derive(Debug)]
+struct Folder {
+    parent: Option<FolderId>,
+    name: Vec<u8>,
+    file_id: u64,
+    entries: Option<BTreeMap<Vec<u8>, Entry>>,
+    error: Option<ListError>,
+    expanded: bool,
+    children: BTreeMap<Vec<u8>, FolderId>,
+    dirty: bool,
+    requested_seq: u64,
+    applied_seq: u64,
+    observation: Observation,
+    refresh: bool,
+}
+
+impl Folder {
+    fn new(parent: Option<FolderId>, name: Vec<u8>, file_id: u64, observation: Observation) -> Folder {
+        Folder { parent, name, file_id, entries: None, error: None, expanded: true, children: BTreeMap::new(), dirty: true, requested_seq: 0, applied_seq: 0, observation, refresh: false }
+    }
+    fn in_flight(&self) -> bool {
+        self.requested_seq > self.applied_seq
+    }
+}
+
+/// Modelo de um projeto aberto.
+pub struct Project {
+    generation: Generation,
+    broad: bool,
+    closed: bool,
+    folders: HashMap<FolderId, Folder>,
+    next_id: u32,
+    loss_pending: bool,
+}
+
+impl Project {
+    /// Projeto novo com a raiz expandida e marcada para a primeira listagem. Numa pasta
+    /// ampla, a raiz também precisa de um observador do orçamento.
+    pub fn new(broad: bool, budget: &mut DescriptorBudget) -> Project {
+        let observation = observation_for(broad, budget);
+        let mut folders = HashMap::new();
+        folders.insert(ROOT, Folder::new(None, Vec::new(), 0, observation));
+        Project { generation: Generation(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)), broad, closed: false, folders, next_id: 1, loss_pending: false }
+    }
+
+    pub fn generation(&self) -> Generation {
+        self.generation
+    }
+    pub fn is_broad(&self) -> bool {
+        self.broad
+    }
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+    /// Pastas no modelo (a raiz inclusive).
+    pub fn folder_count(&self) -> usize {
+        self.folders.len()
+    }
+    /// Subpasta conhecida pelo nome (bytes).
+    pub fn child(&self, parent: FolderId, name: &[u8]) -> Option<FolderId> {
+        self.folders.get(&parent)?.children.get(name).copied()
+    }
+    /// Entradas da última listagem (sem ordem de exibição), ou `None` se a pasta ainda
+    /// não foi listada ou está em erro.
+    pub fn entries(&self, id: FolderId) -> Option<Vec<&Entry>> {
+        Some(self.folders.get(&id)?.entries.as_ref()?.values().collect())
+    }
+    pub fn error(&self, id: FolderId) -> Option<&ListError> {
+        self.folders.get(&id)?.error.as_ref()
+    }
+    pub fn is_expanded(&self, id: FolderId) -> bool {
+        self.folders.get(&id).is_some_and(|f| f.expanded)
+    }
+    pub fn is_dirty(&self, id: FolderId) -> bool {
+        self.folders.get(&id).is_some_and(|f| f.dirty || f.in_flight())
+    }
+    pub fn observation(&self, id: FolderId) -> Option<Observation> {
+        self.folders.get(&id).map(|f| f.observation)
+    }
+    /// Depois de uma perda de eventos, a árvore inteira fica "verificando" até reler
+    /// tudo o que é conhecido (RB5).
+    pub fn is_verifying_all(&self) -> bool {
+        self.loss_pending
+    }
+    /// Nomes da pasta a partir da raiz.
+    pub fn components(&self, id: FolderId) -> Option<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        let mut cur = self.folders.get(&id)?;
+        while let Some(p) = cur.parent {
+            out.push(cur.name.clone());
+            cur = self.folders.get(&p)?;
+        }
+        out.reverse();
+        Some(out)
+    }
+
+    /// Expande a subpasta `name` de `parent`. Só entradas do tipo pasta (links nunca).
+    pub fn expand(&mut self, parent: FolderId, name: &[u8], budget: &mut DescriptorBudget) -> Result<FolderId, ModelError> {
+        if self.closed {
+            return Err(ModelError::Closed);
+        }
+        let p = self.folders.get(&parent).ok_or(ModelError::UnknownFolder)?;
+        let entry = p.entries.as_ref().and_then(|e| e.get(name)).ok_or(ModelError::NoSuchEntry)?;
+        if entry.kind != EntryKind::Directory {
+            return Err(ModelError::NotExpandable);
+        }
+        let file_id = entry.file_id;
+        if let Some(&id) = p.children.get(name) {
+            self.folders.get_mut(&id).expect("filho conhecido").expanded = true;
+            return Ok(id);
+        }
+        let id = FolderId(self.next_id);
+        self.next_id += 1;
+        let observation = observation_for(self.broad, budget);
+        self.folders.insert(id, Folder::new(Some(parent), name.to_vec(), file_id, observation));
+        self.folders.get_mut(&parent).expect("pai conhecido").children.insert(name.to_vec(), id);
+        Ok(id)
+    }
+
+    /// Recolhe a pasta. Numa pasta ampla, ela e todos os descendentes saem do modelo e
+    /// os observadores voltam ao orçamento; num projeto comum, ela só deixa de estar
+    /// expandida.
+    pub fn collapse(&mut self, id: FolderId, budget: &mut DescriptorBudget) -> Result<Vec<FolderId>, ModelError> {
+        if self.closed {
+            return Err(ModelError::Closed);
+        }
+        if id == ROOT {
+            return Err(ModelError::Root);
+        }
+        if !self.folders.contains_key(&id) {
+            return Err(ModelError::UnknownFolder);
+        }
+        if self.broad {
+            Ok(self.drop_subtree(id, budget))
+        } else {
+            self.folders.get_mut(&id).expect("conhecida").expanded = false;
+            Ok(Vec::new())
+        }
+    }
+
+    /// "Atualizar": relê a pasta e, se ela estiver sem observador, tenta observá-la ao
+    /// terminar a releitura.
+    pub fn refresh(&mut self, id: FolderId) -> Result<(), ModelError> {
+        let f = self.folders.get_mut(&id).ok_or(ModelError::UnknownFolder)?;
+        f.dirty = true;
+        f.refresh = true;
+        Ok(())
+    }
+
+    /// Aviso de uma pasta (adaptador kqueue): marca para reler.
+    pub fn mark_dirty(&mut self, id: FolderId) -> bool {
+        match self.folders.get_mut(&id) {
+            Some(f) if !self.closed => {
+                f.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Caminho de evento (FSEvents), comparado em bytes com as pastas conhecidas: a pasta
+    /// que contém o item e depois o próprio caminho. Devolve se algo foi marcado; um
+    /// caminho desconhecido é descartado inteiro (seção 5.2).
+    pub fn mark_dirty_path(&mut self, root_path: &[u8], event_path: &[u8]) -> bool {
+        if self.closed {
+            return false;
+        }
+        let Some(rel) = relative_components(root_path, event_path) else { return false };
+        let mut marked = false;
+        if rel.is_empty() {
+            return self.mark_dirty(ROOT);
+        }
+        if let Some(parent) = self.walk(&rel[..rel.len() - 1]) {
+            marked |= self.mark_listed(parent);
+        }
+        if let Some(own) = self.walk(&rel) {
+            marked |= self.mark_listed(own);
+        }
+        marked
+    }
+
+    /// `MustScanSubDirs`: relê a subárvore conhecida a partir da pasta conhecida mais
+    /// funda no caminho.
+    pub fn must_scan_subdirs(&mut self, root_path: &[u8], event_path: &[u8]) -> bool {
+        if self.closed {
+            return false;
+        }
+        let Some(rel) = relative_components(root_path, event_path) else { return false };
+        let mut deepest = ROOT;
+        let mut cur = ROOT;
+        for name in &rel {
+            match self.child(cur, name) {
+                Some(next) => {
+                    cur = next;
+                    deepest = next;
+                }
+                None => break,
+            }
+        }
+        for id in self.subtree(deepest) {
+            self.mark_listed(id);
+        }
+        true
+    }
+
+    /// Perda de eventos (ou `RootChanged`): relê tudo o que é conhecido; até lá, a árvore
+    /// inteira está "verificando".
+    pub fn signal_loss(&mut self) {
+        if self.closed {
+            return;
+        }
+        for f in self.folders.values_mut() {
+            f.dirty = true;
+        }
+        self.loss_pending = true;
+    }
+
+    /// Pedidos de listagem para as pastas marcadas, das mais rasas para as mais fundas.
+    pub fn take_requests(&mut self) -> Vec<ListRequest> {
+        if self.closed {
+            return Vec::new();
+        }
+        let mut ids: Vec<FolderId> = self.folders.iter().filter(|(_, f)| f.dirty).map(|(id, _)| *id).collect();
+        ids.sort_by_key(|id| (self.depth(*id), *id));
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let components = self.components(id).expect("pasta conhecida");
+            let f = self.folders.get_mut(&id).expect("pasta conhecida");
+            f.dirty = false;
+            f.requested_seq += 1;
+            out.push(ListRequest { generation: self.generation, folder: id, seq: f.requested_seq, components });
+        }
+        out
+    }
+
+    /// Aplica um lote de resultados (T4). Resultados que não valem mais são descartados.
+    pub fn apply(&mut self, results: Vec<ListResult>, budget: &mut DescriptorBudget) -> Changes {
+        let mut changes = Changes::default();
+        // Entradas criadas e removidas no lote, para casar movimentações de pastas
+        // conhecidas entre pastas pai diferentes.
+        let mut removed_dirs: Vec<(FolderId, Vec<u8>, u64)> = Vec::new();
+        let mut created_dirs: Vec<(FolderId, Vec<u8>, u64)> = Vec::new();
+        // Das pastas mais rasas para as mais fundas: a renomeação de uma pasta é vista
+        // antes do resultado (pelo caminho antigo) de uma subpasta dela.
+        let mut results = results;
+        results.sort_by_key(|r| (self.depth(r.folder), r.folder));
+        for r in results {
+            let valid = !self.closed && r.generation == self.generation && self.folders.get(&r.folder).is_some_and(|f| r.seq > f.applied_seq && r.seq <= f.requested_seq);
+            if !valid {
+                changes.discarded += 1;
+                continue;
+            }
+            let id = r.folder;
+            match r.outcome {
+                Err(e) => {
+                    let children: Vec<FolderId> = {
+                        let f = self.folders.get_mut(&id).expect("válida");
+                        f.applied_seq = r.seq;
+                        f.entries = None;
+                        f.error = Some(e.clone());
+                        f.children.values().copied().collect()
+                    };
+                    for c in children {
+                        changes.dropped.extend(self.drop_subtree(c, budget));
+                    }
+                    changes.errors.push((id, e));
+                }
+                Ok(list) => {
+                    let new: BTreeMap<Vec<u8>, Entry> = list.into_iter().map(|e| (e.name.clone(), e)).collect();
+                    let (fc, renames) = {
+                        let f = self.folders.get_mut(&id).expect("válida");
+                        f.applied_seq = r.seq;
+                        f.error = None;
+                        let old = f.entries.take();
+                        let (fc, renames) = diff(id, old.as_ref(), &new);
+                        f.entries = Some(new);
+                        if f.refresh && f.observation == Observation::NotObserved && !f.in_flight() && budget.try_acquire() {
+                            f.observation = Observation::Observed;
+                        }
+                        if !f.in_flight() {
+                            f.refresh = false;
+                        }
+                        (fc, renames)
+                    };
+                    // Renomeação dentro da pasta: o nó da subpasta acompanha.
+                    for (old_name, new_name) in &renames {
+                        self.rename_child(id, old_name, new_name);
+                    }
+                    // Substituição: a pasta é outra; o nó antigo sai.
+                    for name in &fc.replaced {
+                        if let Some(c) = self.child(id, name) {
+                            changes.dropped.extend(self.drop_subtree(c, budget));
+                        }
+                    }
+                    for name in &fc.removed {
+                        if let Some(c) = self.child(id, name) {
+                            removed_dirs.push((id, name.clone(), self.folders[&c].file_id));
+                        }
+                    }
+                    let f = &self.folders[&id];
+                    for name in &fc.created {
+                        let e = &f.entries.as_ref().expect("listada")[name];
+                        if e.kind == EntryKind::Directory {
+                            created_dirs.push((id, name.clone(), e.file_id));
+                        }
+                    }
+                    changes.folders.push(fc);
+                }
+            }
+        }
+        // Movimentação entre pastas conhecidas: mesmo identificador removido de uma e
+        // criado em outra, no mesmo lote.
+        for (from, name, file_id) in removed_dirs {
+            let Some(node) = self.child(from, &name) else { continue };
+            let dest = created_dirs.iter().position(|(to, _, fid)| *fid == file_id && *to != from && self.folders.contains_key(to) && !self.subtree(node).contains(to));
+            match dest {
+                Some(i) => {
+                    let (to, new_name, _) = created_dirs.remove(i);
+                    self.folders.get_mut(&from).expect("pai").children.remove(&name);
+                    self.folders.get_mut(&to).expect("destino").children.insert(new_name.clone(), node);
+                    let n = self.folders.get_mut(&node).expect("nó");
+                    n.parent = Some(to);
+                    n.name = new_name;
+                    self.invalidate_paths(node);
+                    changes.moved.push(node);
+                }
+                None => changes.dropped.extend(self.drop_subtree(node, budget)),
+            }
+        }
+        if self.loss_pending && self.folders.values().all(|f| !f.dirty && !f.in_flight()) {
+            self.loss_pending = false;
+        }
+        changes
+    }
+
+    /// Encerra o projeto (T5): devolve os observadores ao orçamento e libera o modelo.
+    /// Resultados que chegarem depois são descartados.
+    pub fn close(&mut self, budget: &mut DescriptorBudget) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        for f in self.folders.values() {
+            if f.observation == Observation::Observed {
+                budget.release();
+            }
+        }
+        self.folders.clear();
+    }
+
+    // --- interno -------------------------------------------------------------------
+
+    fn mark_listed(&mut self, id: FolderId) -> bool {
+        match self.folders.get_mut(&id) {
+            Some(f) if f.entries.is_some() || f.in_flight() || f.error.is_some() => {
+                f.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn walk(&self, components: &[Vec<u8>]) -> Option<FolderId> {
+        let mut cur = ROOT;
+        for name in components {
+            cur = self.child(cur, name)?;
+        }
+        Some(cur)
+    }
+
+    fn depth(&self, id: FolderId) -> usize {
+        let mut d = 0;
+        let mut cur = id;
+        while let Some(p) = self.folders.get(&cur).and_then(|f| f.parent) {
+            d += 1;
+            cur = p;
+        }
+        d
+    }
+
+    fn subtree(&self, id: FolderId) -> Vec<FolderId> {
+        let mut out = vec![id];
+        let mut i = 0;
+        while i < out.len() {
+            if let Some(f) = self.folders.get(&out[i]) {
+                out.extend(f.children.values().copied());
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn drop_subtree(&mut self, id: FolderId, budget: &mut DescriptorBudget) -> Vec<FolderId> {
+        let ids = self.subtree(id);
+        if let Some(parent) = self.folders.get(&id).and_then(|f| f.parent) {
+            let name = self.folders[&id].name.clone();
+            if let Some(p) = self.folders.get_mut(&parent) {
+                p.children.remove(&name);
+            }
+        }
+        for d in &ids {
+            if let Some(f) = self.folders.remove(d)
+                && f.observation == Observation::Observed
+            {
+                budget.release();
+            }
+        }
+        ids
+    }
+
+    fn rename_child(&mut self, parent: FolderId, old: &[u8], new: &[u8]) {
+        let Some(p) = self.folders.get_mut(&parent) else { return };
+        let Some(node) = p.children.remove(old) else { return };
+        p.children.insert(new.to_vec(), node);
+        if let Some(n) = self.folders.get_mut(&node) {
+            n.name = new.to_vec();
+        }
+        self.invalidate_paths(node);
+    }
+
+    /// O caminho da pasta mudou (renomeação ou movimentação): listagens em andamento
+    /// pelo caminho antigo, dela e das subpastas, não valem mais, e todas são relidas
+    /// pelo caminho novo. Sem isso, um "não encontrada" atrasado derrubaria as
+    /// subpastas expandidas de uma pasta que só mudou de nome.
+    fn invalidate_paths(&mut self, id: FolderId) {
+        for d in self.subtree(id) {
+            if let Some(f) = self.folders.get_mut(&d)
+                && f.in_flight()
+            {
+                f.applied_seq = f.requested_seq;
+                f.dirty = true;
+            }
+        }
+    }
+}
+
+fn observation_for(broad: bool, budget: &mut DescriptorBudget) -> Observation {
+    if !broad {
+        Observation::ByStream
+    } else if budget.try_acquire() {
+        Observation::Observed
+    } else {
+        Observation::NotObserved
+    }
+}
+
+/// Componentes do caminho de evento relativos à raiz, comparando bytes. `None` se o
+/// caminho não está abaixo da raiz.
+fn relative_components(root: &[u8], path: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let root = if root.len() > 1 && root.ends_with(b"/") { &root[..root.len() - 1] } else { root };
+    let rest = path.strip_prefix(root)?;
+    let rest = if root == b"/" || rest.is_empty() { rest } else { rest.strip_prefix(b"/")? };
+    Some(rest.split(|&b| b == b'/').filter(|c| !c.is_empty()).map(|c| c.to_vec()).collect())
+}
+
+/// Diferença entre duas listagens da mesma pasta (T4). Devolve as mudanças e as
+/// renomeações dentro da pasta (mesmo identificador e tipo, nome novo).
+type Entries = BTreeMap<Vec<u8>, Entry>;
+type Renames = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn diff(id: FolderId, old: Option<&Entries>, new: &Entries) -> (FolderChanges, Renames) {
+    let mut fc = FolderChanges { folder: Some(id), first_listing: old.is_none(), ..FolderChanges::default() };
+    let Some(old) = old else {
+        fc.created = new.keys().cloned().collect();
+        return (fc, Vec::new());
+    };
+    let mut removed: Vec<&Entry> = Vec::new();
+    for (name, e) in old {
+        match new.get(name) {
+            None => removed.push(e),
+            Some(n) if n.file_id != e.file_id || n.kind != e.kind => fc.replaced.push(name.clone()),
+            Some(_) => {}
+        }
+    }
+    let mut created: Vec<&Entry> = new.iter().filter(|(name, _)| !old.contains_key(*name)).map(|(_, e)| e).collect();
+    let mut renames = Vec::new();
+    removed.retain(|r| {
+        if let Some(i) = created.iter().position(|c| c.file_id == r.file_id && c.kind == r.kind) {
+            let c = created.remove(i);
+            renames.push((r.name.clone(), c.name.clone()));
+            false
+        } else {
+            true
+        }
+    });
+    fc.removed = removed.into_iter().map(|e| e.name.clone()).collect();
+    fc.created = created.into_iter().map(|e| e.name.clone()).collect();
+    fc.renamed = renames.clone();
+    (fc, renames)
+}

@@ -7,6 +7,8 @@ mod edit;
 mod indent;
 mod lines;
 mod position;
+/// Bloco 8, P1: projeto (ADR 0006). Ainda sem fronteira nem app (P2 e P3).
+pub mod project;
 mod recovery;
 mod search;
 pub mod symbols;
