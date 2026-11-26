@@ -38,11 +38,33 @@ pub struct FolderId(u32);
 
 pub const ROOT: FolderId = FolderId(0);
 
+impl FolderId {
+    /// Valor para a fronteira (P2). Um valor qualquer só vale se a pasta existir no
+    /// modelo: os métodos conferem e devolvem `UnknownFolder`.
+    pub fn from_raw(raw: u32) -> FolderId {
+        FolderId(raw)
+    }
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+}
+
 /// Geração do projeto: nunca se repete no processo (T5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Generation(u64);
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+impl Generation {
+    /// Valor para a fronteira (P2). Uma geração forjada só faz o resultado ser
+    /// descartado: `apply` confere a geração do projeto.
+    pub fn from_raw(raw: u64) -> Generation {
+        Generation(raw)
+    }
+    pub fn raw(self) -> u64 {
+        self.0
+    }
+}
 
 /// Como a pasta está sendo observada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

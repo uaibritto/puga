@@ -18,6 +18,9 @@ use orka_core::{
 
 uniffi::setup_scaffolding!();
 
+/// Bloco 8, P2: projeto (ADR 0006).
+pub mod project;
+
 // ───────────── tipos da fronteira ─────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

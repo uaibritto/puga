@@ -1,0 +1,632 @@
+//! Fronteira do projeto (Bloco 8, P2; ADR 0006 e ADR 0002).
+//!
+//! Só converte tipos entre `orka_core::project` e o Swift; nenhuma regra mora aqui.
+//! - **Nomes e caminhos atravessam em bytes** (`Vec<u8>` ↔ `Data`), nunca como `String`:
+//!   nada é normalizado nem convertido no caminho (RB4).
+//! - **Volume empacotado** (ADR 0002): entradas de pasta, nomes de mudanças, componentes
+//!   e lotes de caminhos de evento atravessam num `Data` só, nunca um registro por item.
+//!   Formatos em [`pack`]. Pedidos de listagem e mudanças por pasta são poucos por lote:
+//!   vão como registros pequenos.
+//! - **Listagens** rodam numa thread de fundo do Swift ([`ProjectRoot::list`]) e o
+//!   resultado fica no Rust, num objeto opaco ([`ProjectListing`]), até ser aplicado:
+//!   as entradas não atravessam a fronteira duas vezes. Cada resultado só pode ser
+//!   aplicado uma vez.
+//! - **Erros** são enums tipados; dados malformados vindos do Swift viram `Malformed`,
+//!   nunca pânico.
+//! - **Privacidade (§5.2):** os caminhos de evento de [`ProjectModel::mark_dirty_paths`]
+//!   só são comparados e descartados; nada é guardado, registrado ou contado por caminho.
+//! - A reserva de descritores é **parâmetro de quem chama** (valores provisórios, C3).
+
+use std::os::fd::OwnedFd;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use orka_core::project::budget::{self, DescriptorBudget};
+use orka_core::project::listing::{Entry, EntryKind, ListError};
+use orka_core::project::root::{RootCheck, RootHandle, RootOpenError};
+use orka_core::project::{Changes, FolderId, Generation, ListRequest, ListResult, ModelError, Observation, Project, broad};
+
+/// Formatos empacotados (todos os inteiros em little-endian).
+///
+/// - **Nomes:** repetição de `u32` (tamanho) + bytes.
+/// - **Entradas:** repetição de `u8` (tipo: 0 pasta, 1 arquivo, 2 link, 3 outro) + `u64`
+///   (identificador) + `u32` (tamanho) + bytes do nome.
+/// - **Renomeações:** nomes em pares (antigo, novo).
+pub mod pack {
+    use super::{Entry, EntryKind};
+
+    pub fn names<'a>(names: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<u8> {
+        let mut out = Vec::new();
+        for n in names {
+            out.extend_from_slice(&(n.len() as u32).to_le_bytes());
+            out.extend_from_slice(n);
+        }
+        out
+    }
+
+    /// Desempacota nomes; `None` se o formato estiver errado.
+    pub fn unnames(mut data: &[u8]) -> Option<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        while !data.is_empty() {
+            let len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
+            data = &data[4..];
+            out.push(data.get(..len)?.to_vec());
+            data = &data[len..];
+        }
+        Some(out)
+    }
+
+    pub fn kind_code(k: EntryKind) -> u8 {
+        match k {
+            EntryKind::Directory => 0,
+            EntryKind::File => 1,
+            EntryKind::Symlink => 2,
+            EntryKind::Other => 3,
+        }
+    }
+
+    pub fn entries<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<u8> {
+        let mut out = Vec::new();
+        for e in entries {
+            out.push(kind_code(e.kind));
+            out.extend_from_slice(&e.file_id.to_le_bytes());
+            out.extend_from_slice(&(e.name.len() as u32).to_le_bytes());
+            out.extend_from_slice(&e.name);
+        }
+        out
+    }
+}
+
+// ───────────── tipos da fronteira ─────────────
+
+/// Por que uma listagem falhou. "Volume indisponível" só quando o sistema informa.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ListFailureKind {
+    PermissionDenied,
+    NotFound,
+    NotADirectory,
+    VolumeUnavailable,
+    Io { code: i32 },
+    /// A raiz ainda não foi conferida (ou a última conferência não a encontrou).
+    NotVerified,
+}
+
+impl From<&ListError> for ListFailureKind {
+    fn from(e: &ListError) -> Self {
+        match e {
+            ListError::PermissionDenied => Self::PermissionDenied,
+            ListError::NotFound => Self::NotFound,
+            ListError::NotADirectory => Self::NotADirectory,
+            ListError::VolumeUnavailable => Self::VolumeUnavailable,
+            ListError::Io(code) => Self::Io { code: *code },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ObservationKind {
+    /// Projeto comum: o fluxo FSEvents da raiz cobre a pasta.
+    ByStream,
+    /// Pasta ampla com observador do orçamento.
+    Observed,
+    /// Pasta ampla sem observador: "possivelmente desatualizada".
+    NotObserved,
+}
+
+impl From<Observation> for ObservationKind {
+    fn from(o: Observation) -> Self {
+        match o {
+            Observation::ByStream => Self::ByStream,
+            Observation::Observed => Self::Observed,
+            Observation::NotObserved => Self::NotObserved,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum ModelFailure {
+    Closed,
+    UnknownFolder,
+    NoSuchEntry,
+    NotExpandable,
+    Root,
+    /// Dados empacotados malformados vindos do Swift.
+    Malformed,
+}
+
+impl std::fmt::Display for ModelFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ModelFailure {}
+
+impl From<ModelError> for ModelFailure {
+    fn from(e: ModelError) -> Self {
+        match e {
+            ModelError::Closed => Self::Closed,
+            ModelError::UnknownFolder => Self::UnknownFolder,
+            ModelError::NoSuchEntry => Self::NoSuchEntry,
+            ModelError::NotExpandable => Self::NotExpandable,
+            ModelError::Root => Self::Root,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum RootOpenFailure {
+    NotADirectory,
+    NotFound,
+    PermissionDenied,
+    Other { code: i32 },
+}
+
+impl std::fmt::Display for RootOpenFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for RootOpenFailure {}
+
+/// Resultado de uma conferência da raiz (T6, A2). O caminho é só o rótulo.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RootStatus {
+    Found { path: Vec<u8>, moved: bool },
+    /// "A pasta foi substituída": outra identidade no caminho; nunca aceita.
+    Replaced { path: Vec<u8> },
+    /// "Pasta não encontrada".
+    NotFound { path: Vec<u8> },
+    /// "Volume indisponível".
+    VolumeGone,
+    /// Identidade ilegível: nada é concluído a favor da pasta.
+    Unverifiable { path: Vec<u8>, code: i32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BroadKind {
+    SystemRoot,
+    Home,
+    VolumeRoot,
+    Container,
+}
+
+/// Pedido de listagem (poucos por lote).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProjectListRequest {
+    pub generation: u64,
+    pub folder: u32,
+    pub seq: u64,
+    /// Nomes a partir da raiz, empacotados (vazio: a própria raiz).
+    pub components: Vec<u8>,
+}
+
+/// Mudanças numa pasta; os nomes vão empacotados.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FolderChangesData {
+    pub folder: u32,
+    pub first_listing: bool,
+    pub created: Vec<u8>,
+    pub removed: Vec<u8>,
+    /// Pares (antigo, novo).
+    pub renamed: Vec<u8>,
+    pub replaced: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FolderFailure {
+    pub folder: u32,
+    pub error: ListFailureKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ProjectChanges {
+    pub folders: Vec<FolderChangesData>,
+    pub moved: Vec<u32>,
+    pub dropped: Vec<u32>,
+    pub errors: Vec<FolderFailure>,
+    /// Resultados que não valem mais (geração encerrada, pasta fora do modelo, mais
+    /// antigos que o aplicado, ou já aplicados).
+    pub discarded: u64,
+}
+
+impl From<Changes> for ProjectChanges {
+    fn from(c: Changes) -> Self {
+        ProjectChanges {
+            folders: c
+                .folders
+                .into_iter()
+                .map(|f| FolderChangesData {
+                    folder: f.folder.map_or(0, FolderId::raw),
+                    first_listing: f.first_listing,
+                    created: pack::names(&f.created),
+                    removed: pack::names(&f.removed),
+                    renamed: pack::names(f.renamed.iter().flat_map(|(a, b)| [a, b])),
+                    replaced: pack::names(&f.replaced),
+                })
+                .collect(),
+            moved: c.moved.into_iter().map(FolderId::raw).collect(),
+            dropped: c.dropped.into_iter().map(FolderId::raw).collect(),
+            errors: c.errors.iter().map(|(id, e)| FolderFailure { folder: id.raw(), error: e.into() }).collect(),
+            discarded: c.discarded as u64,
+        }
+    }
+}
+
+/// Estado de uma pasta para a interface.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FolderStatus {
+    pub known: bool,
+    pub listed: bool,
+    pub expanded: bool,
+    /// Marcada para reler ou com releitura em andamento ("verificando" depois do limiar).
+    pub verifying: bool,
+    pub error: Option<ListFailureKind>,
+    pub observation: Option<ObservationKind>,
+    pub entry_count: u64,
+}
+
+// ───────────── orçamento ─────────────
+
+/// Limite efetivo de descritores do processo (menor entre o flexível e
+/// `kern.maxfilesperproc`).
+#[uniffi::export]
+pub fn descriptor_effective_limit() -> u64 {
+    budget::effective_limit()
+}
+
+/// `max(0, min(1.024, limite efetivo − reserva))`. A reserva é de quem chama.
+#[uniffi::export]
+pub fn descriptor_kqueue_budget(effective_limit: u64, reserve: u64) -> u64 {
+    budget::kqueue_budget(effective_limit, reserve)
+}
+
+/// Orçamento dos observadores das pastas amplas, um no app inteiro.
+#[derive(uniffi::Object)]
+pub struct ProjectBudget {
+    inner: Mutex<DescriptorBudget>,
+}
+
+impl ProjectBudget {
+    fn get(&self) -> MutexGuard<'_, DescriptorBudget> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[uniffi::export]
+impl ProjectBudget {
+    #[uniffi::constructor]
+    pub fn new(capacity: u64) -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(DescriptorBudget::new(capacity)) })
+    }
+    pub fn capacity(&self) -> u64 {
+        self.get().capacity()
+    }
+    pub fn in_use(&self) -> u64 {
+        self.get().in_use()
+    }
+}
+
+// ───────────── raiz ─────────────
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LastCheck {
+    Never,
+    Found,
+    Gone,
+    Missing,
+    Unverifiable,
+}
+
+struct RootState {
+    handle: RootHandle,
+    /// Pasta conferida na última conferência bem-sucedida (`O_EVTONLY`): base das
+    /// listagens. Some em qualquer conferência que não encontre a raiz.
+    verified: Option<OwnedFd>,
+    last: LastCheck,
+}
+
+/// Raiz do projeto acompanhada pela identidade (A2).
+#[derive(uniffi::Object)]
+pub struct ProjectRoot {
+    inner: Mutex<RootState>,
+}
+
+impl ProjectRoot {
+    fn get(&self) -> MutexGuard<'_, RootState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn record(state: &mut RootState, check: RootCheck) -> RootStatus {
+        match check {
+            RootCheck::Found { path, moved, dir } => {
+                state.verified = Some(dir);
+                state.last = LastCheck::Found;
+                RootStatus::Found { path, moved }
+            }
+            RootCheck::Replaced { path } => {
+                state.verified = None;
+                state.last = LastCheck::Missing;
+                RootStatus::Replaced { path }
+            }
+            RootCheck::NotFound { path } => {
+                state.verified = None;
+                state.last = LastCheck::Missing;
+                RootStatus::NotFound { path }
+            }
+            RootCheck::VolumeGone => {
+                state.verified = None;
+                state.last = LastCheck::Gone;
+                RootStatus::VolumeGone
+            }
+            RootCheck::Unverifiable { path, error } => {
+                state.verified = None;
+                state.last = LastCheck::Unverifiable;
+                RootStatus::Unverifiable { path, code: error.raw_os_error().unwrap_or(0) }
+            }
+        }
+    }
+}
+
+#[uniffi::export]
+impl ProjectRoot {
+    /// Abre a raiz pelo caminho canônico, em bytes (links já resolvidos; um link no
+    /// último componente é recusado).
+    #[uniffi::constructor]
+    pub fn open(path: Vec<u8>) -> Result<Arc<Self>, RootOpenFailure> {
+        let handle = RootHandle::open(&path).map_err(|e| match e {
+            RootOpenError::NotADirectory => RootOpenFailure::NotADirectory,
+            RootOpenError::NotFound => RootOpenFailure::NotFound,
+            RootOpenError::PermissionDenied => RootOpenFailure::PermissionDenied,
+            RootOpenError::Other(e) => RootOpenFailure::Other { code: e.raw_os_error().unwrap_or(0) },
+        })?;
+        Ok(Arc::new(Self { inner: Mutex::new(RootState { handle, verified: None, last: LastCheck::Never }) }))
+    }
+
+    /// Conferência (na abertura, a cada aviso e periodicamente, fora da thread principal).
+    pub fn check(&self) -> RootStatus {
+        let mut s = self.get();
+        let c = s.handle.check();
+        Self::record(&mut s, c)
+    }
+
+    /// Readoção pelo último caminho conhecido, sempre com a conferência.
+    pub fn reacquire(&self) -> RootStatus {
+        let mut s = self.get();
+        let c = s.handle.reacquire();
+        Self::record(&mut s, c)
+    }
+
+    /// `REVOKE` do adaptador: solta os descritores, para não atrasar a ejeção.
+    pub fn volume_revoked(&self) {
+        let mut s = self.get();
+        s.handle.volume_revoked();
+        s.verified = None;
+        s.last = LastCheck::Gone;
+    }
+
+    /// Último caminho conferido (rótulo; não prova identidade).
+    pub fn path(&self) -> Vec<u8> {
+        self.get().handle.path().to_vec()
+    }
+
+    /// Classificação de raiz ampla (D7), pela pasta conferida. `None` também quando a
+    /// raiz ainda não foi conferida.
+    pub fn broad_kind(&self, home: Vec<u8>) -> Option<BroadKind> {
+        let s = self.get();
+        let dir = s.verified.as_ref()?;
+        broad::classify(s.handle.path(), &home, dir).map(|r| match r {
+            broad::BroadReason::SystemRoot => BroadKind::SystemRoot,
+            broad::BroadReason::Home => BroadKind::Home,
+            broad::BroadReason::VolumeRoot => BroadKind::VolumeRoot,
+            broad::BroadReason::Container => BroadKind::Container,
+        })
+    }
+
+    /// Executa um pedido de listagem, numa thread de fundo de quem chama. A trava da raiz
+    /// só é usada para copiar o descritor conferido: listagens rodam em paralelo e uma
+    /// chamada presa no sistema não trava a raiz.
+    pub fn list(&self, request: ProjectListRequest) -> Arc<ProjectListing> {
+        let generation = Generation::from_raw(request.generation);
+        let folder = FolderId::from_raw(request.folder);
+        let failed = |kind: ListFailureKind| Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some(kind), result: Mutex::new(None) });
+        let Some(components) = pack::unnames(&request.components) else {
+            return failed(ListFailureKind::Io { code: 22 });
+        };
+        // Sem pasta conferida: volume fora ou raiz não encontrada viram o erro
+        // correspondente no modelo; sem conferência, nada é concluído (o resultado não é
+        // aplicável e a pasta continua "verificando" até a raiz ser conferida e a pasta
+        // marcada de novo).
+        let as_error = |e: ListError| {
+            let result = ListResult { generation, folder, seq: request.seq, outcome: Err(e.clone()) };
+            Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some((&e).into()), result: Mutex::new(Some(result)) })
+        };
+        let dir = {
+            let s = self.get();
+            match (s.verified.as_ref(), s.last) {
+                (Some(d), _) => d.try_clone(),
+                (None, LastCheck::Gone) => return as_error(ListError::VolumeUnavailable),
+                (None, LastCheck::Missing) => return as_error(ListError::NotFound),
+                (None, LastCheck::Never | LastCheck::Unverifiable | LastCheck::Found) => return failed(ListFailureKind::NotVerified),
+            }
+        };
+        let dir = match dir {
+            Ok(d) => d,
+            Err(e) => return failed(ListFailureKind::Io { code: e.raw_os_error().unwrap_or(0) }),
+        };
+        let result = ListRequest { generation, folder, seq: request.seq, components }.run(&dir);
+        let failure = result.outcome.as_ref().err().map(ListFailureKind::from);
+        Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure, result: Mutex::new(Some(result)) })
+    }
+}
+
+/// Resultado de uma listagem, guardado no Rust até ser aplicado (uma vez só).
+#[derive(uniffi::Object)]
+pub struct ProjectListing {
+    generation: u64,
+    folder: u32,
+    seq: u64,
+    failure: Option<ListFailureKind>,
+    result: Mutex<Option<ListResult>>,
+}
+
+#[uniffi::export]
+impl ProjectListing {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn folder(&self) -> u32 {
+        self.folder
+    }
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+    pub fn failure(&self) -> Option<ListFailureKind> {
+        self.failure.clone()
+    }
+}
+
+// ───────────── modelo ─────────────
+
+/// Modelo de um projeto aberto.
+#[derive(uniffi::Object)]
+pub struct ProjectModel {
+    inner: Mutex<Project>,
+    budget: Arc<ProjectBudget>,
+}
+
+impl ProjectModel {
+    /// Ordem das travas: modelo, depois orçamento (o orçamento nunca trava o modelo).
+    fn get(&self) -> MutexGuard<'_, Project> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn folder(raw: u32) -> FolderId {
+    FolderId::from_raw(raw)
+}
+
+#[uniffi::export]
+impl ProjectModel {
+    #[uniffi::constructor]
+    pub fn new(broad: bool, budget: Arc<ProjectBudget>) -> Arc<Self> {
+        let project = Project::new(broad, &mut budget.get());
+        Arc::new(Self { inner: Mutex::new(project), budget })
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.get().generation().raw()
+    }
+    pub fn is_broad(&self) -> bool {
+        self.get().is_broad()
+    }
+    pub fn is_closed(&self) -> bool {
+        self.get().is_closed()
+    }
+    pub fn is_verifying_all(&self) -> bool {
+        self.get().is_verifying_all()
+    }
+    pub fn folder_count(&self) -> u64 {
+        self.get().folder_count() as u64
+    }
+
+    pub fn expand(&self, parent: u32, name: Vec<u8>) -> Result<u32, ModelFailure> {
+        let mut p = self.get();
+        Ok(p.expand(folder(parent), &name, &mut self.budget.get())?.raw())
+    }
+
+    /// Recolhe. Devolve as pastas que saíram do modelo (pasta ampla).
+    pub fn collapse(&self, id: u32) -> Result<Vec<u32>, ModelFailure> {
+        let mut p = self.get();
+        Ok(p.collapse(folder(id), &mut self.budget.get())?.into_iter().map(FolderId::raw).collect())
+    }
+
+    /// "Atualizar".
+    pub fn refresh(&self, id: u32) -> Result<(), ModelFailure> {
+        Ok(self.get().refresh(folder(id))?)
+    }
+
+    /// Aviso de uma pasta (adaptador kqueue).
+    pub fn mark_dirty(&self, id: u32) -> bool {
+        self.get().mark_dirty(folder(id))
+    }
+
+    /// Lote de caminhos de evento (adaptador FSEvents), empacotados como nomes. Devolve
+    /// quantos marcaram alguma pasta; os outros são descartados sem rastro (§5.2).
+    pub fn mark_dirty_paths(&self, root_path: Vec<u8>, packed_paths: Vec<u8>) -> Result<u32, ModelFailure> {
+        let paths = pack::unnames(&packed_paths).ok_or(ModelFailure::Malformed)?;
+        let mut p = self.get();
+        Ok(paths.iter().filter(|path| p.mark_dirty_path(&root_path, path)).count() as u32)
+    }
+
+    pub fn must_scan_subdirs(&self, root_path: Vec<u8>, path: Vec<u8>) -> bool {
+        self.get().must_scan_subdirs(&root_path, &path)
+    }
+
+    /// Perda de eventos ou `RootChanged`.
+    pub fn signal_loss(&self) {
+        self.get().signal_loss();
+    }
+
+    pub fn take_requests(&self) -> Vec<ProjectListRequest> {
+        self.get()
+            .take_requests()
+            .into_iter()
+            .map(|r| ProjectListRequest { generation: r.generation.raw(), folder: r.folder.raw(), seq: r.seq, components: pack::names(&r.components) })
+            .collect()
+    }
+
+    /// Aplica um lote de resultados. Um resultado já aplicado conta como descartado.
+    pub fn apply(&self, listings: Vec<Arc<ProjectListing>>) -> ProjectChanges {
+        let mut already = 0u64;
+        let results: Vec<ListResult> = listings
+            .iter()
+            .filter_map(|l| {
+                let r = l.result.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if r.is_none() {
+                    already += 1;
+                }
+                r
+            })
+            .collect();
+        let mut p = self.get();
+        let mut changes: ProjectChanges = p.apply(results, &mut self.budget.get()).into();
+        changes.discarded += already;
+        changes
+    }
+
+    pub fn child(&self, parent: u32, name: Vec<u8>) -> Option<u32> {
+        self.get().child(folder(parent), &name).map(FolderId::raw)
+    }
+
+    /// Nomes da pasta a partir da raiz, empacotados.
+    pub fn components(&self, id: u32) -> Option<Vec<u8>> {
+        self.get().components(folder(id)).map(|c| pack::names(&c))
+    }
+
+    /// Entradas da última listagem, empacotadas (sem ordem de exibição: é do Swift, T2).
+    pub fn entries(&self, id: u32) -> Option<Vec<u8>> {
+        let p = self.get();
+        p.entries(folder(id)).map(pack::entries)
+    }
+
+    pub fn status(&self, id: u32) -> FolderStatus {
+        let p = self.get();
+        let f = folder(id);
+        let entries = p.entries(f);
+        FolderStatus {
+            known: p.observation(f).is_some(),
+            listed: entries.is_some(),
+            expanded: p.is_expanded(f),
+            verifying: p.is_dirty(f),
+            error: p.error(f).map(ListFailureKind::from),
+            observation: p.observation(f).map(Into::into),
+            entry_count: entries.map_or(0, |e| e.len() as u64),
+        }
+    }
+
+    /// Encerra (T5): observadores devolvidos ao orçamento, modelo liberado, resultados
+    /// atrasados descartados.
+    pub fn close(&self) {
+        let mut p = self.get();
+        p.close(&mut self.budget.get());
+    }
+}

@@ -168,7 +168,7 @@ Ao soltar, voltou a 7.
 | Onde | Resultado |
 | --- | --- |
 | Puga.app de produção (`nm -u`, 620 símbolos importados) | **nenhum** `select`, `pselect`, `poll` nem `__darwin_check_fd_set_overflow` |
-| `liborka_ffi.a` (núcleo e fronteira) | nenhum |
+| `liborka_ffi.a` (núcleo e fronteira) | **não verificável pelo `nm` do Xcode** (a biblioteca é bitcode, por causa do LTO; correção feita na P2). O núcleo e a fronteira estão dentro do executável final, conferido na linha acima |
 | Fontes do app, do núcleo e da fronteira | nenhum uso (os `select(...)` em `Search.swift` são um método de seleção de texto) |
 | Dependências Rust (`cargo tree`) | `libc` e `rustix` declaram `select`/`poll`, `uniffi_core` usa `poll` de *futures* (não é a chamada do sistema), `getrandom` menciona `poll`; nada disso chega ao binário final (confirmado pelo `nm`) |
 | Frameworks do sistema (AppKit, Foundation) | não auditáveis por símbolos; **teste empírico da seção 3.5 sem problemas** com descritores até 1.507 |

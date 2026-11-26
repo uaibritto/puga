@@ -33,7 +33,7 @@ O `unsafe` do módulo fica todo em `core/src/project/os.rs`.
 | `core/tests/project_volumes.rs` | 1 (6 volumes) | ok nas 3 execuções |
 | Workspace inteiro (`cargo test --workspace`) | todos | ok, sem regressão |
 | `cargo clippy --workspace --all-targets` | — | sem avisos |
-| Símbolos de rede no `liborka_ffi.a` | — | nenhum |
+| Símbolos de rede | — | nenhum **no executável final do Puga** (que inclui o núcleo e a fronteira), conferido na P2. **Correção:** o `nm` do Xcode não lê o `liborka_ffi.a`, compilado com LTO em bitcode, então a conferência na biblioteca, registrada antes, não valia |
 
 **Diferencial do RB1** (`diferencial_eventos_perdidos_duplicados_fora_de_ordem`):
 - cada passo faz mudanças reais no disco: criar, apagar, renomear, mover entre pastas conhecidas, substituir no mesmo nome (salvamento atômico e pasta recriada) e expandir subpastas;
