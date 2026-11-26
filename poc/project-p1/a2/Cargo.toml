@@ -1,0 +1,15 @@
+[package]
+name = "p1-root-a2"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "UNLICENSED"
+
+# Bloco 8, P1: implementação EXPERIMENTAL do A2 (raiz acompanhada por descritor, com
+# conferência obrigatória de identidade) e do orçamento de descritores. Código de
+# investigação, sem dependências; não é código de produção e não é usado pelo app.
+[workspace]
+
+[[test]]
+name = "budget"
+harness = false

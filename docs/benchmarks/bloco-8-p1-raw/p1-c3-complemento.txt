@@ -1,0 +1,46 @@
+# Bloco 8, P1: C3, medições complementares (2026-11-26 06:50, macOS 26.7.3 25G342)
+arquivos na pasta de recuperação antes: 0
+
+## Instantâneo de recuperação (1 documento com alteração não salva, espera de 4 s)
+    contagem atual=7 maxima=7 maior_fd=6
+    amostragem sem pausa por 8 s (maximo zerado)
+    arquivos de recuperação durante a alteração: 0
+    contagem atual=7 maxima=8 maior_fd=6
+    depois de salvar: arquivos de recuperação=0
+
+## Painel Abrir (⌘O, 2 s aberto, Esc)
+    amostragem sem pausa por 6 s (maximo zerado)
+    contagem atual=7 maxima=9 maior_fd=7
+    contagem atual=7 maxima=9 maior_fd=7
+
+## Fechar documentos: 3 ciclos de abrir 50 e fechar 49 (fechar a última janela encerra o app)
+    contagem atual=5 maxima=6 maior_fd=4
+  ciclo 1, 50 abertos:
+    contagem atual=105 maxima=105 maior_fd=104
+  ciclo 1, depois de fechar 49:
+    contagem atual=7 maxima=105 maior_fd=6
+  ciclo 2, 50 abertos:
+    contagem atual=105 maxima=105 maior_fd=104
+  ciclo 2, depois de fechar 49:
+    contagem atual=7 maxima=105 maior_fd=6
+  ciclo 3, 50 abertos:
+    contagem atual=105 maxima=105 maior_fd=104
+  ciclo 3, depois de fechar 49:
+    contagem atual=7 maxima=105 maior_fd=6
+
+## Elevar o limite a 2.048 no app aberto pelo Finder
+    limites agora: flexivel=256 rigido=ilimitado
+    elevar para 2048: aceito, flexivel agora=2048 (antes 256)
+    limites agora: flexivel=2048 rigido=ilimitado
+    evtonly abertos=2043 erro=Too many open files em_uso_antes=5 cheio=2048 maior_fd=2047 depois=5 abrir_arquivo_cheio=Too many open files
+
+## App funcionando com descritores acima de FD_SETSIZE (1.024)
+    segurando=1500 erro=nenhum em_uso=1505 maior_fd=1504
+    contagem atual=1507 maxima=1507 maior_fd=1506
+    documento salvo com descritores altos: sim
+    app ainda em execução: sim
+    contagem atual=1507 maxima=1508 maior_fd=1507
+    soltos; em_uso=7
+
+arquivos na pasta de recuperação depois: 0
+fim

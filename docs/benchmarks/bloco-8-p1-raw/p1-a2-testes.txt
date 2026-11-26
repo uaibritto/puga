@@ -1,0 +1,249 @@
+## execução 1 (2026-11-26 07:01, macOS 26.7.3 25G342)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+kern.maxfilesperproc=10240 limite flexível inicial=1048576 reserva=265
+RESULTADO | pedido=256 efetivo=256 | orçamento=0 | observadas=0 não observadas=1100 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=300 efetivo=300 | orçamento=35 | observadas=35 não observadas=1065 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=1024 efetivo=1024 | orçamento=759 | observadas=759 não observadas=341 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=1289 efetivo=1289 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=2048 efetivo=2048 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=4096 efetivo=4096 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=20000 efetivo=10240 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | controle sem orçamento, limite 256 | observadores até EMFILE=253 | operações essenciais: documento 0: Too many open files (os error 24)
+RESULTADO | liberação | descritores no início=4 no fim=4
+budget: ok
+
+running 12 tests
+RESULTADO | APFS interno | conferência periódica | — | 24.3 µs por conferência; descritores antes=6 depois=6
+RESULTADO | imagem APFS | conferência periódica | — | 24.1 µs por conferência; descritores antes=6 depois=6
+RESULTADO | imagem exFAT | conferência periódica | — | 24.2 µs por conferência; descritores antes=6 depois=6
+.RESULTADO | APFS interno | enviada ao Lixo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | enviada ao Lixo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | enviada ao Lixo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | excluída | avisos=0x13 | não encontrada
+RESULTADO | imagem APFS | excluída | avisos=0x13 | não encontrada
+RESULTADO | imagem exFAT | excluída | avisos=0x13 | não encontrada
+.RESULTADO | APFS interno | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+RESULTADO | imagem APFS | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+RESULTADO | imagem exFAT | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+.RESULTADO | APFS interno | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+RESULTADO | imagem APFS | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+RESULTADO | imagem exFAT | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+.RESULTADO | APFS interno | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | APFS interno | movida + link no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | imagem APFS | movida + link no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | imagem exFAT | movida + link no caminho antigo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | movida + pasta substituta no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | movida + pasta substituta no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | movida + pasta substituta no caminho antigo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno → imagem APFS | movida para outro volume (cópia + exclusão) | avisos=0x13 | não encontrada
+.RESULTADO | APFS interno | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+RESULTADO | imagem APFS | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+RESULTADO | imagem exFAT | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+.RESULTADO | APFS interno | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+RESULTADO | imagem APFS | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+RESULTADO | imagem exFAT | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+.RESULTADO | APFS interno | renomeada | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | renomeada | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | renomeada | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+RESULTADO | imagem APFS | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+RESULTADO | imagem exFAT | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+.
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.27s
+
+
+running 1 test
+RESULTADO | imagem APFS | volume ejetado | avisos=0x40 | volume indisponível
+RESULTADO | imagem APFS | readoção com o volume ausente | — | não encontrada
+RESULTADO | imagem APFS | readoção depois de remontar | — | encontrada
+RESULTADO | imagem APFS | renomeada depois da readoção | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | controle: ejetar com descritor O_RDONLY da pasta aberto | — | recusado (volume em uso)
+RESULTADO | imagem APFS | ejetar com o descritor conferido aberto | — | ejetado
+RESULTADO | imagem APFS | remontado com outra pasta no caminho | — | substituída
+RESULTADO | imagem exFAT | volume ejetado | avisos=0x40 | volume indisponível
+RESULTADO | imagem exFAT | readoção com o volume ausente | — | não encontrada
+RESULTADO | imagem exFAT | readoção depois de remontar | — | encontrada
+RESULTADO | imagem exFAT | renomeada depois da readoção | avisos=0x28 | encontrada em caminho novo
+RESULTADO | imagem exFAT | controle: ejetar com descritor O_RDONLY da pasta aberto | — | recusado (volume em uso)
+RESULTADO | imagem exFAT | ejetar com o descritor conferido aberto | — | ejetado
+RESULTADO | imagem exFAT | remontado com outra pasta no caminho | — | substituída
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.99s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## execução 2 (2026-11-26 07:01, macOS 26.7.3 25G342)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+kern.maxfilesperproc=10240 limite flexível inicial=1048576 reserva=265
+RESULTADO | pedido=256 efetivo=256 | orçamento=0 | observadas=0 não observadas=1100 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=300 efetivo=300 | orçamento=35 | observadas=35 não observadas=1065 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=1024 efetivo=1024 | orçamento=759 | observadas=759 não observadas=341 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=1289 efetivo=1289 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=2048 efetivo=2048 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=4096 efetivo=4096 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=20000 efetivo=10240 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | controle sem orçamento, limite 256 | observadores até EMFILE=253 | operações essenciais: documento 0: Too many open files (os error 24)
+RESULTADO | liberação | descritores no início=4 no fim=4
+budget: ok
+
+running 12 tests
+RESULTADO | APFS interno | conferência periódica | — | 24.4 µs por conferência; descritores antes=6 depois=6
+RESULTADO | imagem APFS | conferência periódica | — | 24.1 µs por conferência; descritores antes=6 depois=6
+RESULTADO | imagem exFAT | conferência periódica | — | 24.6 µs por conferência; descritores antes=6 depois=6
+.RESULTADO | APFS interno | enviada ao Lixo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | enviada ao Lixo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | enviada ao Lixo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | excluída | avisos=0x13 | não encontrada
+RESULTADO | imagem APFS | excluída | avisos=0x13 | não encontrada
+RESULTADO | imagem exFAT | excluída | avisos=0x13 | não encontrada
+.RESULTADO | APFS interno | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+RESULTADO | imagem APFS | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+RESULTADO | imagem exFAT | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+.RESULTADO | APFS interno | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+RESULTADO | imagem APFS | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+RESULTADO | imagem exFAT | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+.RESULTADO | APFS interno | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | APFS interno | movida + link no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | imagem APFS | movida + link no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | imagem exFAT | movida + link no caminho antigo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | movida + pasta substituta no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | movida + pasta substituta no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | movida + pasta substituta no caminho antigo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno → imagem APFS | movida para outro volume (cópia + exclusão) | avisos=0x13 | não encontrada
+.RESULTADO | APFS interno | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+RESULTADO | imagem APFS | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+RESULTADO | imagem exFAT | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+.RESULTADO | APFS interno | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+RESULTADO | imagem APFS | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+RESULTADO | imagem exFAT | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+.RESULTADO | APFS interno | renomeada | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | renomeada | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | renomeada | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+RESULTADO | imagem APFS | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+RESULTADO | imagem exFAT | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+.
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.32s
+
+
+running 1 test
+RESULTADO | imagem APFS | volume ejetado | avisos=0x40 | volume indisponível
+RESULTADO | imagem APFS | readoção com o volume ausente | — | não encontrada
+RESULTADO | imagem APFS | readoção depois de remontar | — | encontrada
+RESULTADO | imagem APFS | renomeada depois da readoção | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | controle: ejetar com descritor O_RDONLY da pasta aberto | — | recusado (volume em uso)
+RESULTADO | imagem APFS | ejetar com o descritor conferido aberto | — | ejetado
+RESULTADO | imagem APFS | remontado com outra pasta no caminho | — | substituída
+RESULTADO | imagem exFAT | volume ejetado | avisos=0x40 | volume indisponível
+RESULTADO | imagem exFAT | readoção com o volume ausente | — | não encontrada
+RESULTADO | imagem exFAT | readoção depois de remontar | — | encontrada
+RESULTADO | imagem exFAT | renomeada depois da readoção | avisos=0x28 | encontrada em caminho novo
+RESULTADO | imagem exFAT | controle: ejetar com descritor O_RDONLY da pasta aberto | — | recusado (volume em uso)
+RESULTADO | imagem exFAT | ejetar com o descritor conferido aberto | — | ejetado
+RESULTADO | imagem exFAT | remontado com outra pasta no caminho | — | substituída
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## execução 3 (2026-11-26 07:01, macOS 26.7.3 25G342)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+kern.maxfilesperproc=10240 limite flexível inicial=1048576 reserva=265
+RESULTADO | pedido=256 efetivo=256 | orçamento=0 | observadas=0 não observadas=1100 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=300 efetivo=300 | orçamento=35 | observadas=35 não observadas=1065 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=1024 efetivo=1024 | orçamento=759 | observadas=759 não observadas=341 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=1289 efetivo=1289 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=2048 efetivo=2048 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=4096 efetivo=4096 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | pedido=20000 efetivo=10240 | orçamento=1024 | observadas=1024 não observadas=76 falhas=0 | operações essenciais: todas ok | ok
+RESULTADO | controle sem orçamento, limite 256 | observadores até EMFILE=253 | operações essenciais: documento 0: Too many open files (os error 24)
+RESULTADO | liberação | descritores no início=4 no fim=4
+budget: ok
+
+running 12 tests
+RESULTADO | APFS interno | conferência periódica | — | 24.4 µs por conferência; descritores antes=6 depois=6
+RESULTADO | imagem APFS | conferência periódica | — | 24.2 µs por conferência; descritores antes=6 depois=6
+RESULTADO | imagem exFAT | conferência periódica | — | 24.6 µs por conferência; descritores antes=6 depois=6
+.RESULTADO | APFS interno | enviada ao Lixo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | enviada ao Lixo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | enviada ao Lixo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | excluída | avisos=0x13 | não encontrada
+RESULTADO | imagem APFS | excluída | avisos=0x13 | não encontrada
+RESULTADO | imagem exFAT | excluída | avisos=0x13 | não encontrada
+.RESULTADO | APFS interno | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+RESULTADO | imagem APFS | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+RESULTADO | imagem exFAT | excluída + pasta substituta no mesmo caminho | avisos=0x13 | substituída
+.RESULTADO | APFS interno | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+RESULTADO | imagem APFS | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+RESULTADO | imagem exFAT | excluir e recriar 50 vezes | — | pasta nova aceita 0/50
+.RESULTADO | APFS interno | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | APFS interno | movida + link no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | imagem APFS | movida + link no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | abrir a raiz por um link | — | recusado: Not a directory (os error 20)
+RESULTADO | imagem exFAT | movida + link no caminho antigo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | movida + pasta substituta no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | movida + pasta substituta no caminho antigo | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | movida + pasta substituta no caminho antigo | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno → imagem APFS | movida para outro volume (cópia + exclusão) | avisos=0x13 | não encontrada
+.RESULTADO | APFS interno | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+RESULTADO | imagem APFS | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+RESULTADO | imagem exFAT | pasta trocada entre conferir e usar | — | lista pelo descritor: ["main.rs"]
+.RESULTADO | APFS interno | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+RESULTADO | imagem APFS | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+RESULTADO | imagem exFAT | pasta acima renomeada | avisos=0x00 | encontrada em caminho novo
+.RESULTADO | APFS interno | renomeada | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | renomeada | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem exFAT | renomeada | avisos=0x28 | encontrada em caminho novo
+.RESULTADO | APFS interno | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+RESULTADO | imagem APFS | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+RESULTADO | imagem exFAT | troca só de maiúsculas | avisos=0x21 | encontrada em caminho novo
+.
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.28s
+
+
+running 1 test
+RESULTADO | imagem APFS | volume ejetado | avisos=0x40 | volume indisponível
+RESULTADO | imagem APFS | readoção com o volume ausente | — | não encontrada
+RESULTADO | imagem APFS | readoção depois de remontar | — | encontrada
+RESULTADO | imagem APFS | renomeada depois da readoção | avisos=0x20 | encontrada em caminho novo
+RESULTADO | imagem APFS | controle: ejetar com descritor O_RDONLY da pasta aberto | — | recusado (volume em uso)
+RESULTADO | imagem APFS | ejetar com o descritor conferido aberto | — | ejetado
+RESULTADO | imagem APFS | remontado com outra pasta no caminho | — | substituída
+RESULTADO | imagem exFAT | volume ejetado | avisos=0x40 | volume indisponível
+RESULTADO | imagem exFAT | readoção com o volume ausente | — | não encontrada
+RESULTADO | imagem exFAT | readoção depois de remontar | — | encontrada
+RESULTADO | imagem exFAT | renomeada depois da readoção | avisos=0x28 | encontrada em caminho novo
+RESULTADO | imagem exFAT | controle: ejetar com descritor O_RDONLY da pasta aberto | — | recusado (volume em uso)
+RESULTADO | imagem exFAT | ejetar com o descritor conferido aberto | — | ejetado
+RESULTADO | imagem exFAT | remontado com outra pasta no caminho | — | substituída
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.02s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

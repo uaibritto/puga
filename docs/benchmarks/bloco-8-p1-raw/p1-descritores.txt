@@ -1,0 +1,80 @@
+# Bloco 8, P1: descritores do Puga.app (2026-11-25 21:22, 26.7.3 25G342, Macmini9,1)
+launchctl limit maxfiles: 256 unlimited
+kern.maxfilesperproc=10240 kern.maxfiles=30720 em uso no sistema=3673
+terminal (ulimit -n): 1048576
+
+## Aberto por: finder
+  limites ao iniciar: flexivel=256 rigido=ilimitado
+
+## Aberto por: open
+  limites ao iniciar: flexivel=256 rigido=ilimitado
+
+## Aberto por: terminal
+  limites ao iniciar: flexivel=1048576 rigido=ilimitado
+
+## Consumo (aberto pelo Finder; cada linha é um app novo)
+  documentos abertos: 0
+    contagem atual=5 maxima=5 maior_fd=4
+      CHR          3
+      REG outro    2
+  documentos abertos: 1
+    contagem atual=7 maxima=7 maior_fd=6
+      CHR          3
+      DIR          1
+      REG outro    3
+  documentos abertos: 10
+    contagem atual=25 maxima=25 maior_fd=24
+      CHR          3
+      DIR          10
+      REG outro    12
+  documentos abertos: 50
+    contagem atual=105 maxima=105 maior_fd=104
+      CHR          3
+      DIR          50
+      REG outro    52
+
+## Pico ao salvar (1 documento, 10 salvamentos, amostragem sem pausa)
+    contagem atual=7 maxima=8 maior_fd=6
+    amostragem sem pausa por 8 s (maximo zerado)
+    salvamentos feitos: 10 de 10
+    contagem atual=7 maxima=11 maior_fd=6
+
+## Projeto comum: um fluxo FSEvents na raiz (T3), com 0 documentos
+    fsevents iniciado=1 antes=7 durante=20 depois=7
+
+## Listagens (T1: openat relativo à pai), com 0 documentos
+    listagens simultaneas=1 antes=5 durante=7 depois=5 (por listagem: 2.0)
+    listagens simultaneas=8 antes=5 durante=21 depois=5 (por listagem: 2.0)
+    listagens simultaneas=32 antes=5 durante=69 depois=5 (por listagem: 2.0)
+
+## Observadores O_EVTONLY até EMFILE, no limite recebido do Finder
+  documentos abertos: 0
+    evtonly abertos=251 erro=Too many open files em_uso_antes=5 cheio=256 maior_fd=255 depois=5 abrir_arquivo_cheio=Too many open files
+  documentos abertos: 50
+    evtonly abertos=151 erro=Too many open files em_uso_antes=105 cheio=256 maior_fd=255 depois=105 abrir_arquivo_cheio=Too many open files
+
+## Elevação do limite flexível dentro do app aberto pelo Finder
+    elevar para 1024: aceito, flexivel agora=1024 (antes 256)
+    elevar para 2048: aceito, flexivel agora=2048 (antes 1024)
+    elevar para 4096: aceito, flexivel agora=4096 (antes 2048)
+    elevar para 10240: aceito, flexivel agora=10240 (antes 4096)
+    elevar para 10241: aceito, flexivel agora=10241 (antes 10240)
+    elevar para 20000: aceito, flexivel agora=20000 (antes 10241)
+    evtonly abertos=10235 erro=Too many open files em_uso_antes=5 cheio=10240 maior_fd=10239 depois=5 abrir_arquivo_cheio=Too many open files
+
+## Máximo de descritores observado pela amostragem (a cada 2 ms) no último app
+    contagem atual=5 maxima=5 maior_fd=4
+
+fim
+
+## FSEvents sem e com WatchRoot, por profundidade da raiz (processo à parte)
+/ watchroot=0 antes=3 durante=3
+/ watchroot=1 antes=3 durante=6
+/Users watchroot=0 antes=3 durante=3
+/Users watchroot=1 antes=3 durante=8
+~ watchroot=0 antes=3 durante=3
+~ watchroot=1 antes=3 durante=9
+<repo> watchroot=0 antes=3 durante=3
+<repo> watchroot=1 antes=3 durante=11
+<repo>/target/p1/fd/fixtures/grande watchroot=0 antes=3 durante=3
+<repo>/target/p1/fd/fixtures/grande watchroot=1 antes=3 durante=16

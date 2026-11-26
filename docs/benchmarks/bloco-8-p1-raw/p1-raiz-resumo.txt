@@ -1,0 +1,7 @@
+APFS interno: VOL_CAP_FMT_PATH_FROM_ID=sim
+APFS interno: cenários=8 | A2 cru corretos=5 | A2 com conferência corretos=8 | A3 com conferência corretos=8 (sem suporte em 0)
+imagem APFS: VOL_CAP_FMT_PATH_FROM_ID=sim
+imagem APFS: cenários=8 | A2 cru corretos=6 | A2 com conferência corretos=8 | A3 com conferência corretos=7 (sem suporte em 1)
+imagem exFAT: VOL_CAP_FMT_PATH_FROM_ID=não
+imagem exFAT: cenários=8 | A2 cru corretos=6 | A2 com conferência corretos=8 | A3 com conferência corretos=0 (sem suporte em 8)
+volumes de rede montados: 0

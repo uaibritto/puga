@@ -10,6 +10,7 @@ Cada PoC responde a uma pergunta e termina com um relatório em `docs/benchmarks
 | `ffi/` | PoC-2 | Como o Swift conversa com o núcleo Rust? | `docs/benchmarks/poc-2-ffi.md` |
 | `render/` | PoC-1 | Core Text com viewport próprio ou TextKit 2? | `docs/benchmarks/poc-1-rendering.md` |
 | `project/` | Bloco 8, P0 | Listar no Rust ou no Swift? Ordem do Finder, `NSOutlineView` com 100 mil linhas, FSEvents × kqueue por pasta | `docs/benchmarks/bloco-8-p0.md` |
+| `project-p1/` | Bloco 8, P1 | Limites e consumo de descritores do Puga.app aberto pelo Finder; A2 × A3 para acompanhar a raiz | `docs/benchmarks/bloco-8-p1-medicoes.md` |
 
 ## Executar a PoC-3
 
@@ -36,4 +37,19 @@ poc/render/build.sh --run    # abre janelas na tela durante as medições
 
 ```bash
 poc/project/run.sh /caminho/para/pasta-de-trabalho   # cria ~300 mil arquivos vazios; abre uma janela
+```
+
+## Executar a P1 do bloco 8 (primeira entrega)
+
+```bash
+poc/project-p1/fd/build.sh     # cópia de medição do Puga.app com a sonda de descritores
+poc/project-p1/fd/run.sh       # abre o app pelo Finder e janelas; usa automação de teclado para salvar
+poc/project-p1/root/run.sh     # A2 × A3 no APFS interno e em imagens APFS e exFAT temporárias
+```
+
+## Executar a P1 do bloco 8 (segunda entrega)
+
+```bash
+poc/project-p1/a2/run.sh 3     # A2 experimental e orçamento de descritores, 3 execuções
+poc/project-p1/fd/run-c3.sh    # recuperação, painel Abrir, fechar documentos, 2.048, descritores altos
 ```
