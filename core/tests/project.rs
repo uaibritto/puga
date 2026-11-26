@@ -659,3 +659,34 @@ fn listagem_atrasada_pelo_caminho_antigo_nao_derruba_a_pasta_renomeada() {
     assert!(ch.errors.is_empty());
     assert_eq!(names(&p, sub), [b"fundo".to_vec()]);
 }
+
+#[test]
+fn erro_pelo_caminho_antigo_em_lote_anterior_e_relido_depois_da_renomeacao() {
+    let t = TempDir::new("proj-lote-anterior");
+    fs::create_dir_all(t.path().join("a/sub/fundo")).unwrap();
+    let (_h, dir) = root_dir(t.path());
+    let mut bud = DescriptorBudget::new(0);
+    let mut p = Project::new(false, &mut bud);
+    sync(&mut p, &dir, &mut bud);
+    let a = p.expand(ROOT, b"a", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    let sub = p.expand(a, b"sub", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    // Os avisos marcam "a" e "sub"; a listagem de "sub" (caminho antigo) volta antes,
+    // num lote próprio, com "não encontrada".
+    fs::rename(t.path().join("a/sub"), t.path().join("a/sub2")).unwrap();
+    p.mark_dirty(a);
+    p.mark_dirty(sub);
+    let reqs = p.take_requests();
+    let (ra, rs): (Vec<_>, Vec<_>) = reqs.iter().map(|r| r.run(&dir)).partition(|r| r.folder == a);
+    let ch = p.apply(rs, &mut bud);
+    assert_eq!(ch.errors, vec![(sub, ListError::NotFound)]);
+    // Depois chega a pasta pai, com a renomeação: "sub" volta a ser relida.
+    p.apply(ra, &mut bud);
+    assert_eq!(p.child(a, b"sub2"), Some(sub));
+    let again = p.take_requests();
+    assert_eq!(again.iter().map(|r| r.folder).collect::<Vec<_>>(), [sub], "relida pelo caminho novo");
+    p.apply(again.iter().map(|r| r.run(&dir)).collect(), &mut bud);
+    assert_eq!(p.error(sub), None);
+    assert_eq!(names(&p, sub), [b"fundo".to_vec()]);
+}

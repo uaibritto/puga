@@ -564,16 +564,21 @@ impl Project {
     }
 
     /// O caminho da pasta mudou (renomeação ou movimentação): listagens em andamento
-    /// pelo caminho antigo, dela e das subpastas, não valem mais, e todas são relidas
-    /// pelo caminho novo. Sem isso, um "não encontrada" atrasado derrubaria as
-    /// subpastas expandidas de uma pasta que só mudou de nome.
+    /// pelo caminho antigo, dela e das subpastas, não valem mais e são relidas pelo
+    /// caminho novo. Pastas cujo último resultado foi um erro também são relidas: o erro
+    /// pode ter vindo do caminho antigo num lote anterior (o "não encontrada" de uma
+    /// subpasta chega antes da renomeação da pai). Sem isso, a pasta ficaria presa num
+    /// erro que não é dela.
     fn invalidate_paths(&mut self, id: FolderId) {
         for d in self.subtree(id) {
-            if let Some(f) = self.folders.get_mut(&d)
-                && f.in_flight()
-            {
-                f.applied_seq = f.requested_seq;
-                f.dirty = true;
+            if let Some(f) = self.folders.get_mut(&d) {
+                let in_flight = f.in_flight();
+                if in_flight {
+                    f.applied_seq = f.requested_seq;
+                }
+                if in_flight || f.error.is_some() {
+                    f.dirty = true;
+                }
             }
         }
     }
