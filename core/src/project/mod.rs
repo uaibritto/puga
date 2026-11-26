@@ -206,7 +206,8 @@ impl Project {
         self.folders.get(&parent)?.children.get(name).copied()
     }
     /// Entradas da última listagem (sem ordem de exibição), ou `None` se a pasta ainda
-    /// não foi listada ou está em erro.
+    /// não foi listada ou está em erro. Exceção: com "volume indisponível", a última
+    /// listagem continua aqui, e [`Project::error`] diz que ela não é atual (C4).
     pub fn entries(&self, id: FolderId) -> Option<Vec<&Entry>> {
         Some(self.folders.get(&id)?.entries.as_ref()?.values().collect())
     }
@@ -227,6 +228,35 @@ impl Project {
     pub fn is_verifying_all(&self) -> bool {
         self.loss_pending
     }
+    /// Pastas com observador do orçamento (pasta ampla): o adaptador kqueue abre um
+    /// descritor para cada uma e fecha os das que saíram da lista.
+    pub fn observed_folders(&self) -> Vec<FolderId> {
+        let mut v: Vec<FolderId> = self.folders.iter().filter(|(_, f)| f.observation == Observation::Observed).map(|(id, _)| *id).collect();
+        v.sort();
+        v
+    }
+
+    /// Identificador da pasta no sistema de arquivos, como listado na pasta pai (0 para a
+    /// raiz, que tem a identidade própria do A2). O adaptador confere que o descritor que
+    /// abriu é desta pasta.
+    pub fn folder_file_id(&self, id: FolderId) -> Option<u64> {
+        self.folders.get(&id).map(|f| f.file_id)
+    }
+
+    /// O adaptador não conseguiu abrir o observador (por exemplo, `EMFILE`): o
+    /// observador volta ao orçamento e a pasta fica "não observada", nunca observada de
+    /// outro jeito sem aviso (seção 6.2).
+    pub fn observation_failed(&mut self, id: FolderId, budget: &mut DescriptorBudget) -> bool {
+        match self.folders.get_mut(&id) {
+            Some(f) if f.observation == Observation::Observed => {
+                f.observation = Observation::NotObserved;
+                budget.release();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Nomes da pasta a partir da raiz.
     pub fn components(&self, id: FolderId) -> Option<Vec<Vec<u8>>> {
         let mut out = Vec::new();
@@ -398,15 +428,32 @@ impl Project {
             let id = r.folder;
             match r.outcome {
                 Err(e) => {
-                    let children: Vec<FolderId> = {
+                    let volume = e == ListError::VolumeUnavailable;
+                    let (children, parent) = {
                         let f = self.folders.get_mut(&id).expect("válida");
                         f.applied_seq = r.seq;
-                        f.entries = None;
+                        // Volume indisponível (C4): o modelo não é apagado nem tratado como
+                        // exclusão. A última listagem fica, marcada pelo erro (nunca
+                        // apresentada como atual), até uma listagem bem-sucedida.
+                        if !volume {
+                            f.entries = None;
+                        }
                         f.error = Some(e.clone());
-                        f.children.values().copied().collect()
+                        (f.children.values().copied().collect::<Vec<_>>(), f.parent)
                     };
-                    for c in children {
-                        changes.dropped.extend(self.drop_subtree(c, budget));
+                    if volume {
+                        // As subpastas também ficam: o volume pode voltar.
+                    } else if e == ListError::NotFound {
+                        // A pasta pode só ter mudado de nome ou de lugar: as subpastas
+                        // ficam até a releitura da pasta pai decidir (remoção derruba a
+                        // subárvore; renomeação ou movimentação a acompanha e relê).
+                        if let Some(p) = parent {
+                            self.mark_listed(p);
+                        }
+                    } else {
+                        for c in children {
+                            changes.dropped.extend(self.drop_subtree(c, budget));
+                        }
                     }
                     changes.errors.push((id, e));
                 }

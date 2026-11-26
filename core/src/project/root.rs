@@ -55,6 +55,13 @@ pub struct RootHandle {
     identity: RootIdentity,
     path: Vec<u8>,
     watch: Option<OwnedFd>,
+    /// Muda sempre que o descritor da raiz é trocado ou solto (o adaptador que o observa
+    /// emprestado sabe que precisa refazer a observação).
+    watch_generation: u64,
+    /// O volume saiu (`REVOKE`, `EBADF`). Enquanto o volume original não volta, o que
+    /// aparece no caminho (por exemplo, o ponto de montagem vazio, noutro volume) não é
+    /// "a pasta substituída": é o volume que continua indisponível.
+    volume_gone: bool,
 }
 
 const ROOT_FLAGS: i32 = os::O_EVTONLY | os::O_DIRECTORY | os::O_NOFOLLOW | os::O_CLOEXEC;
@@ -79,7 +86,7 @@ impl RootHandle {
             _ => RootOpenError::Other(e),
         })?;
         let identity = RootIdentity::of(&fd).map_err(RootOpenError::Other)?;
-        Ok(RootHandle { identity, path: path.to_vec(), watch: Some(fd) })
+        Ok(RootHandle { identity, path: path.to_vec(), watch: Some(fd), watch_generation: 1, volume_gone: false })
     }
 
     pub fn identity(&self) -> RootIdentity {
@@ -96,6 +103,19 @@ impl RootHandle {
         self.watch.is_some()
     }
 
+    /// Descritor `O_EVTONLY` da raiz, **emprestado** ao adaptador de observação (que não
+    /// o fecha), e a geração dele. Numa raiz ampla, é o observador kqueue da raiz: o
+    /// mesmo descritor, sem um segundo (C2).
+    pub fn watch_fd(&self) -> Option<(std::os::fd::RawFd, u64)> {
+        use std::os::fd::AsRawFd;
+        self.watch.as_ref().map(|fd| (fd.as_raw_fd(), self.watch_generation))
+    }
+
+    fn set_watch(&mut self, fd: Option<OwnedFd>) {
+        self.watch = fd;
+        self.watch_generation += 1;
+    }
+
     /// Conferência: candidato pelo `F_GETPATH`, abertura sem seguir links e identidade
     /// pelo descritor aberto. Sem descritor (volume saiu), tenta a readoção.
     pub fn check(&mut self) -> RootCheck {
@@ -105,7 +125,8 @@ impl RootHandle {
         match os::get_path(fd) {
             Ok(candidate) => self.verify(candidate),
             Err(e) if matches!(e.raw_os_error(), Some(os::EBADF) | Some(os::ENXIO)) => {
-                self.watch = None;
+                self.set_watch(None);
+                self.volume_gone = true;
                 RootCheck::VolumeGone
             }
             Err(e) => RootCheck::Unverifiable { path: self.path.clone(), error: e },
@@ -115,7 +136,8 @@ impl RootHandle {
     /// Avisa que o volume saiu (`REVOKE` vindo do adaptador): solta o descritor, para
     /// não atrasar a ejeção.
     pub fn volume_revoked(&mut self) {
-        self.watch = None;
+        self.set_watch(None);
+        self.volume_gone = true;
     }
 
     /// Readoção pelo último caminho conhecido, sempre com a conferência. Só volta a
@@ -125,7 +147,7 @@ impl RootHandle {
         let check = self.verify(path.clone());
         if let RootCheck::Found { .. } = check {
             match os::open_path(&path, ROOT_FLAGS) {
-                Ok(fd) => self.watch = Some(fd),
+                Ok(fd) => self.set_watch(Some(fd)),
                 Err(e) => return RootCheck::Unverifiable { path, error: e },
             }
         }
@@ -137,6 +159,7 @@ impl RootHandle {
             Ok(d) => d,
             Err(e) => {
                 return match e.raw_os_error() {
+                    Some(os::ENOENT) | Some(os::ENOTDIR) | Some(os::ELOOP) if self.volume_gone => RootCheck::VolumeGone,
                     Some(os::ENOENT) | Some(os::ENOTDIR) | Some(os::ELOOP) => RootCheck::NotFound { path: candidate },
                     Some(os::ENXIO) | Some(os::EBADF) | Some(os::ENODEV) => RootCheck::VolumeGone,
                     _ => RootCheck::Unverifiable { path: candidate, error: e },
@@ -147,8 +170,10 @@ impl RootHandle {
             Ok(id) if id == self.identity => {
                 let moved = candidate != self.path;
                 self.path = candidate.clone();
+                self.volume_gone = false;
                 RootCheck::Found { path: candidate, moved, dir }
             }
+            Ok(id) if self.volume_gone && id.volume != self.identity.volume => RootCheck::VolumeGone,
             Ok(_) => RootCheck::Replaced { path: candidate },
             Err(e) => RootCheck::Unverifiable { path: candidate, error: e },
         }

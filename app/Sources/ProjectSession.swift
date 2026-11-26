@@ -77,6 +77,10 @@ enum ProjectRootState: Equatable, Sendable {
     case notFound(path: Data)
     case volumeGone
     case unverifiable(path: Data, code: Int32)
+    /// A conferência passou do tempo limite (C4): "O volume não responde". A árvore deixa
+    /// de ser apresentada como atual (fica "verificando", sem novas listagens), o modelo
+    /// não é apagado e nada é tratado como exclusão.
+    case notResponding
 }
 
 enum ProjectBroadKind: Equatable, Sendable { case systemRoot, home, volumeRoot, container }
@@ -213,57 +217,119 @@ enum ProjectPacking {
 
 // MARK: - Motor (fora da thread principal)
 
-/// Filas e objetos da fronteira. Os objetos gerados são seguros entre threads pelas
-/// travas do Rust (ADR 0002); aqui só há uma trava para os resultados pendentes e os
-/// contadores.
+/// Filas, objetos da fronteira e adaptadores. Os objetos gerados são seguros entre
+/// threads pelas travas do Rust (ADR 0002). Os adaptadores só são mexidos na fila de
+/// trabalho; o estado compartilhado fica atrás de uma trava.
 private final class ProjectEngine: @unchecked Sendable {
+    /// Aplicação dos resultados, rodadas de releitura e adaptadores (serial).
     let work = DispatchQueue(label: "dev.orka.projeto", qos: .userInitiated)
+    /// Conferências da raiz (serial): uma presa não trava as outras filas.
+    let checks = DispatchQueue(label: "dev.orka.projeto.raiz", qos: .utility)
+    /// Tratamento dos eventos do FSEvents e do kqueue (serial; nunca a principal).
+    let events = DispatchQueue(label: "dev.orka.projeto.eventos", qos: .userInitiated)
     let listings = OperationQueue()
+    let settings: ProjectObservationSettings?
+
     private let lock = NSLock()
     private var pending: [ProjectListing] = []
     private var applyScheduled = false
     private var closed = false
     private var rootObject: ProjectRoot?
     private var modelObject: ProjectModel?
-    var root: ProjectRoot? { lock.withLock { rootObject } }
-    var model: ProjectModel? { lock.withLock { modelObject } }
-    // Instrumentação (testes): listagens em execução (não as que esperam na fila).
+    private var broad = false
+    private var rootPathCache = Data()
+    var deliverChanges: (@Sendable (ProjectChangeSet) -> Void)?
+    var deliverRoot: (@Sendable (ProjectRootState) -> Void)?
+    // Ritmo das releituras vindas de avisos.
+    private var pumpScheduled = false
+    private var lastPump = 0.0
+    /// Sem novas listagens: raiz sem resposta, perdida ou com o volume fora.
+    private var suspended = false
+    // Conferência da raiz: no máximo uma pendente (C4).
+    private var checkPending = false
+    private var checkStarted = 0.0
+    private var notRespondingReported = false
+    /// Gancho de teste: roda na fila da conferência, antes dela (simula volume sem resposta).
+    var checkHookForTests: (@Sendable () -> Void)?
+    // Adaptadores (só na fila de trabalho).
+    private var fsevents: ProjectFSEventsWatcher?
+    private var folderWatchers: [UInt32: ProjectFolderWatcher] = [:]
+    private var rootWatcher: ProjectFolderWatcher?
+    private var rootWatchGeneration: UInt64 = 0
+    private var timer: DispatchSourceTimer?
+    // Instrumentação (testes).
     private var inFlight = 0
     private var queued = 0
     private var peak = 0
     private var applied = 0
+    private var pumps = 0
+    private var checksRun = 0
+    private var fseventsReceived = 0
+    private var eventsDiscarded = 0
+    private var watcherCount = 0
 
-    init(maxConcurrentListings: Int) {
+    init(maxConcurrentListings: Int, settings: ProjectObservationSettings?) {
+        self.settings = settings
         listings.maxConcurrentOperationCount = max(1, maxConcurrentListings)
         listings.qualityOfService = .userInitiated
         listings.name = "dev.orka.projeto.listagens"
     }
 
-    func attach(root: ProjectRoot, model: ProjectModel) {
+    func attach(root: ProjectRoot, model: ProjectModel, broad: Bool) {
         lock.withLock {
             rootObject = root
             modelObject = model
+            self.broad = broad
+            rootPathCache = root.path()
         }
     }
 
+    var root: ProjectRoot? { lock.withLock { rootObject } }
+    var model: ProjectModel? { lock.withLock { modelObject } }
+    var rootPath: Data { lock.withLock { rootPathCache } }
     var isClosed: Bool { lock.withLock { closed } }
-    var counters: (inFlight: Int, queued: Int, peak: Int, applied: Int) { lock.withLock { (inFlight, queued, peak, applied) } }
+    var isCheckPending: Bool { lock.withLock { checkPending } }
+    var counters: (inFlight: Int, queued: Int, peak: Int, applied: Int, pumps: Int, checks: Int, fsevents: Int, discarded: Int, watchers: Int) {
+        lock.withLock { (inFlight, queued, peak, applied, pumps, checksRun, fseventsReceived, eventsDiscarded, watcherCount) }
+    }
 
-    /// Pedidos pendentes do modelo viram listagens na fila de listagens.
-    func pump(deliver: @escaping @Sendable (ProjectChangeSet) -> Void) {
-        work.async { [self] in
-            guard !isClosed, let model, let root else { return }
-            for request in model.takeRequests() {
-                lock.withLock { queued += 1 }
-                listings.addOperation { [self] in
-                    lock.withLock {
-                        queued -= 1
-                        inFlight += 1
-                        peak = max(peak, inFlight)
-                    }
-                    let result = root.list(request: request)
-                    received(result, deliver: deliver)
+    // MARK: Releituras
+
+    /// Uma rodada de releitura: imediata (pedido da interface) ou no ritmo dos avisos (a
+    /// primeira depois de um período quieto também é imediata).
+    func requestPump(immediate: Bool) {
+        let delay: Double? = lock.withLock { () -> Double? in
+            if closed || suspended { return nil }
+            if immediate { return 0 }
+            if pumpScheduled { return nil }
+            pumpScheduled = true
+            let interval = settings?.relistInterval ?? 0
+            return max(0, lastPump + interval - ProcessInfo.processInfo.systemUptime)
+        }
+        guard let delay else { return }
+        work.asyncAfter(deadline: .now() + delay) { [self] in
+            if !immediate { lock.withLock { pumpScheduled = false } }
+            pumpNow()
+        }
+    }
+
+    private func pumpNow() {
+        let go: Bool = lock.withLock {
+            guard !closed, !suspended else { return false }
+            lastPump = ProcessInfo.processInfo.systemUptime
+            pumps += 1
+            return true
+        }
+        guard go, let model, let root else { return }
+        for request in model.takeRequests() {
+            lock.withLock { queued += 1 }
+            listings.addOperation { [self] in
+                lock.withLock {
+                    queued -= 1
+                    inFlight += 1
+                    peak = max(peak, inFlight)
                 }
+                received(root.list(request: request))
             }
         }
     }
@@ -271,7 +337,7 @@ private final class ProjectEngine: @unchecked Sendable {
     /// Resultados que chegam juntos são aplicados num lote só (movimentações entre
     /// pastas conhecidas precisam das duas pastas no mesmo lote, T4). Uma listagem presa
     /// não segura as outras.
-    private func received(_ result: ProjectListing, deliver: @escaping @Sendable (ProjectChangeSet) -> Void) {
+    private func received(_ result: ProjectListing) {
         let schedule: Bool = lock.withLock {
             inFlight -= 1
             pending.append(result)
@@ -289,16 +355,266 @@ private final class ProjectEngine: @unchecked Sendable {
             guard let model, !isClosed else { return }
             let changes = ProjectPacking.changes(model.apply(listings: batch))
             lock.withLock { applied += batch.count }
-            deliver(changes)
+            deliverChanges?(changes)
+            syncFolderWatchers()
             // Renomeações e movimentações marcam pastas para reler pelo caminho novo.
-            pump(deliver: deliver)
+            requestPump(immediate: false)
         }
     }
 
+    // MARK: Avisos (qualquer fila)
+
+    /// Lote do FSEvents: perdas e `MustScanSubDirs` viram sinais; `RootChanged` pede a
+    /// conferência da raiz; os caminhos vão em bytes para a filtragem do núcleo (§5.2).
+    func handleFSEvents(_ batch: [ProjectFSEvent]) {
+        guard let model, !isClosed else { return }
+        var paths: [Data] = []
+        var loss = false, rootChanged = false
+        var mustScan: [Data] = []
+        for e in batch {
+            if ProjectFSEventsWatcher.isLoss(e.flags) { loss = true }
+            if ProjectFSEventsWatcher.isMustScan(e.flags) { mustScan.append(e.path); continue }
+            if ProjectFSEventsWatcher.isRootChanged(e.flags) { rootChanged = true; continue }
+            if ProjectFSEventsWatcher.isHousekeeping(e.flags) { continue }
+            paths.append(e.path)
+        }
+        let rootPath = self.rootPath
+        if loss || rootChanged { model.signalLoss() }
+        for p in mustScan { _ = model.mustScanSubdirs(rootPath: rootPath, path: p) }
+        let marked = paths.isEmpty ? 0 : Int((try? model.markDirtyPaths(rootPath: rootPath, packedPaths: ProjectPacking.pack(paths))) ?? 0)
+        lock.withLock {
+            fseventsReceived += batch.count
+            eventsDiscarded += paths.count - marked
+        }
+        if rootChanged { checkNow() }
+        requestPump(immediate: false)
+    }
+
+    /// Aviso do kqueue numa pasta observada (pasta ampla).
+    private func folderEvent(id: UInt32, parent: UInt32, _ mask: DispatchSource.FileSystemEvent) {
+        guard let model, !isClosed else { return }
+        _ = model.markDirty(id: id)
+        if mask.contains(.delete) || mask.contains(.rename) || mask.contains(.revoke) {
+            _ = model.markDirty(id: parent)
+        }
+        requestPump(immediate: false)
+    }
+
+    /// Aviso do descritor da raiz (A2): apagada, renomeada ou volume ejetado pedem a
+    /// conferência; numa pasta ampla, mudanças no conteúdo marcam a raiz.
+    private func rootEvent(_ mask: DispatchSource.FileSystemEvent) {
+        guard let model, !isClosed else { return }
+        if mask.contains(.revoke) {
+            // Solta o descritor já: um descritor aberto atrasaria a ejeção.
+            work.async { [self] in
+                rootWatcher?.cancel()
+                rootWatcher = nil
+                stopFolderWatchers()
+            }
+            if let root { checks.async { root.volumeRevoked() } }
+        }
+        if mask.contains(.delete) || mask.contains(.rename) || mask.contains(.revoke) { checkNow() }
+        if mask.contains(.write) || mask.contains(.link) {
+            _ = model.markDirty(id: 0)
+            requestPump(immediate: false)
+        }
+    }
+
+    // MARK: Conferência da raiz (C4, T6)
+
+    /// Pede uma conferência. Devolve falso se já houver uma pendente (no máximo uma).
+    @discardableResult
+    func checkNow() -> Bool {
+        let start: Bool = lock.withLock {
+            if closed || checkPending { return false }
+            checkPending = true
+            checkStarted = ProcessInfo.processInfo.systemUptime
+            checksRun += 1
+            return true
+        }
+        guard start, let root else { return false }
+        let hook = checkHookForTests
+        checks.async { [self] in
+            hook?()
+            let status = root.check()
+            work.async { [self] in handleCheck(ProjectPacking.rootState(status), path: root.path(), watch: root.watchDescriptor()) }
+        }
+        return true
+    }
+
+    /// Batida periódica: conferência nova, ou "não responde" se a pendente passou do
+    /// tempo limite (sem começar outra).
+    private func tick() {
+        guard let settings else { return }
+        let report: Bool = lock.withLock {
+            guard !closed, checkPending else { return false }
+            if !notRespondingReported && ProcessInfo.processInfo.systemUptime - checkStarted > settings.rootCheckTimeout {
+                notRespondingReported = true
+                suspended = true
+                return true
+            }
+            return false
+        }
+        if report {
+            // Mesmo efeito de segurança da desconexão, sem atribuir causa: a árvore fica
+            // "verificando" e nada novo é listado até a raiz responder.
+            model?.signalLoss()
+            deliverRoot?(.notResponding)
+            return
+        }
+        if !isCheckPending { checkNow() }
+    }
+
+    private func handleCheck(_ state: ProjectRootState, path: Data, watch: RootWatchDescriptor?) {
+        let wasSuspended: Bool = lock.withLock {
+            checkPending = false
+            notRespondingReported = false
+            rootPathCache = path
+            return suspended
+        }
+        guard !isClosed else { return }
+        switch state {
+        case .found(_, let moved):
+            lock.withLock { suspended = false }
+            syncRootWatcher(watch)
+            if moved || wasSuspended { restartStream() }
+            if wasSuspended {
+                syncFolderWatchers()
+                model?.signalLoss() // o que mudou enquanto não respondia ou estava fora
+                requestPump(immediate: true)
+            }
+        case .volumeGone, .notFound, .replaced:
+            // Sem novas listagens e sem descritores presos ao volume.
+            lock.withLock { suspended = true }
+            stopObservation(keepTimer: true)
+            syncRootWatcher(watch)
+        case .unverifiable, .notResponding:
+            break
+        }
+        deliverRoot?(state)
+    }
+
+    // MARK: Adaptadores (fila de trabalho)
+
+    func startObservation() {
+        work.async { [self] in
+            guard let settings, !isClosed else { return }
+            syncRootWatcher(root?.watchDescriptor())
+            restartStream()
+            syncFolderWatchers()
+            let t = DispatchSource.makeTimerSource(queue: work)
+            t.schedule(deadline: .now() + settings.rootCheckInterval, repeating: settings.rootCheckInterval / 2)
+            t.setEventHandler { [weak self] in self?.tick() }
+            t.resume()
+            timer = t
+        }
+    }
+
+    private var isBroadProject: Bool { lock.withLock { broad } }
+
+    /// Fluxo FSEvents na raiz atual (projetos comuns): refeito quando a raiz muda de
+    /// caminho, porque o fluxo segue o caminho em que foi criado.
+    private func restartStream() {
+        fsevents?.stop()
+        fsevents = nil
+        guard let settings, !isBroadProject, !isClosed else { return }
+        fsevents = ProjectFSEventsWatcher(path: rootPath, latency: settings.fseventsLatency, queue: events) { [weak self] batch in
+            self?.handleFSEvents(batch)
+        }
+    }
+
+    /// Observador da raiz no descritor emprestado do A2 (refeito quando a geração muda).
+    private func syncRootWatcher(_ watch: RootWatchDescriptor?) {
+        guard settings != nil else { return }
+        guard let watch else {
+            rootWatcher?.cancel()
+            rootWatcher = nil
+            rootWatchGeneration = 0
+            return
+        }
+        if rootWatcher != nil && watch.generation == rootWatchGeneration { return }
+        rootWatcher?.cancel()
+        var mask: DispatchSource.FileSystemEvent = [.delete, .rename, .revoke]
+        if isBroadProject { mask.formUnion([.write, .link]) }
+        rootWatcher = ProjectFolderWatcher(fd: watch.fd, owned: false, folder: 0, parent: nil, mask: mask, queue: events) { [weak self] m in
+            self?.rootEvent(m)
+        }
+        rootWatchGeneration = watch.generation
+    }
+
+    /// Descritores kqueue = pastas observadas pelo orçamento do núcleo (pasta ampla).
+    private func syncFolderWatchers() {
+        guard settings != nil, isBroadProject, !isClosed, let model else { return }
+        let suspendedNow = lock.withLock { suspended }
+        let wanted = Set(model.observedFolders().filter { $0 != 0 })
+        for (id, w) in folderWatchers where !wanted.contains(id) || suspendedNow {
+            w.cancel()
+            folderWatchers[id] = nil
+        }
+        if !suspendedNow {
+            let base = rootPath
+            for id in wanted where folderWatchers[id] == nil {
+                guard let packed = model.components(id: id), let fileID = model.folderFileId(id: id) else { continue }
+                let names = ProjectPacking.names(packed)
+                var path = base
+                for n in names { path.append(UInt8(ascii: "/")); path.append(n) }
+                var parent: UInt32 = 0
+                for n in names.dropLast() { parent = model.child(parent: parent, name: n) ?? parent }
+                switch projectOpenFolder(path: path, expectedFileID: fileID) {
+                case .watcher(let fd):
+                    folderWatchers[id] = ProjectFolderWatcher(fd: fd, owned: true, folder: id, parent: parent, mask: [.write, .delete, .rename, .revoke, .link], queue: events) { [weak self] m in
+                        self?.folderEvent(id: id, parent: parent, m)
+                    }
+                case .noDescriptor:
+                    _ = model.observationFailed(id: id)
+                case .moved:
+                    _ = model.markDirty(id: parent)
+                    _ = model.markDirty(id: id)
+                    requestPump(immediate: false)
+                }
+            }
+        }
+        lock.withLock { watcherCount = folderWatchers.count }
+    }
+
+    private func stopFolderWatchers() {
+        for w in folderWatchers.values { w.cancel() }
+        folderWatchers.removeAll()
+        lock.withLock { watcherCount = 0 }
+    }
+
+    private func stopObservation(keepTimer: Bool) {
+        fsevents?.stop()
+        fsevents = nil
+        stopFolderWatchers()
+        if !keepTimer {
+            rootWatcher?.cancel()
+            rootWatcher = nil
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    /// O modelo mudou por um pedido da interface (expandir, recolher, Atualizar): os
+    /// observadores kqueue acompanham as pastas observadas.
+    func syncObservers() {
+        work.async { [self] in syncFolderWatchers() }
+    }
+
+    /// Encerramento (T5): parar a observação → marcar encerrado → cancelar → liberar. Os
+    /// descritores da raiz são soltos com os objetos da fronteira (as listagens em
+    /// andamento ainda os seguram até terminar).
     func close() {
+        work.async { [self] in stopObservation(keepTimer: false) }
         lock.withLock { closed = true }
         listings.cancelAllOperations() // as que ainda não começaram; as em andamento terminam e são descartadas
-        work.async { [self] in model?.close() }
+        work.async { [self] in
+            model?.close()
+            lock.withLock {
+                rootObject = nil
+                modelObject = nil
+            }
+        }
     }
 }
 
@@ -325,12 +641,19 @@ final class ProjectSession {
 
     /// Cria a sessão e abre a raiz em segundo plano. `rootPath` é o caminho canônico em
     /// bytes; `home` é a pasta do usuário (para reconhecer raízes amplas). O limite de
-    /// listagens simultâneas é de quem cria (estimativas de C3, não regra de produto).
-    init(rootPath: Data, home: Data, budget: ProjectDescriptorBudget, maxConcurrentListings: Int) {
-        self.engine = ProjectEngine(maxConcurrentListings: maxConcurrentListings)
+    /// listagens simultâneas e os parâmetros de observação são de quem cria (sem
+    /// observação, os avisos só chegam pelos métodos de marcação).
+    init(rootPath: Data, home: Data, budget: ProjectDescriptorBudget, maxConcurrentListings: Int, observation: ProjectObservationSettings? = nil) {
+        self.engine = ProjectEngine(maxConcurrentListings: maxConcurrentListings, settings: observation)
         self.budget = budget
         let engine = self.engine, core = budget.core
-        engine.work.async { [weak self] in
+        engine.deliverChanges = { [weak self] changes in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.delivered(changes) } }
+        }
+        engine.deliverRoot = { [weak self] state in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.rootChecked(state) } }
+        }
+        engine.checks.async { [weak self] in
             let outcome: Result<ProjectBroadKind?, ProjectOpenError>
             var state: ProjectRootState?
             do {
@@ -339,7 +662,7 @@ final class ProjectSession {
                 state = status
                 if case .found = status {
                     let kind = root.broadKind(home: home).map(Self.broad)
-                    engine.attach(root: root, model: ProjectModel(broad: kind != nil, budget: core))
+                    engine.attach(root: root, model: ProjectModel(broad: kind != nil, budget: core), broad: kind != nil)
                     outcome = .success(kind)
                 } else {
                     outcome = .failure(.notVerified(status))
@@ -379,23 +702,22 @@ final class ProjectSession {
         if case .success(let kind) = outcome {
             isOpen = true
             broadKind = kind
-            pump()
+            engine.requestPump(immediate: true)
+            engine.startObservation()
         }
         onOpened?(outcome)
-    }
-
-    private func pump() {
-        engine.pump { [weak self] changes in
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.delivered(changes) }
-            }
-        }
     }
 
     private func delivered(_ changes: ProjectChangeSet) {
         guard !isClosed else { return } // projeto encerrado: nada chega à interface
         deliveredBatches += 1
         onChange?(changes)
+    }
+
+    private func rootChecked(_ state: ProjectRootState) {
+        guard !isClosed else { return }
+        rootState = state
+        onRootState?(state)
     }
 
     private func model() throws(ProjectSessionError) -> ProjectModel {
@@ -412,23 +734,29 @@ final class ProjectSession {
         let m = try model()
         do {
             let id = ProjectFolderID(raw: try m.expand(parent: parent.raw, name: name))
-            pump()
+            engine.requestPump(immediate: true)
+            engine.syncObservers()
             return id
         } catch { throw ProjectPacking.sessionError(error) }
     }
 
-    /// Recolhe. Devolve as pastas que saíram do modelo (pasta ampla).
+    /// Recolhe. Devolve as pastas que saíram do modelo (pasta ampla); os observadores
+    /// delas são fechados na próxima sincronização dos adaptadores.
     @discardableResult
     func collapse(_ folder: ProjectFolderID) throws(ProjectSessionError) -> [ProjectFolderID] {
         let m = try model()
-        do { return try m.collapse(id: folder.raw).map(ProjectFolderID.init(raw:)) } catch { throw ProjectPacking.sessionError(error) }
+        do {
+            let gone = try m.collapse(id: folder.raw).map(ProjectFolderID.init(raw:))
+            engine.syncObservers()
+            return gone
+        } catch { throw ProjectPacking.sessionError(error) }
     }
 
     /// "Atualizar".
     func refresh(_ folder: ProjectFolderID) throws(ProjectSessionError) {
         let m = try model()
         do { try m.refresh(id: folder.raw) } catch { throw ProjectPacking.sessionError(error) }
-        pump()
+        engine.requestPump(immediate: true)
     }
 
     func entries(_ folder: ProjectFolderID) -> [ProjectEntry]? {
@@ -457,52 +785,47 @@ final class ProjectSession {
 
     var isVerifyingAll: Bool { (try? model())?.isVerifyingAll() ?? false }
 
-    // MARK: Avisos dos adaptadores (P4)
+    // MARK: Avisos (os adaptadores da P4 usam o motor diretamente, fora da thread principal)
 
     func markDirty(_ folder: ProjectFolderID) {
         guard let m = try? model(), m.markDirty(id: folder.raw) else { return }
-        pump()
+        engine.requestPump(immediate: false)
     }
 
-    /// Lote de caminhos de evento (FSEvents). Devolve quantos marcaram alguma pasta.
+    /// Lote de caminhos de evento. Devolve quantos marcaram alguma pasta.
     @discardableResult
     func markDirty(paths: [Data]) -> Int {
-        guard let m = try? model(), let root = engine.root else { return 0 }
-        let n = (try? m.markDirtyPaths(rootPath: root.path(), packedPaths: ProjectPacking.pack(paths))) ?? 0
-        if n > 0 { pump() }
+        guard let m = try? model() else { return 0 }
+        let n = (try? m.markDirtyPaths(rootPath: engine.rootPath, packedPaths: ProjectPacking.pack(paths))) ?? 0
+        if n > 0 { engine.requestPump(immediate: false) }
         return Int(n)
     }
 
     func mustScanSubdirs(_ path: Data) {
-        guard let m = try? model(), let root = engine.root, m.mustScanSubdirs(rootPath: root.path(), path: path) else { return }
-        pump()
+        guard let m = try? model(), m.mustScanSubdirs(rootPath: engine.rootPath, path: path) else { return }
+        engine.requestPump(immediate: false)
     }
 
     /// Perda de eventos ou `RootChanged`.
     func signalLoss() {
         guard let m = try? model() else { return }
         m.signalLoss()
-        pump()
+        engine.requestPump(immediate: false)
     }
 
-    /// Conferência da raiz, fora da thread principal (na abertura, a cada aviso e
-    /// periodicamente; o agendamento periódico é da P4).
-    func checkRoot() {
-        guard isOpen, !isClosed, let root = engine.root else { return }
-        engine.work.async { [weak self] in
-            let state = ProjectPacking.rootState(root.check())
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, !self.isClosed else { return }
-                    self.rootState = state
-                    self.onRootState?(state)
-                }
-            }
-        }
+    /// Conferência da raiz, fora da thread principal. No máximo uma pendente: devolve
+    /// falso se já houver uma (a interface não oferece "Tentar de novo" enquanto isso, C4).
+    @discardableResult
+    func checkRoot() -> Bool {
+        guard isOpen, !isClosed else { return false }
+        return engine.checkNow()
     }
 
-    /// Encerra (T5): o núcleo devolve os observadores ao orçamento e descarta os
-    /// resultados que chegarem depois; nada mais é entregue à interface.
+    /// Há uma conferência da raiz em andamento.
+    var isRootCheckPending: Bool { engine.isCheckPending }
+
+    /// Encerra (T5): para a observação, o núcleo devolve os observadores ao orçamento e
+    /// descarta os resultados que chegarem depois; nada mais é entregue à interface.
     func close() {
         guard !isClosed else { return }
         isClosed = true
@@ -517,6 +840,16 @@ final class ProjectSession {
     var listingsQueued: Int { engine.counters.queued }
     var peakConcurrentListings: Int { engine.counters.peak }
     var appliedResults: Int { engine.counters.applied }
+    var relistRounds: Int { engine.counters.pumps }
+    var rootChecksStarted: Int { engine.counters.checks }
+    var fseventsReceived: Int { engine.counters.fsevents }
+    var eventsDiscarded: Int { engine.counters.discarded }
+    var kqueueWatchers: Int { engine.counters.watchers }
+    /// Entrega eventos sintéticos ao mesmo tratamento do FSEvents (testes: perdas,
+    /// duplicados, fora de ordem, marcadores).
+    nonisolated func injectFSEventsForTests(_ batch: [ProjectFSEvent]) { engine.events.async { [engine] in engine.handleFSEvents(batch) } }
+    /// Gancho que roda antes de cada conferência da raiz (testes: volume sem resposta).
+    nonisolated func setRootCheckHookForTests(_ hook: (@Sendable () -> Void)?) { engine.checkHookForTests = hook }
     /// Espera a fila de trabalho esvaziar (testes): não usar na interface.
     nonisolated func drainWorkQueueForTests() { engine.work.sync {} }
 }

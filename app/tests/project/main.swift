@@ -214,10 +214,12 @@ touch(moved + "/INTRUSA")
 p1.roots.removeAll()
 s1.checkRoot()
 check(waitUntil { !p1.roots.isEmpty } && p1.roots.last == .replaced(path: bytes(moved)), "pasta substituída: nunca aceita")
+// T6: com a pasta substituída, o projeto deixa de listar até ser reaberto.
 before = p1.batches.count
 s1.markDirty(.root)
-check(waitUntil { p1.batches.count > before }, "releitura depois da substituição entregue")
-check(p1.batches.last?.errors[.root] == .notFound && s1.entries(.root) == nil, "nada da pasta nova é listado: erro próprio")
+spin(0.5)
+check(p1.batches.count == before, "depois da substituição, nenhuma releitura (o projeto deixa de listar)")
+check(!(s1.entries(.root) ?? []).contains { $0.name == Data("INTRUSA".utf8) }, "nada da pasta nova é listado")
 s1.close()
 check(p1.offMain == 0, "nenhuma entrega fora da thread principal")
 

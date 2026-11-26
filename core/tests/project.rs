@@ -685,8 +685,64 @@ fn erro_pelo_caminho_antigo_em_lote_anterior_e_relido_depois_da_renomeacao() {
     p.apply(ra, &mut bud);
     assert_eq!(p.child(a, b"sub2"), Some(sub));
     let again = p.take_requests();
-    assert_eq!(again.iter().map(|r| r.folder).collect::<Vec<_>>(), [sub], "relida pelo caminho novo");
+    let mut ids: Vec<FolderId> = again.iter().map(|r| r.folder).collect();
+    ids.sort();
+    // "sub" relida pelo caminho novo; "a" também, pedida pelo "não encontrada" de "sub".
+    assert_eq!(ids, [a, sub], "relida pelo caminho novo");
+    assert_eq!(again.iter().find(|r| r.folder == sub).unwrap().components, [b"a".to_vec(), b"sub2".to_vec()]);
     p.apply(again.iter().map(|r| r.run(&dir)).collect(), &mut bud);
     assert_eq!(p.error(sub), None);
     assert_eq!(names(&p, sub), [b"fundo".to_vec()]);
+}
+
+#[test]
+fn observadores_para_o_adaptador_e_falha_ao_abrir() {
+    let t = TempDir::new("proj-observados");
+    fs::create_dir(t.path().join("a")).unwrap();
+    fs::create_dir(t.path().join("b")).unwrap();
+    let (_h, dir) = root_dir(t.path());
+    let mut bud = DescriptorBudget::new(10);
+    let mut p = Project::new(true, &mut bud);
+    sync(&mut p, &dir, &mut bud);
+    let a = p.expand(ROOT, b"a", &mut bud).unwrap();
+    let bb = p.expand(ROOT, b"b", &mut bud).unwrap();
+    assert_eq!(p.observed_folders(), [ROOT, a, bb]);
+    let ino = fs::metadata(t.path().join("a")).unwrap().ino();
+    assert_eq!(p.folder_file_id(a), Some(ino));
+    assert!(p.observation_failed(bb, &mut bud));
+    assert_eq!(p.observation(bb), Some(Observation::NotObserved));
+    assert_eq!(bud.in_use(), 2);
+    assert!(!p.observation_failed(bb, &mut bud), "não devolve duas vezes");
+    p.close(&mut bud);
+    assert_eq!(bud.in_use(), 0);
+}
+
+#[test]
+fn volume_indisponivel_nao_apaga_o_modelo() {
+    use orka_core::project::ListResult;
+    let t = TempDir::new("proj-volume");
+    fs::create_dir_all(t.path().join("a/b")).unwrap();
+    let (_h, dir) = root_dir(t.path());
+    let mut bud = DescriptorBudget::new(10);
+    let mut p = Project::new(true, &mut bud);
+    sync(&mut p, &dir, &mut bud);
+    let a = p.expand(ROOT, b"a", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    let bb = p.expand(a, b"b", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    // A listagem da raiz volta com "volume indisponível" (volume ejetado).
+    p.mark_dirty(ROOT);
+    let r = p.take_requests().remove(0);
+    let ch = p.apply(vec![ListResult { generation: r.generation, folder: ROOT, seq: r.seq, outcome: Err(ListError::VolumeUnavailable) }], &mut bud);
+    assert_eq!(ch.errors, vec![(ROOT, ListError::VolumeUnavailable)]);
+    assert!(ch.dropped.is_empty(), "nada sai do modelo");
+    assert_eq!(p.error(ROOT), Some(&ListError::VolumeUnavailable), "o erro diz que a listagem não é atual");
+    assert_eq!(names(&p, ROOT), [b"a".to_vec()], "a última listagem fica");
+    assert_eq!(p.child(a, b"b"), Some(bb), "as subpastas ficam");
+    assert_eq!(bud.in_use(), 3, "os observadores continuam contados");
+    // O volume volta: a listagem bem-sucedida tira o erro.
+    p.mark_dirty(ROOT);
+    sync(&mut p, &dir, &mut bud);
+    assert_eq!(p.error(ROOT), None);
+    p.close(&mut bud);
 }

@@ -78,6 +78,13 @@ pub mod pack {
 
 // ───────────── tipos da fronteira ─────────────
 
+/// Descritor da raiz emprestado ao adaptador (não deve ser fechado por ele).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RootWatchDescriptor {
+    pub fd: i32,
+    pub generation: u64,
+}
+
 /// Por que uma listagem falhou. "Volume indisponível" só quando o sistema informa.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ListFailureKind {
@@ -316,50 +323,63 @@ enum LastCheck {
     Unverifiable,
 }
 
-struct RootState {
-    handle: RootHandle,
+/// Estado visível da raiz: separado da trava da conferência, para que uma conferência
+/// presa num volume que não responde não trave listagens nem consultas.
+struct RootView {
     /// Pasta conferida na última conferência bem-sucedida (`O_EVTONLY`): base das
     /// listagens. Some em qualquer conferência que não encontre a raiz.
     verified: Option<OwnedFd>,
     last: LastCheck,
+    path: Vec<u8>,
+    watch: Option<RootWatchDescriptor>,
 }
 
 /// Raiz do projeto acompanhada pela identidade (A2).
 #[derive(uniffi::Object)]
 pub struct ProjectRoot {
-    inner: Mutex<RootState>,
+    /// Só a conferência usa (pode demorar num volume que não responde).
+    handle: Mutex<RootHandle>,
+    /// Listagens e consultas usam só esta, sempre por pouco tempo.
+    view: Mutex<RootView>,
 }
 
 impl ProjectRoot {
-    fn get(&self) -> MutexGuard<'_, RootState> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    fn view(&self) -> MutexGuard<'_, RootView> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn record(state: &mut RootState, check: RootCheck) -> RootStatus {
+    fn handle(&self) -> MutexGuard<'_, RootHandle> {
+        self.handle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn record(&self, handle: &RootHandle, check: RootCheck) -> RootStatus {
+        let mut v = self.view();
+        v.path = handle.path().to_vec();
+        v.watch = handle.watch_fd().map(|(fd, generation)| RootWatchDescriptor { fd, generation });
         match check {
             RootCheck::Found { path, moved, dir } => {
-                state.verified = Some(dir);
-                state.last = LastCheck::Found;
+                v.verified = Some(dir);
+                v.last = LastCheck::Found;
                 RootStatus::Found { path, moved }
             }
             RootCheck::Replaced { path } => {
-                state.verified = None;
-                state.last = LastCheck::Missing;
+                v.verified = None;
+                v.last = LastCheck::Missing;
                 RootStatus::Replaced { path }
             }
             RootCheck::NotFound { path } => {
-                state.verified = None;
-                state.last = LastCheck::Missing;
+                v.verified = None;
+                v.last = LastCheck::Missing;
                 RootStatus::NotFound { path }
             }
             RootCheck::VolumeGone => {
-                state.verified = None;
-                state.last = LastCheck::Gone;
+                v.verified = None;
+                v.last = LastCheck::Gone;
                 RootStatus::VolumeGone
             }
             RootCheck::Unverifiable { path, error } => {
-                state.verified = None;
-                state.last = LastCheck::Unverifiable;
+                v.verified = None;
+                v.last = LastCheck::Unverifiable;
                 RootStatus::Unverifiable { path, code: error.raw_os_error().unwrap_or(0) }
             }
         }
@@ -378,42 +398,53 @@ impl ProjectRoot {
             RootOpenError::PermissionDenied => RootOpenFailure::PermissionDenied,
             RootOpenError::Other(e) => RootOpenFailure::Other { code: e.raw_os_error().unwrap_or(0) },
         })?;
-        Ok(Arc::new(Self { inner: Mutex::new(RootState { handle, verified: None, last: LastCheck::Never }) }))
+        let watch = handle.watch_fd().map(|(fd, generation)| RootWatchDescriptor { fd, generation });
+        let view = RootView { verified: None, last: LastCheck::Never, path: handle.path().to_vec(), watch };
+        Ok(Arc::new(Self { handle: Mutex::new(handle), view: Mutex::new(view) }))
     }
 
     /// Conferência (na abertura, a cada aviso e periodicamente, fora da thread principal).
     pub fn check(&self) -> RootStatus {
-        let mut s = self.get();
-        let c = s.handle.check();
-        Self::record(&mut s, c)
+        let mut h = self.handle();
+        let c = h.check();
+        self.record(&h, c)
     }
 
     /// Readoção pelo último caminho conhecido, sempre com a conferência.
     pub fn reacquire(&self) -> RootStatus {
-        let mut s = self.get();
-        let c = s.handle.reacquire();
-        Self::record(&mut s, c)
+        let mut h = self.handle();
+        let c = h.reacquire();
+        self.record(&h, c)
     }
 
     /// `REVOKE` do adaptador: solta os descritores, para não atrasar a ejeção.
     pub fn volume_revoked(&self) {
-        let mut s = self.get();
-        s.handle.volume_revoked();
-        s.verified = None;
-        s.last = LastCheck::Gone;
+        let mut h = self.handle();
+        h.volume_revoked();
+        let mut v = self.view();
+        v.verified = None;
+        v.last = LastCheck::Gone;
+        v.watch = None;
     }
 
-    /// Último caminho conferido (rótulo; não prova identidade).
+    /// Descritor `O_EVTONLY` da raiz, emprestado ao adaptador de observação, e a geração
+    /// dele (muda quando o núcleo o troca ou solta). O adaptador nunca o fecha.
+    pub fn watch_descriptor(&self) -> Option<RootWatchDescriptor> {
+        self.view().watch
+    }
+
+    /// Último caminho conferido (rótulo; não prova identidade). Nunca espera uma
+    /// conferência em andamento.
     pub fn path(&self) -> Vec<u8> {
-        self.get().handle.path().to_vec()
+        self.view().path.clone()
     }
 
     /// Classificação de raiz ampla (D7), pela pasta conferida. `None` também quando a
     /// raiz ainda não foi conferida.
     pub fn broad_kind(&self, home: Vec<u8>) -> Option<BroadKind> {
-        let s = self.get();
-        let dir = s.verified.as_ref()?;
-        broad::classify(s.handle.path(), &home, dir).map(|r| match r {
+        let v = self.view();
+        let dir = v.verified.as_ref()?;
+        broad::classify(&v.path, &home, dir).map(|r| match r {
             broad::BroadReason::SystemRoot => BroadKind::SystemRoot,
             broad::BroadReason::Home => BroadKind::Home,
             broad::BroadReason::VolumeRoot => BroadKind::VolumeRoot,
@@ -421,9 +452,9 @@ impl ProjectRoot {
         })
     }
 
-    /// Executa um pedido de listagem, numa thread de fundo de quem chama. A trava da raiz
-    /// só é usada para copiar o descritor conferido: listagens rodam em paralelo e uma
-    /// chamada presa no sistema não trava a raiz.
+    /// Executa um pedido de listagem, numa thread de fundo de quem chama. Só a trava de
+    /// leitura é usada, para copiar o descritor conferido: listagens rodam em paralelo, e
+    /// nem uma chamada presa nem uma conferência presa travam as outras.
     pub fn list(&self, request: ProjectListRequest) -> Arc<ProjectListing> {
         let generation = Generation::from_raw(request.generation);
         let folder = FolderId::from_raw(request.folder);
@@ -440,8 +471,8 @@ impl ProjectRoot {
             Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some((&e).into()), result: Mutex::new(Some(result)) })
         };
         let dir = {
-            let s = self.get();
-            match (s.verified.as_ref(), s.last) {
+            let v = self.view();
+            match (v.verified.as_ref(), v.last) {
                 (Some(d), _) => d.try_clone(),
                 (None, LastCheck::Gone) => return as_error(ListError::VolumeUnavailable),
                 (None, LastCheck::Missing) => return as_error(ListError::NotFound),
@@ -450,7 +481,8 @@ impl ProjectRoot {
         };
         let dir = match dir {
             Ok(d) => d,
-            Err(e) => return failed(ListFailureKind::Io { code: e.raw_os_error().unwrap_or(0) }),
+            // Por exemplo, EMFILE: erro aplicável, para a pasta não ficar "verificando".
+            Err(e) => return as_error(ListError::Io(e.raw_os_error().unwrap_or(5))),
         };
         let result = ListRequest { generation, folder, seq: request.seq, components }.run(&dir);
         let failure = result.outcome.as_ref().err().map(ListFailureKind::from);
@@ -591,6 +623,22 @@ impl ProjectModel {
         let mut changes: ProjectChanges = p.apply(results, &mut self.budget.get()).into();
         changes.discarded += already;
         changes
+    }
+
+    /// Pastas com observador do orçamento (adaptador kqueue, P4).
+    pub fn observed_folders(&self) -> Vec<u32> {
+        self.get().observed_folders().into_iter().map(FolderId::raw).collect()
+    }
+
+    /// Identificador da pasta no sistema de arquivos (0 para a raiz).
+    pub fn folder_file_id(&self, id: u32) -> Option<u64> {
+        self.get().folder_file_id(folder(id))
+    }
+
+    /// O adaptador não conseguiu abrir o observador: a pasta fica "não observada".
+    pub fn observation_failed(&self, id: u32) -> bool {
+        let mut p = self.get();
+        p.observation_failed(folder(id), &mut self.budget.get())
     }
 
     pub fn child(&self, parent: u32, name: Vec<u8>) -> Option<u32> {
