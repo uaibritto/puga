@@ -796,8 +796,24 @@ final class ProjectSession {
 
     func state(_ folder: ProjectFolderID) -> ProjectFolderState? {
         guard let m = try? model() else { return nil }
-        let s = m.status(id: folder.raw)
-        return ProjectFolderState(known: s.known, listed: s.listed, expanded: s.expanded, verifying: s.verifying,
+        return Self.convert(m.status(id: folder.raw))
+    }
+
+    /// Estado de uma pasta, de qualquer fila (P5: a interface não espera a trava do modelo
+    /// na thread principal enquanto a fila de trabalho aplica listagens grandes, RB3).
+    nonisolated func stateOffMain(_ folder: ProjectFolderID) -> ProjectFolderState? {
+        guard !engine.isClosed, let m = engine.model else { return nil }
+        return Self.convert(m.status(id: folder.raw))
+    }
+
+    /// A árvore inteira espera releitura (depois de uma perda), de qualquer fila.
+    nonisolated var isVerifyingAllOffMain: Bool {
+        guard !engine.isClosed, let m = engine.model else { return false }
+        return m.isVerifyingAll()
+    }
+
+    private nonisolated static func convert(_ s: FolderStatus) -> ProjectFolderState {
+        ProjectFolderState(known: s.known, listed: s.listed, expanded: s.expanded, verifying: s.verifying,
                                   error: s.error.map(ProjectPacking.listError),
                                   observation: s.observation.map { o in
                                       switch o {

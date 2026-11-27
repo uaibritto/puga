@@ -264,6 +264,69 @@ final class ProjectSidebarController: NSViewController {
         return n.parent
     }
 
+    // MARK: Revelar o arquivo atual na árvore (seção 2, item 8)
+
+    /// Revelação em andamento: os componentes que faltam e a pasta cuja listagem se espera.
+    private struct Reveal {
+        var remaining: [Data]
+        var node: ProjectNode
+        weak var waiting: ProjectNode?
+        let done: ((ProjectNode?) -> Void)?
+    }
+    private var reveal: Reveal?
+
+    /// Revela o item de caminho `components` (relativo à raiz, em bytes): expande as pastas
+    /// do caminho, uma a uma, esperando a listagem de cada uma, e seleciona o item. Para
+    /// num erro de listagem ou num nome que não está na pasta (`done(nil)`). Numa pasta
+    /// ampla, as pastas do caminho são expandidas como qualquer expansão pedida pelo usuário.
+    func reveal(_ components: [Data], done: ((ProjectNode?) -> Void)? = nil) {
+        if let previous = reveal { reveal = nil; previous.done?(nil) }
+        guard !components.isEmpty, tree.isOpen, !tree.header.treeIsStale else { done?(nil); return }
+        reveal = Reveal(remaining: components, node: tree.root, waiting: nil, done: done)
+        continueReveal()
+    }
+
+    /// Revelação em andamento (testes).
+    var isRevealing: Bool { reveal != nil }
+
+    private func continueReveal() {
+        guard var r = reveal else { return }
+        while true {
+            let node = r.node
+            if node.state?.error != nil && !node.listed { return finishReveal(nil) }
+            guard node.listed else {
+                r.waiting = node // continua quando a listagem chegar
+                reveal = r
+                return
+            }
+            guard let name = r.remaining.first, let next = node.children.first(where: { $0.name == name }) else {
+                return finishReveal(nil)
+            }
+            r.remaining.removeFirst()
+            if next.isPugaHidden && !showsHiddenItems { toggleHiddenItems(nil) } // pedido explícito: mostra
+            if r.remaining.isEmpty { return finishReveal(next) }
+            guard next.isFolder else { return finishReveal(nil) }
+            if !outline.isItemExpanded(next) { outline.expandItem(next) }
+            guard next.expanded else { return finishReveal(nil) }
+            r.node = next
+            r.waiting = nil
+            reveal = r
+        }
+    }
+
+    private func finishReveal(_ node: ProjectNode?) {
+        let done = reveal?.done
+        reveal = nil
+        if let node {
+            let row = outline.row(forItem: node)
+            if row >= 0 {
+                outline.selectRowIndexes([row], byExtendingSelection: false)
+                outline.scrollRowToVisible(row)
+            }
+        }
+        done?(node)
+    }
+
     // MARK: Atualização com seleção, expansão e rolagem preservadas
 
     private func scrollAnchor() -> (AnyObject, CGFloat)? {
@@ -423,6 +486,7 @@ extension ProjectSidebarController: ProjectTreeObserver {
     func tree(_ tree: ProjectTree, childrenChanged node: ProjectNode, removed: IndexSet, inserted: IndexSet,
               oldHidden: [Int], reload: Bool) {
         guard isViewLoaded else { return }
+        defer { if reveal?.waiting === node { continueReveal() } }
         let isRoot = node === tree.root
         // Pasta não visível ou recolhida nesta barra lateral: só a linha dela.
         guard isRoot || outline.isItemExpanded(node) else {
@@ -465,13 +529,16 @@ extension ProjectSidebarController: ProjectTreeObserver {
 
     func tree(_ tree: ProjectTree, rowsChanged nodes: [ProjectNode]) {
         guard isViewLoaded else { return }
+        defer { if let w = reveal?.waiting, nodes.contains(where: { $0 === w }) { continueReveal() } }
         for n in nodes where n !== tree.root {
             let row = outline.row(forItem: n)
             guard row >= 0, let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? ProjectCellView else { continue }
             configure(cell, n)
         }
         // Linha de estado da pasta (placeholder), se visível.
-        for n in nodes {
+        // `row(forItem:)` percorre todas as linhas quando o item não está na árvore: só
+        // procura a linha de estado quando ela existe.
+        for n in nodes where tree.showsPlaceholder(n, showHidden: showsHiddenItems) {
             let row = outline.row(forItem: n.placeholder)
             if row >= 0, let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? ProjectCellView {
                 configure(cell, n.placeholder)

@@ -32,7 +32,7 @@ func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval
 func touch(_ path: String) { close(open(path, O_CREAT | O_WRONLY, 0o644)) }
 func touchBytes(_ dir: String, _ name: Data) {
     var p = Data(dir.utf8); p.append(UInt8(ascii: "/")); p.append(name); p.append(0)
-    p.withUnsafeBytes { close(open($0.bindMemory(to: CChar.self).baseAddress!, O_CREAT | O_WRONLY, 0o644)) }
+    _ = p.withUnsafeBytes { close(open($0.bindMemory(to: CChar.self).baseAddress!, O_CREAT | O_WRONLY, 0o644)) }
 }
 func openFDs() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0 }
 
@@ -159,6 +159,9 @@ for d in ["src/modulo", "docs", "Zeta", "alfa 10", "alfa 2", ".git/objects", "va
 for f in ["main.rs", "b.txt", "A.txt", "arquivo 10.md", "arquivo 2.md", ".DS_Store", ".env", "Ébano.txt", "zz.txt"] { touch(r1 + "/" + f) }
 for i in 0..<30 { touch(r1 + "/src/f\(i).rs") }
 touch(r1 + "/src/modulo/fundo.rs")
+try! fm.createDirectory(atPath: r1 + "/profundo/a/b/c", withIntermediateDirectories: true)
+touch(r1 + "/profundo/a/b/c/alvo.rs")
+touch(r1 + "/.git/HEAD")
 let nfc = Data("café-nfc.txt".precomposedStringWithCanonicalMapping.utf8)
 let nfd = Data("cafe\u{301}-nfd.txt".utf8)
 touchBytes(r1, nfc)
@@ -177,7 +180,7 @@ check(recents.first?.path == r1, "pasta entra nos recentes")
 check(sb1.outline.style == .sourceList, "estilo de lista lateral")
 
 let rootNames = rowTexts(sb1)
-var expected: [(String, Bool)] = [("src", true), ("docs", true), ("Zeta", true), ("alfa 10", true), ("alfa 2", true), ("vazia", true), ("fechada", true)]
+var expected: [(String, Bool)] = [("src", true), ("docs", true), ("Zeta", true), ("alfa 10", true), ("alfa 2", true), ("vazia", true), ("fechada", true), ("profundo", true)]
 for f in ["main.rs", "b.txt", "A.txt", "arquivo 10.md", "arquivo 2.md", ".env", "Ébano.txt", "zz.txt", "link-docs"] { expected.append((f, false)) }
 // NFC e NFD: dois itens distintos (RB4); a comparação do Finder os iguala, e o empate é pelos bytes.
 let order = finderOrder(expected)
@@ -394,6 +397,50 @@ check(child(sb1, t1.root, "src") === src && src.children.count > 0, "o modelo n�
 holdCheck = false
 check(waitUntil(3) { t1.header == .none && sb1.outline.alphaValue == 1 }, "a raiz responde: estado normal")
 t1.session.setRootCheckHookForTests(nil)
+
+// ═════ 6b. Revelar o arquivo atual na árvore (seção 2, item 8) ═════
+let revealMenu = viewMenu?.items.first { $0.action == #selector(DocumentWindowController.revealInProject(_:)) }
+check(revealMenu?.keyEquivalent == "j" && revealMenu?.keyEquivalentModifierMask == [.command, .shift], "menu Visualizar: \"Revelar na barra lateral\" com ⇧⌘J")
+let profundo = child(sb1, t1.root, "profundo")!
+check(!profundo.expanded, "pasta do caminho ainda recolhida")
+check(w1.open(url: URL(fileURLWithPath: r1 + "/profundo/a/b/c/alvo.rs")), "arquivo fundo aberto na aba do projeto")
+check(w1.projectComponents == ["profundo", "a", "b", "c", "alvo.rs"].map { Data($0.utf8) } && w1.validateMenuItem(revealMenu!),
+      "componentes do arquivo relativos à raiz, em bytes; menu habilitado")
+listingDelay = 0.4 // cada pasta do caminho demora: a revelação espera cada listagem
+let s1Split = w1.window?.contentViewController as? NSSplitViewController
+s1Split?.splitViewItems.first?.isCollapsed = true
+spin(0.1)
+w1.revealInProject(nil)
+check(waitUntil(6) { sb1.selectedNodes.first?.displayName == "alvo.rs" && !sb1.isRevealing }, "revelar: pastas do caminho expandidas uma a uma e o arquivo selecionado")
+listingDelay = 0
+let alvo = sb1.selectedNodes.first
+check(s1Split?.splitViewItems.first?.isCollapsed == false, "a barra lateral oculta volta a aparecer")
+check(["profundo", "a", "b", "c"].allSatisfy { n in
+    var node: ProjectNode? = alvo?.parent
+    while let x = node, x.displayName != n { node = x.parent }
+    return node?.expanded == true && sb1.outline.isItemExpanded(node!)
+}, "cada pasta do caminho expandida no modelo e na árvore")
+w1.window?.displayIfNeeded()
+check(alvo.map { sb1.outline.rows(in: sb1.outline.visibleRect).contains(sb1.outline.row(forItem: $0)) } == true, "a linha do arquivo fica visível")
+// Arquivo dentro de um item ocultado pelo Puga: o pedido explícito mostra os ocultados.
+check(w1.open(url: URL(fileURLWithPath: r1 + "/.git/HEAD")), "arquivo dentro de .git aberto")
+var revealed: ProjectNode?? = .none
+sb1.reveal(w1.projectComponents!) { revealed = .some($0) }
+check(waitUntil(3) { revealed != nil } && revealed??.displayName == "HEAD" && sb1.showsHiddenItems, "dentro de .git: os itens ocultados passam a aparecer e o arquivo é revelado")
+w1.toggleHiddenItems(nil)
+// Caminho que não existe na árvore: para sem selecionar nada.
+revealed = .none
+sb1.reveal([Data("nao-existe".utf8), Data("x.rs".utf8)]) { revealed = .some($0) }
+check(waitUntil(2) { revealed != nil } && revealed! == nil && !sb1.isRevealing, "nome que não está na pasta: a revelação para sem erro")
+// Pasta sem permissão no caminho: para no erro, sem laço.
+revealed = .none
+sb1.reveal([Data("fechada".utf8), Data("x.rs".utf8)]) { revealed = .some($0) }
+check(waitUntil(3) { revealed != nil } && revealed! == nil, "pasta sem permissão no caminho: a revelação para")
+// Documento solto: sem projeto, nada a revelar.
+let looseReveal = delegate.open(url: URL(fileURLWithPath: base + "/solto.txt"))!
+check(looseReveal.projectComponents == nil && !looseReveal.validateMenuItem(revealMenu!), "documento fora de projeto: menu desabilitado")
+looseReveal.window?.close()
+spin(0.05)
 
 // Fecha o primeiro projeto (todas as abas): encerrado, sem receber mais nada.
 for wc in delegate.controllers where wc.project === w1.project { wc.window?.close() }

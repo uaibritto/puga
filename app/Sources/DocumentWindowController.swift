@@ -549,6 +549,30 @@ extension DocumentWindowController {
 
     @objc func refreshProjectFolder(_ sender: Any?) { sidebar?.refreshSelectedFolder(sender) }
 
+    /// Componentes do arquivo aberto relativos à raiz do projeto (bytes), ou nil se ele
+    /// está fora do projeto. O caminho do documento é o real; a raiz, o último conferido.
+    var projectComponents: [Data]? {
+        guard let project, let path = filePath else { return nil }
+        var root = project.tree.session.rootPath
+        if root.last != UInt8(ascii: "/") { root.append(UInt8(ascii: "/")) }
+        let p = Data(path.utf8)
+        guard p.count > root.count, p.starts(with: root) else { return nil }
+        return p.dropFirst(root.count).split(separator: UInt8(ascii: "/")).map { Data($0) }
+    }
+
+    /// "Revelar na barra lateral" (⇧⌘J): mostra a barra lateral, expande o caminho e
+    /// seleciona o arquivo atual.
+    @objc func revealInProject(_ sender: Any?) {
+        guard let sidebar, let components = projectComponents else { return }
+        if let split = window?.contentViewController as? NSSplitViewController, let item = split.splitViewItems.first, item.isCollapsed {
+            item.isCollapsed = false
+        }
+        sidebar.reveal(components) { [weak self] node in
+            guard node != nil, let self else { return }
+            self.window?.makeFirstResponder(sidebar.outline)
+        }
+    }
+
     @objc func toggleSidebar(_ sender: Any?) {
         (window?.contentViewController as? NSSplitViewController)?.toggleSidebar(sender)
     }
@@ -573,6 +597,7 @@ extension DocumentWindowController: NSMenuItemValidation {
         case #selector(toggleHiddenItems(_:)), #selector(refreshProjectFolder(_:)):
             sidebar?.validateMenuItem(item) ?? false
         case #selector(toggleSidebar(_:)): sidebar != nil
+        case #selector(revealInProject(_:)): sidebar != nil && projectComponents != nil && project?.tree.isOpen == true
         default: true
         }
     }

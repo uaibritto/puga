@@ -207,6 +207,11 @@ enum ProjectSortOutput: @unchecked Sendable {
     /// Mudança pequena sobre a lista anterior: atualizações no lugar (índices antigos),
     /// remoções (índices antigos, crescentes) e inserções (índice no momento, em ordem).
     case ops(updated: [(Int, ProjectSortKey)], removed: [Int], inserted: [(Int, ProjectSortKey)], renamed: [ProjectRename])
+    /// Mudança grande sobre uma lista anterior: a pasta foi reordenada inteira e comparada
+    /// com a ordem anterior, em segundo plano. Atualizações no lugar (índices antigos),
+    /// posições que saíram (antigas) e nós novos nas posições finais, crescentes. Assim a
+    /// interface insere e remove linhas em vez de recarregar a pasta inteira (RB3).
+    case diff(updated: [(Int, ProjectSortKey)], removed: IndexSet, inserted: [(Int, ProjectNode)], renamed: [ProjectRename])
     /// A pasta não está mais listada no núcleo.
     case gone
 }
@@ -217,7 +222,8 @@ final class ProjectSorter: @unchecked Sendable {
     let queue = DispatchQueue(label: "dev.orka.projeto.ordem", qos: .userInitiated)
     /// Só tocado na fila.
     private var bases: [UInt32: (epoch: UInt64, keys: [ProjectSortKey])] = [:]
-    /// Mudança maior que isto vira ordenação inteira.
+    /// Mudança maior que isto é reordenada inteira e comparada com a ordem anterior
+    /// (`diff`), em segundo plano: a thread principal recebe as posições prontas.
     static let incrementalLimit = 256
 
     func forget(_ folder: UInt32) { queue.async { self.bases[folder] = nil } }
@@ -237,17 +243,49 @@ final class ProjectSorter: @unchecked Sendable {
                 return
             }
             let keys = ProjectSortKey.sorted(entries.map(ProjectSortKey.init))
+            if let base = bases[folder], base.epoch == epoch, !base.keys.isEmpty,
+               let out = Self.diff(base.keys, keys, parent: parent, renamed: change?.renamed ?? []) {
+                bases[folder] = (epoch, keys)
+                done(out)
+                return
+            }
             bases[folder] = (epoch, keys)
             let nodes = keys.map { ProjectNode(name: $0.name, kind: $0.kind, fileID: $0.fileID, parent: parent) }
             done(.full(nodes))
         }
     }
 
+    /// Compara duas listas na mesma ordem, intercalando-as (a comparação desempata pelos
+    /// bytes, então "igual" é o mesmo nome no mesmo grupo). `nil` se quase tudo mudou (aí a
+    /// pasta é recarregada inteira).
+    static func diff(_ old: [ProjectSortKey], _ new: [ProjectSortKey], parent: ProjectNode, renamed: [ProjectRename]) -> ProjectSortOutput? {
+        var updated: [(Int, ProjectSortKey)] = []
+        var removed = IndexSet()
+        var inserted: [(Int, ProjectNode)] = []
+        var i = 0, j = 0
+        while i < old.count || j < new.count {
+            let c: ComparisonResult = i == old.count ? .orderedDescending : j == new.count ? .orderedAscending : old[i].finderCompare(new[j])
+            switch c {
+            case .orderedSame:
+                if old[i].fileID != new[j].fileID || old[i].kind != new[j].kind { updated.append((i, new[j])) }
+                i += 1; j += 1
+            case .orderedAscending:
+                removed.insert(i); i += 1
+            case .orderedDescending:
+                let k = new[j]
+                inserted.append((j, ProjectNode(name: k.name, kind: k.kind, fileID: k.fileID, parent: parent)))
+                j += 1
+            }
+        }
+        guard removed.count < old.count else { return nil }
+        return .diff(updated: updated, removed: removed, inserted: inserted, renamed: renamed)
+    }
+
     /// Aplica a mudança por busca binária. `nil` se for grande ou se o resultado não bater
     /// com a listagem (aí a pasta é ordenada inteira).
     private func incremental(_ base: [ProjectSortKey], entries: [ProjectEntry], change: ProjectFolderChange) -> (keys: [ProjectSortKey], output: ProjectSortOutput)? {
         let size = change.created.count + change.removed.count + change.renamed.count * 2 + change.replaced.count
-        guard size <= max(Self.incrementalLimit, base.count / 8) else { return nil }
+        guard size <= Self.incrementalLimit else { return nil }
         var removedNames = Set(change.removed)
         var insertNames = change.created
         for r in change.renamed {
@@ -591,8 +629,7 @@ final class ProjectTree {
         for id in c.dropped { drop(id) }
         var touched = Set(c.folders.map(\.folder.raw))
         touched.formUnion(c.errors.keys.map(\.raw))
-        for raw in touched { if let n = folderNodes[raw] { refreshStatus(n) } }
-        updateVerifyingAll()
+        requestStates(touched.compactMap { folderNodes[$0] }, all: true)
     }
 
     private func enqueueSort(_ node: ProjectNode, change: ProjectFolderChange?) {
@@ -714,9 +751,57 @@ final class ProjectTree {
             }
             inserted = IndexSet(finals)
             node.setChildren(kids)
+        case .diff(let updated, let removedSet, let insertedNodes, let renamed):
+            incrementalUpdates += 1
+            let kids = node.children
+            for (i, key) in updated {
+                kids[i].renamed(to: key)
+                updatedRows.append(kids[i])
+            }
+            // Nós a preservar entre os que saíram: pastas no modelo e a seleção (uma pasta
+            // renomeada volta como o mesmo nó).
+            let selected = Set(retained.values.joined().map(ObjectIdentifier.init))
+            var goneByName: [Data: ProjectNode] = [:]
+            var goneFolders: [UInt64: ProjectNode] = [:]
+            var remaining: [ProjectNode] = []
+            remaining.reserveCapacity(kids.count - removedSet.count)
+            for (i, n) in kids.enumerated() {
+                if removedSet.contains(i) {
+                    if n.folder != nil || selected.contains(ObjectIdentifier(n)) {
+                        goneByName[n.name] = n
+                        if n.folder != nil { goneFolders[n.fileID] = n }
+                    }
+                } else {
+                    remaining.append(n)
+                }
+            }
+            var from: [Data: Data] = [:]
+            for r in renamed { from[r.to] = r.from }
+            var result: [ProjectNode] = []
+            result.reserveCapacity(remaining.count + insertedNodes.count)
+            var r = 0
+            for (final, fresh) in insertedNodes {
+                while result.count < final { result.append(remaining[r]); r += 1 }
+                var n = fresh
+                if !goneByName.isEmpty {
+                    let byRename = from[fresh.name].flatMap { goneByName.removeValue(forKey: $0) }
+                    let byID = fresh.isFolder ? goneFolders[fresh.fileID].flatMap { goneByName.removeValue(forKey: $0.name) } : nil
+                    if let reused = byRename ?? byID, reused.isFolder == fresh.isFolder {
+                        reused.adopt(fresh)
+                        n = reused
+                    }
+                }
+                result.append(n)
+            }
+            result.append(contentsOf: remaining[r...])
+            removed = removedSet
+            inserted = IndexSet(insertedNodes.map(\.0))
+            node.setChildren(result)
+            node.listed = true
         }
         appliedUpdates += 1
-        refreshStatus(node, notify: false)
+        applyState(node, node.state, notify: false) // estado conhecido agora; o atual chega em seguida
+        refreshStatus(node)
         let placeholderChanged = oldPlaceholderShown != showsPlaceholder(node, showHidden: true)
             || oldPlaceholderVisible != showsPlaceholder(node, showHidden: false)
         each { $0.tree(self, childrenChanged: node, removed: removed, inserted: inserted, oldHidden: oldHidden, reload: reload || placeholderChanged) }
@@ -755,8 +840,8 @@ final class ProjectTree {
         scheduleStatus(after: ProjectExplorerTiming.verifying)
     }
 
-    private func updateVerifyingAll() {
-        if session.isVerifyingAll {
+    private func updateVerifyingAll(_ verifyingAll: Bool) {
+        if verifyingAll {
             if verifyingAllSince == nil { verifyingAllSince = now }
         } else {
             verifyingAllSince = nil
@@ -767,16 +852,62 @@ final class ProjectTree {
     private var isOpenFailed: Bool { if case .openFailed = header { true } else { false } }
 
     private func updateAllStates() {
-        for n in folderNodes.values where n.expanded || n.state?.verifying == true { refreshStatus(n) }
-        updateVerifyingAll()
+        requestStates(folderNodes.values.filter { $0.expanded || $0.state?.verifying == true }, all: true)
     }
 
-    /// Consulta o núcleo e recalcula o estado da linha; avisa as barras laterais se mudou.
-    private func refreshStatus(_ node: ProjectNode, notify: Bool = true) {
+    // Consultas de estado fora da thread principal (RB3): a consulta ao núcleo espera a
+    // trava do modelo, que a fila de trabalho segura enquanto aplica listagens grandes.
+    // Os pedidos são agrupados; o resultado volta à thread principal.
+    private let stateQueue = DispatchQueue(label: "dev.orka.projeto.estados", qos: .userInitiated)
+    private var pendingStates: [ObjectIdentifier: ProjectNode] = [:]
+    private var pendingVerifyingAll = false
+    private var stateFetchInFlight = false
+    /// Consultas de estado feitas (testes).
+    private(set) var stateFetches = 0
+
+    /// Pede o estado da pasta ao núcleo (fora da thread principal) e recalcula a linha.
+    private func refreshStatus(_ node: ProjectNode) { requestStates([node], all: false) }
+
+    private func requestStates(_ nodes: [ProjectNode], all: Bool) {
+        guard !isClosed else { return }
+        for n in nodes { pendingStates[ObjectIdentifier(n)] = n }
+        if all { pendingVerifyingAll = true }
+        if !stateFetchInFlight { startStateFetch() }
+    }
+
+    private func startStateFetch() {
+        let nodes = Array(pendingStates.values)
+        let all = pendingVerifyingAll
+        pendingStates.removeAll()
+        pendingVerifyingAll = false
+        guard !nodes.isEmpty || all else { return }
+        stateFetchInFlight = true
+        stateFetches += 1
+        let ids = nodes.map(\.folder)
+        let session = self.session
+        stateQueue.async { [weak self] in
+            let states = ids.map { $0.flatMap { session.stateOffMain($0) } }
+            let verifyingAll: Bool? = all ? session.isVerifyingAllOffMain : nil
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.statesArrived(nodes, ids, states, verifyingAll) }
+            }
+        }
+    }
+
+    private func statesArrived(_ nodes: [ProjectNode], _ ids: [ProjectFolderID?], _ states: [ProjectFolderState?], _ verifyingAll: Bool?) {
+        stateFetchInFlight = false
+        guard !isClosed else { return }
+        for (i, n) in nodes.enumerated() where n.folder == ids[i] { applyState(n, states[i]) }
+        if let verifyingAll { updateVerifyingAll(verifyingAll) }
+        if !pendingStates.isEmpty || pendingVerifyingAll { startStateFetch() }
+    }
+
+    /// Recalcula a linha com o estado recebido; avisa as barras laterais se mudou.
+    private func applyState(_ node: ProjectNode, _ fetched: ProjectFolderState?, notify: Bool = true) {
         let oldStatus = node.status
         let oldShown = showsPlaceholder(node, showHidden: true)
         let oldVisible = showsPlaceholder(node, showHidden: false)
-        if let f = node.folder, let st = session.state(f) {
+        if node.folder != nil, let st = fetched {
             node.state = st
             if st.verifying {
                 if node.verifyingSince == nil { node.verifyingSince = now }

@@ -446,6 +446,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hiddenItem = viewMenu.addItem(withTitle: "Mostrar itens ocultados pelo Puga", action: #selector(DocumentWindowController.toggleHiddenItems(_:)), keyEquivalent: ".")
         hiddenItem.keyEquivalentModifierMask = [.command, .shift]
         viewMenu.addItem(withTitle: "Atualizar pasta", action: #selector(DocumentWindowController.refreshProjectFolder(_:)), keyEquivalent: "")
+        // Seção 2, item 8: revelar o arquivo atual na árvore (⇧⌘J, como no Xcode).
+        let revealItem = viewMenu.addItem(withTitle: "Revelar na barra lateral", action: #selector(DocumentWindowController.revealInProject(_:)), keyEquivalent: "j")
+        revealItem.keyEquivalentModifierMask = [.command, .shift]
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 
