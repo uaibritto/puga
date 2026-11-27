@@ -240,6 +240,13 @@ private final class ProjectEngine: @unchecked Sendable {
     private var rootPathCache = Data()
     var deliverChanges: (@Sendable (ProjectChangeSet) -> Void)?
     var deliverRoot: (@Sendable (ProjectRootState) -> Void)?
+    /// A conferência da raiz passou do limiar do "verificando" sem terminar (P5, C4).
+    var deliverCheckSlow: (@Sendable () -> Void)?
+    /// Limiar do "verificando" (ADR 0006, seção 7, item 7).
+    static let verifyingThreshold = 0.3
+    /// Pastas passaram a esperar releitura (P5: a interface arma o limiar de 300 ms do
+    /// "verificando"). Chamado no máximo uma vez por rodada agendada.
+    var deliverActivity: (@Sendable () -> Void)?
     // Ritmo das releituras vindas de avisos.
     private var pumpScheduled = false
     private var lastPump = 0.0
@@ -251,6 +258,8 @@ private final class ProjectEngine: @unchecked Sendable {
     private var notRespondingReported = false
     /// Gancho de teste: roda na fila da conferência, antes dela (simula volume sem resposta).
     var checkHookForTests: (@Sendable () -> Void)?
+    /// Roda antes de cada listagem (testes: listagem demorada, P5).
+    var listingHookForTests: (@Sendable () -> Void)?
     // Adaptadores (só na fila de trabalho).
     private var fsevents: ProjectFSEventsWatcher?
     private var folderWatchers: [UInt32: ProjectFolderWatcher] = [:]
@@ -307,6 +316,7 @@ private final class ProjectEngine: @unchecked Sendable {
             return max(0, lastPump + interval - ProcessInfo.processInfo.systemUptime)
         }
         guard let delay else { return }
+        if !immediate { deliverActivity?() }
         work.asyncAfter(deadline: .now() + delay) { [self] in
             if !immediate { lock.withLock { pumpScheduled = false } }
             pumpNow()
@@ -321,9 +331,13 @@ private final class ProjectEngine: @unchecked Sendable {
             return true
         }
         guard go, let model, let root else { return }
-        for request in model.takeRequests() {
+        let requests = model.takeRequests()
+        if !requests.isEmpty { deliverActivity?() }
+        let listingHook = listingHookForTests
+        for request in requests {
             lock.withLock { queued += 1 }
             listings.addOperation { [self] in
+                listingHook?()
                 lock.withLock {
                     queued -= 1
                     inFlight += 1
@@ -433,6 +447,11 @@ private final class ProjectEngine: @unchecked Sendable {
             return true
         }
         guard start, let root else { return false }
+        let number = counters.checks
+        work.asyncAfter(deadline: .now() + Self.verifyingThreshold) { [self] in
+            let slow = lock.withLock { !closed && checkPending && checksRun == number }
+            if slow { deliverCheckSlow?() }
+        }
         let hook = checkHookForTests
         checks.async { [self] in
             hook?()
@@ -638,6 +657,11 @@ final class ProjectSession {
     var onChange: ((ProjectChangeSet) -> Void)?
     /// Resultado de uma conferência da raiz (na thread principal).
     var onRootState: ((ProjectRootState) -> Void)?
+    /// Uma conferência da raiz passou de 300 ms sem terminar (na thread principal; P5:
+    /// "Verificando…", C4). O próximo `onRootState` encerra esse estado.
+    var onRootCheckSlow: (() -> Void)?
+    /// Há releituras a caminho (na thread principal; P5: limiar do "verificando").
+    var onActivity: (() -> Void)?
 
     /// Cria a sessão e abre a raiz em segundo plano. `rootPath` é o caminho canônico em
     /// bytes; `home` é a pasta do usuário (para reconhecer raízes amplas). O limite de
@@ -652,6 +676,12 @@ final class ProjectSession {
         }
         engine.deliverRoot = { [weak self] state in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.rootChecked(state) } }
+        }
+        engine.deliverCheckSlow = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let self, !self.isClosed { self.onRootCheckSlow?() } } }
+        }
+        engine.deliverActivity = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let self, !self.isClosed { self.onActivity?() } } }
         }
         engine.checks.async { [weak self] in
             let outcome: Result<ProjectBroadKind?, ProjectOpenError>
@@ -779,6 +809,23 @@ final class ProjectSession {
                                   entryCount: Int(s.entryCount))
     }
 
+    /// Entradas de uma pasta, de qualquer fila (P5: a ordem do Finder é calculada fora da
+    /// thread principal, T2). `nil` se a pasta não está listada ou o projeto encerrou.
+    nonisolated func entriesOffMain(_ folder: ProjectFolderID) -> [ProjectEntry]? {
+        guard !engine.isClosed, let m = engine.model, let packed = m.entries(id: folder.raw) else { return nil }
+        return ProjectPacking.entries(packed)
+    }
+
+    /// Último caminho conferido da raiz, em bytes (rótulo e base para abrir arquivos; não
+    /// prova identidade).
+    var rootPath: Data { engine.rootPath }
+
+    /// Caminho de uma pasta conhecida, relativo à raiz (componentes em bytes).
+    func components(_ folder: ProjectFolderID) -> [Data]? {
+        guard let m = try? model(), let packed = m.components(id: folder.raw) else { return nil }
+        return ProjectPacking.names(packed)
+    }
+
     func child(_ parent: ProjectFolderID, name: Data) -> ProjectFolderID? {
         (try? model())?.child(parent: parent.raw, name: name).map(ProjectFolderID.init(raw:))
     }
@@ -850,6 +897,8 @@ final class ProjectSession {
     nonisolated func injectFSEventsForTests(_ batch: [ProjectFSEvent]) { engine.events.async { [engine] in engine.handleFSEvents(batch) } }
     /// Gancho que roda antes de cada conferência da raiz (testes: volume sem resposta).
     nonisolated func setRootCheckHookForTests(_ hook: (@Sendable () -> Void)?) { engine.checkHookForTests = hook }
+    /// Gancho que roda antes de cada listagem (testes: listagem demorada).
+    nonisolated func setListingHookForTests(_ hook: (@Sendable () -> Void)?) { engine.listingHookForTests = hook }
     /// Espera a fila de trabalho esvaziar (testes): não usar na interface.
     nonisolated func drainWorkQueueForTests() { engine.work.sync {} }
 }

@@ -58,7 +58,14 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         return s
     }
 
-    init() {
+    /// Projeto desta janela-aba (bloco 8, P5); nil para documentos fora de projeto, que
+    /// se comportam como antes.
+    let project: ProjectController?
+    /// Barra lateral do projeto (uma por janela-aba, D1).
+    private(set) var sidebar: ProjectSidebarController?
+
+    init(project: ProjectController? = nil) {
+        self.project = project
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -69,7 +76,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         // Abas nativas: as janelas de documento do Puga se agrupam entre si (a
         // preferência do sistema decide se novas janelas abrem como abas).
-        window.tabbingIdentifier = "dev.orka.document"
+        // Projeto: as abas dele se agrupam só entre si (D1, critério 8).
+        window.tabbingIdentifier = project?.tabbingIdentifier ?? "dev.orka.document"
         window.minSize = NSSize(width: 420, height: 240)
         super.init(window: window)
         window.delegate = self
@@ -406,7 +414,11 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
             bar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             bar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
-        window?.contentView = content
+        if let project {
+            installSidebar(project, editor: content)
+        } else {
+            window?.contentView = content
+        }
         // Arquivos arrastados para a janela abrem em janelas (ou abas) próprias.
         textView.registerForDraggedTypes([.fileURL])
     }
@@ -416,8 +428,42 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     private let findHost = NSView()
     private lazy var findCollapsed = findHost.heightAnchor.constraint(equalToConstant: 0)
 
+    /// Janela de projeto: barra lateral nativa ao lado do editor (`NSSplitViewController`).
+    private func installSidebar(_ project: ProjectController, editor content: NSView) {
+        guard let window else { return }
+        let frame = window.frame
+        let side = ProjectSidebarController(tree: project.tree)
+        side.openFile = { [weak self] node in
+            guard let self else { return }
+            (NSApp.delegate as? AppDelegate)?.openFromProject(node, in: self)
+        }
+        sidebar = side
+        let split = NSSplitViewController()
+        let sideItem = NSSplitViewItem(sidebarWithViewController: side)
+        sideItem.minimumThickness = 160
+        sideItem.maximumThickness = 520
+        sideItem.canCollapse = true
+        let editor = NSViewController()
+        editor.view = content
+        split.addSplitViewItem(sideItem)
+        split.addSplitViewItem(NSSplitViewItem(viewController: editor))
+        window.contentViewController = split
+        window.setFrame(frame, display: false)
+        split.splitView.setPosition(240, ofDividerAt: 0)
+        window.title = project.tree.rootName
+        infoLabel.stringValue = "Projeto: escolha um arquivo na barra lateral."
+    }
+
+    /// Título da janela de projeto sem documento, e subtítulo com o projeto.
+    func refreshProjectTitle() {
+        guard let project else { return }
+        if editorDocument == nil { window?.title = project.tree.rootName }
+        window?.subtitle = editorDocument == nil ? "" : project.tree.rootName
+    }
+
     private func display(_ info: DocumentInfo) {
         saveButton.isEnabled = true
+        defer { refreshProjectTitle() }
         if editorDocument?.isUntitled == true {
             window?.title = untitledName ?? "Sem título"
             window?.representedURL = nil
@@ -481,6 +527,7 @@ extension DocumentWindowController {
     }
 
     func windowWillClose(_ notification: Notification) {
+        sidebar?.detach()
         watcher?.stop()
         watcher = nil
         // A janela só fecha depois de salvar ou descartar (perguntado antes). Se ainda
@@ -488,6 +535,22 @@ extension DocumentWindowController {
         // atualizada em vez de apagada: nunca se perde texto não salvo em silêncio.
         if hasUnsavedChanges { recovery?.flush() } else { recovery?.discard() }
         onClose?()
+    }
+
+    // MARK: Projeto (bloco 8, P5)
+
+    @objc func closeProject(_ sender: Any?) {
+        guard let project else { return }
+        (NSApp.delegate as? AppDelegate)?.closeProject(project)
+    }
+
+    /// D4: "Mostrar itens ocultados pelo Puga" (por janela, sem persistir).
+    @objc func toggleHiddenItems(_ sender: Any?) { sidebar?.toggleHiddenItems(sender) }
+
+    @objc func refreshProjectFolder(_ sender: Any?) { sidebar?.refreshSelectedFolder(sender) }
+
+    @objc func toggleSidebar(_ sender: Any?) {
+        (window?.contentViewController as? NSSplitViewController)?.toggleSidebar(sender)
     }
 
     /// Botão "+" da barra de abas nativa: documento novo como aba desta janela.
@@ -505,6 +568,11 @@ extension DocumentWindowController: NSMenuItemValidation {
         case #selector(goToLine(_:)): hasDocument
         // Bloco 7: só com destaque de sintaxe (arquivos .rs).
         case #selector(showDocumentSymbols(_:)): hasDocument && textView.viewport.syntax != nil
+        // Bloco 8, P5: projeto.
+        case #selector(closeProject(_:)): project != nil
+        case #selector(toggleHiddenItems(_:)), #selector(refreshProjectFolder(_:)):
+            sidebar?.validateMenuItem(item) ?? false
+        case #selector(toggleSidebar(_:)): sidebar != nil
         default: true
         }
     }

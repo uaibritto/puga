@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chooseFiles: (@escaping @MainActor ([URL]) -> Void) -> Void = { done in
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true // bloco 8: uma pasta abre como projeto
         panel.allowsMultipleSelection = true
         panel.begin { response in
             MainActor.assumeIsolated { done(response == .OK ? panel.urls : []) }
@@ -36,6 +36,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     let recentMenu = NSMenu(title: "Abrir recente")
+
+    // MARK: Projetos (bloco 8, P5)
+
+    /// Projetos abertos.
+    private(set) var projects: [ProjectController] = []
+    /// Parâmetros de observação e de listagem dos projetos (injetáveis nos testes).
+    /// Valores provisórios: ver `ProjectExplorerProvisional`.
+    var projectObservation: ProjectObservationSettings? = ProjectExplorerProvisional.observation
+    var projectMaxConcurrentListings = ProjectExplorerProvisional.maxConcurrentListings
+    /// Orçamento de descritores do app inteiro (seção 6.2), criado no primeiro projeto.
+    lazy var projectBudget = ProjectDescriptorBudget(reserve: ProjectExplorerProvisional.descriptorReserve)
 
     /// Pasta das cópias de recuperação (injetável nos testes, antes do lançamento).
     var recoveryDirectory = RecoveryStore.defaultDirectory
@@ -146,9 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Documentos
 
     /// Janela nova para `doc` (em cascata a partir da janela da frente).
-    private func makeController(recoveryID: String? = nil) -> DocumentWindowController {
+    private func makeController(recoveryID: String? = nil, project: ProjectController? = nil) -> DocumentWindowController {
         let previous = NSApp.keyWindow ?? controllers.last?.window
-        let wc = DocumentWindowController()
+        let wc = DocumentWindowController(project: project)
         if let store = recoveryStore {
             let tracker = RecoveryTracker(id: recoveryID ?? UUID().uuidString, store: store)
             tracker.idleDelay = recoveryDelays.idle
@@ -161,6 +172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wc.onClose = { [weak self, weak wc] in
             guard let self, let wc else { return }
             self.controllers.removeAll { $0 === wc }
+            // Fechar a última aba do projeto o encerra (D7, T5).
+            if let project = wc.project, !self.controllers.contains(where: { $0.project === project }) {
+                self.finishProject(project)
+            }
         }
         wc.onSavedAs = { [weak self] url in self?.noteRecent(url) }
         controllers.append(wc)
@@ -191,7 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult
     func newTab(in parent: DocumentWindowController) -> DocumentWindowController {
         let name = nextUntitledName()
-        let wc = makeController()
+        let wc = makeController(project: parent.project)
         wc.loadUntitled(name: name)
         if let parentWindow = parent.window, let window = wc.window {
             parentWindow.addTabbedWindow(window, ordered: .above)
@@ -219,6 +234,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Uma falha não cria janela vazia.
     @discardableResult
     func open(url: URL) -> DocumentWindowController? {
+        // Bloco 8: uma pasta abre como projeto.
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            return openProject(url: url)
+        }
         let path = Self.realPath(url)
         if let existing = controllers.first(where: { $0.filePath == path }) {
             existing.window?.makeKeyAndOrderFront(nil)
@@ -239,12 +259,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
         // Uma janela "Sem título" intocada na frente é reaproveitada.
+        // Uma aba de projeto não recebe arquivos de fora do projeto (abrem como hoje).
         let front = controllers.first { $0.window?.isKeyWindow == true } ?? controllers.last
-        let wc = (front?.isPristine == true ? front : nil) ?? makeController()
+        let wc = (front?.isPristine == true && front?.project == nil ? front : nil) ?? makeController()
         wc.load(doc)
         wc.window?.makeKeyAndOrderFront(nil)
         noteRecent(URL(fileURLWithPath: doc.info.path))
         return wc
+    }
+
+    // MARK: Projetos
+
+    /// Caminho canônico em bytes (links resolvidos), sem passar por `String`.
+    static func canonicalBytes(_ url: URL) -> Data? {
+        url.withUnsafeFileSystemRepresentation { fsr -> Data? in
+            guard let fsr, let real = realpath(fsr, nil) else { return nil }
+            defer { free(real) }
+            return Data(bytes: real, count: strlen(real))
+        }
+    }
+
+    /// Abre a pasta como projeto numa janela própria, com a barra lateral. Uma pasta já
+    /// aberta traz a janela dela para a frente.
+    @discardableResult
+    func openProject(url: URL) -> DocumentWindowController? {
+        guard let root = Self.canonicalBytes(url) else {
+            let a = NSAlert()
+            a.messageText = "Não foi possível abrir “\(url.lastPathComponent)”."
+            a.informativeText = "A pasta não existe ou não pôde ser lida."
+            presentAlert(a)
+            return nil
+        }
+        if let existing = projects.first(where: { $0.rootPath == root }),
+           let wc = controllers.first(where: { $0.project === existing && $0.window?.isKeyWindow == true })
+               ?? controllers.first(where: { $0.project === existing }) {
+            wc.window?.makeKeyAndOrderFront(nil)
+            return wc
+        }
+        let home = NSHomeDirectory().withCString { Data(bytes: $0, count: strlen($0)) }
+        let session = ProjectSession(rootPath: root, home: home, budget: projectBudget,
+                                     maxConcurrentListings: projectMaxConcurrentListings, observation: projectObservation)
+        let project = ProjectController(rootPath: root, tree: ProjectTree(session: session))
+        projects.append(project)
+        let wc = makeController(project: project)
+        wc.window?.makeKeyAndOrderFront(nil)
+        noteRecent(url)
+        return wc
+    }
+
+    /// Clique num arquivo do projeto: abre como aba do projeto; já aberto, traz a aba dele
+    /// para a frente (seção 2, item 6). O caminho é montado em bytes.
+    @discardableResult
+    func openFromProject(_ node: ProjectNode, in source: DocumentWindowController) -> DocumentWindowController? {
+        guard let project = source.project, !node.isFolder else { return nil }
+        let url = project.tree.url(of: node)
+        let path = Self.realPath(url)
+        if let existing = controllers.first(where: { $0.filePath == path }) {
+            existing.window?.makeKeyAndOrderFront(nil)
+            return existing
+        }
+        let doc: EditorDocument
+        do {
+            doc = try EditorDocument.open(url: url)
+        } catch {
+            let a = NSAlert()
+            a.messageText = "Não foi possível abrir “\(node.displayName)”."
+            a.informativeText = DocumentWindowController.message(for: error)
+            if let window = source.window, window.attachedSheet == nil { a.beginSheetModal(for: window) } else { presentAlert(a) }
+            return nil
+        }
+        // A aba do projeto ainda sem documento é reaproveitada; senão, aba nova no grupo.
+        let wc: DocumentWindowController
+        if source.editorDocument == nil {
+            wc = source
+        } else {
+            wc = makeController(project: project)
+            if let parent = source.window, let window = wc.window { parent.addTabbedWindow(window, ordered: .above) }
+        }
+        wc.load(doc)
+        wc.window?.makeKeyAndOrderFront(nil)
+        return wc
+    }
+
+    /// "Fechar projeto": fecha todas as abas dele, perguntando pelos documentos não salvos.
+    func closeProject(_ project: ProjectController) {
+        let tabs = controllers.filter { $0.project === project }
+        for wc in tabs { wc.textView.viewport.commitComposition() }
+        reviewUnsaved(tabs.filter(\.hasUnsavedChanges)[...]) { [weak self] ok in
+            guard ok, let self else { return }
+            for wc in self.controllers.filter({ $0.project === project }) { wc.window?.close() }
+        }
+    }
+
+    /// Encerra o projeto (T5): observação parada, trabalho cancelado, modelo liberado.
+    private func finishProject(_ project: ProjectController) {
+        project.tree.close()
+        projects.removeAll { $0 === project }
     }
 
     @objc func openRecentDocument(_ sender: NSMenuItem) {
@@ -280,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recentItem.submenu = recentMenu
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Fechar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenu.addItem(withTitle: "Fechar projeto", action: #selector(DocumentWindowController.closeProject(_:)), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Salvar", action: #selector(DocumentWindowController.saveDocument(_:)), keyEquivalent: "s")
         let saveAs = fileMenu.addItem(withTitle: "Salvar como…", action: #selector(DocumentWindowController.saveDocumentAs(_:)), keyEquivalent: "s")
         saveAs.keyEquivalentModifierMask = [.command, .shift]
@@ -326,6 +437,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         linesItem.submenu = linesMenu
         editItem.submenu = editMenu
         main.addItem(editItem)
+
+        // Bloco 8, P5: Visualizar (barra lateral e itens ocultados pelo Puga, D4).
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "Visualizar")
+        let sidebarItem = viewMenu.addItem(withTitle: "Mostrar ou ocultar a barra lateral", action: #selector(DocumentWindowController.toggleSidebar(_:)), keyEquivalent: "s")
+        sidebarItem.keyEquivalentModifierMask = [.command, .control]
+        let hiddenItem = viewMenu.addItem(withTitle: "Mostrar itens ocultados pelo Puga", action: #selector(DocumentWindowController.toggleHiddenItems(_:)), keyEquivalent: ".")
+        hiddenItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(withTitle: "Atualizar pasta", action: #selector(DocumentWindowController.refreshProjectFolder(_:)), keyEquivalent: "")
+        viewItem.submenu = viewMenu
+        main.addItem(viewItem)
 
         // Menu Janela: o AppKit acrescenta a lista de janelas e os comandos das abas
         // nativas (mostrar a barra de abas, mesclar janelas, mover aba para nova janela).
