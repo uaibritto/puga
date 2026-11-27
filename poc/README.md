@@ -11,6 +11,7 @@ Cada PoC responde a uma pergunta e termina com um relatório em `docs/benchmarks
 | `render/` | PoC-1 | Core Text com viewport próprio ou TextKit 2? | `docs/benchmarks/poc-1-rendering.md` |
 | `project/` | Bloco 8, P0 | Listar no Rust ou no Swift? Ordem do Finder, `NSOutlineView` com 100 mil linhas, FSEvents × kqueue por pasta | `docs/benchmarks/bloco-8-p0.md` |
 | `project-p1/` | Bloco 8, P1 | Limites e consumo de descritores do Puga.app aberto pelo Finder; A2 × A3 para acompanhar a raiz | `docs/benchmarks/bloco-8-p1-medicoes.md` |
+| `project-p7/` | Bloco 8, P7 | O que acontece com listagens presas num volume que de fato não responde; o que "Tentar de novo" precisa | `docs/benchmarks/bloco-8-p7-listagens-presas.md` |
 
 ## Executar a PoC-3
 
@@ -52,4 +53,5 @@ poc/project-p1/root/run.sh     # A2 × A3 no APFS interno e em imagens APFS e ex
 ```bash
 poc/project-p1/a2/run.sh 3     # A2 experimental e orçamento de descritores, 3 execuções
 poc/project-p1/fd/run-c3.sh    # recuperação, painel Abrir, fechar documentos, 2.048, descritores altos
+poc/project-p7/run.sh          # listagens presas: imagem com o diskimages-helper suspenso (SIGSTOP), ~2 min
 ```
