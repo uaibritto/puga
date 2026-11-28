@@ -886,3 +886,24 @@ fn orfa_movida_depois_e_apagada_quando_nada_mais_pendente() {
     assert!(p.child(a, b"apagar").is_none());
     assert_eq!(p.child(b_, b"sub"), Some(sub));
 }
+
+/// ADR 0006, seção 2, item 2: o modelo guarda uma lista de raízes; na parte 1, uma só, e
+/// o comportamento é o de sempre (a raiz não recolhe; caminhos são relativos a ela).
+#[test]
+fn lista_de_raizes_com_uma_raiz() {
+    let t = TempDir::new("raizes");
+    fs::create_dir(t.path().join("a")).unwrap();
+    let (_h, dir) = root_dir(t.path());
+    let mut bud = DescriptorBudget::new(0);
+    let mut p = Project::new(false, &mut bud);
+    assert_eq!(p.roots(), [ROOT], "uma raiz, a de sempre");
+    sync(&mut p, &dir, &mut bud);
+    assert!(matches!(p.collapse(ROOT, &mut bud), Err(ModelError::Root)), "a raiz não recolhe");
+    let a = p.expand(ROOT, b"a", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    assert!(p.mark_dirty_path(&b(t.path()), &b(&t.path().join("a/novo"))), "caminho relativo à raiz");
+    assert_eq!(p.take_requests().iter().map(|r| r.folder).collect::<Vec<_>>(), [a]);
+    assert!(p.mark_dirty_path(&b(t.path()), &b(t.path())), "a própria raiz");
+    assert_eq!(p.take_requests().iter().map(|r| r.folder).collect::<Vec<_>>(), [ROOT]);
+    assert_eq!(p.roots(), [ROOT]);
+}

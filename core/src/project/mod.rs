@@ -32,7 +32,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use budget::DescriptorBudget;
 use listing::{Entry, EntryKind, ListError};
 
-/// Pasta do modelo. A raiz é sempre [`ROOT`].
+/// Pasta do modelo. A raiz da parte 1 (uma raiz por projeto) é sempre [`ROOT`]; o modelo
+/// guarda a lista de raízes ([`Project::roots`]) para as partes seguintes (ADR 0006, seção 2,
+/// item 2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FolderId(u32);
 
@@ -182,6 +184,9 @@ pub struct Project {
     folders: HashMap<FolderId, Folder>,
     next_id: u32,
     loss_pending: bool,
+    /// Raízes do projeto (ADR 0006, seção 2, item 2: o modelo guarda uma lista). Na parte 1,
+    /// sempre uma só: [`ROOT`].
+    roots: Vec<FolderId>,
     /// Pastas conhecidas que sumiram da pasta pai sem destino conhecido ainda: (nó, pai
     /// antiga, nome antigo, identificador). Ficam até aparecerem em outra pasta ou até
     /// não haver mais releitura pendente (P8).
@@ -195,7 +200,17 @@ impl Project {
         let observation = observation_for(broad, budget);
         let mut folders = HashMap::new();
         folders.insert(ROOT, Folder::new(None, Vec::new(), 0, observation));
-        Project { generation: Generation(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)), broad, closed: false, folders, next_id: 1, loss_pending: false, orphans: Vec::new() }
+        Project { generation: Generation(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)), broad, closed: false, folders, next_id: 1, loss_pending: false, roots: vec![ROOT], orphans: Vec::new() }
+    }
+
+    /// Raízes do projeto, na ordem em que foram acrescentadas (parte 1: só [`ROOT`]).
+    pub fn roots(&self) -> &[FolderId] {
+        &self.roots
+    }
+
+    /// A raiz a que os caminhos de evento se referem (parte 1: a única).
+    fn primary_root(&self) -> FolderId {
+        self.roots[0]
     }
 
     pub fn generation(&self) -> Generation {
@@ -309,7 +324,7 @@ impl Project {
         if self.closed {
             return Err(ModelError::Closed);
         }
-        if id == ROOT {
+        if self.roots.contains(&id) {
             return Err(ModelError::Root);
         }
         if !self.folders.contains_key(&id) {
@@ -353,7 +368,7 @@ impl Project {
         let Some(rel) = relative_components(root_path, event_path) else { return false };
         let mut marked = false;
         if rel.is_empty() {
-            return self.mark_dirty(ROOT);
+            return self.mark_dirty(self.primary_root());
         }
         if let Some(parent) = self.walk(&rel[..rel.len() - 1]) {
             marked |= self.mark_listed(parent);
@@ -371,8 +386,8 @@ impl Project {
             return false;
         }
         let Some(rel) = relative_components(root_path, event_path) else { return false };
-        let mut deepest = ROOT;
-        let mut cur = ROOT;
+        let mut deepest = self.primary_root();
+        let mut cur = deepest;
         for name in &rel {
             match self.child(cur, name) {
                 Some(next) => {
@@ -603,7 +618,7 @@ impl Project {
     }
 
     fn walk(&self, components: &[Vec<u8>]) -> Option<FolderId> {
-        let mut cur = ROOT;
+        let mut cur = self.primary_root();
         for name in components {
             cur = self.child(cur, name)?;
         }
