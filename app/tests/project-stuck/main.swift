@@ -9,6 +9,9 @@
 import AppKit
 import Darwin
 
+// P9: o limite flexível de descritores, como no lançamento do app (2.048, sem tocar no rígido).
+ProjectDescriptorLimit.applyAtLaunch()
+
 setvbuf(stdout, nil, _IOLBF, 0)
 nonisolated(unsafe) var failures = 0
 nonisolated(unsafe) var passes = 0
@@ -161,12 +164,17 @@ func mountInfo(_ v: Volume) -> (operations: Int, waiting: Int, checks: Int, wait
 }
 
 let limits = ProjectExplorerProvisional.blocking
+/// Seção única (reprodução): ORKA_STUCK_ONLY=G1 | G2 | G3 | G5 | T3 | T7; ORKA_STUCK_REPEAT=n
+/// repete a seção n vezes.
+let only = ProcessInfo.processInfo.environment["ORKA_STUCK_ONLY"]
+let repeats = Int(ProcessInfo.processInfo.environment["ORKA_STUCK_REPEAT"] ?? "") ?? 1
+func section(_ name: String) -> Bool { only == nil || only == name }
 print("Limites (provisórios): \(limits.perMount) por montagem, \(limits.global) no total, folga \(limits.headroom), \(limits.checks) conferências, descritores \(limits.operationDescriptors) + \(limits.checkDescriptors)\n")
 
 // ═════ G1, T1, T2, T5, T6: um volume parado ═════
 print("## G1, T1, T2, T5, T6: um volume parado")
 let v1 = Volume("P8A")
-do {
+if section("G1") {
     let p = Project(v1.mnt + "/p")
     spin(0.5)
     let fd0 = openFDs(), th0 = slotThreads()
@@ -230,7 +238,7 @@ do {
 print("\n## G2: distribuição entre volumes")
 let others = (1...4).map { Volume("P8\(["B", "C", "D", "E"][$0 - 1])") }
 let healthy = Volume("P8OK", folders: 10)
-do {
+if section("G2") {
     let vols = [v1] + Array(others.prefix(3)) // A, B, C, D
     for v in vols { v.remount() }
     healthy.remount()
@@ -264,7 +272,7 @@ do {
 print("\n## G3, G4, G6: doze volumes parados")
 let more = (1...7).map { Volume("P8F\($0)", folders: 12) }
 let twelve = [v1] + others + more // 1 + 4 + 7 = 12
-do {
+if section("G3") {
     for v in twelve { v.remount() }
     let projects = twelve.map { Project($0.mnt + "/p") }
     spin(0.5)
@@ -319,7 +327,8 @@ do {
 
 // ═════ G5, T4: conferências presas (gancho) em 9 volumes ═════
 print("\n## G5, T4: nove conferências presas")
-do {
+for round in 1...(section("G5") ? repeats : 0) {
+    if repeats > 1 { note("rodada \(round) de \(repeats)") }
     let nine = Array(twelve.prefix(9))
     for v in nine { v.remount() }
     let projects = nine.map { Project($0.mnt + "/p") }
@@ -327,16 +336,43 @@ do {
     let gates = projects.map { _ in Gate() }
     for (p, g) in zip(projects, gates) { p.session.setRootCheckHookForTests { while g.held { usleep(5000) } } }
     // A batida de cada sessão tem o próprio ritmo: qual projeto fica sem vaga é visto pelo
-    // estado (conferência aguardando vaga), não pela ordem de criação.
-    _ = waitUntil(5) { registry.snapshot.checks == limits.checks && projects.contains { $0.session.blockingSummaryOffMain(slowAfter: 5).checkWaiting } }
+    // estado. Uma conferência iniciada antes dos ganchos ainda pode terminar e liberar a vaga
+    // (P9: era a corrida do G5); por isso a escolha só é feita quando as 8 em execução estão
+    // comprovadamente presas (já viraram C4) e uma espera vaga.
+    let t0 = Date()
+    let settled = waitUntil(8) {
+        registry.snapshot.checks == limits.checks
+            && projects.filter({ $0.roots.contains(.notResponding) }).count == limits.checks
+            && projects.contains { $0.session.blockingSummaryOffMain(slowAfter: 5).checkWaiting }
+    }
     let waitingIndex = projects.firstIndex { $0.session.blockingSummaryOffMain(slowAfter: 5).checkWaiting } ?? 8
+    func diag(_ why: String) {
+        let snap = registry.snapshot
+        note("DIAG \(why); esperando: \(waitingIndex); conferências em uso \(snap.checks)")
+        for (i, p) in projects.enumerated() {
+            let m = snap.mounts.last { $0.point == Data(nine[i].mnt.utf8) }
+            note("DIAG projeto \(i): pendente \(p.session.isRootCheckPending), esperando \(p.session.blockingSummaryOffMain(slowAfter: 5).checkWaiting), conferências \(p.session.rootChecksStarted), cabeçalho \(p.tree.header), estados \(p.roots.suffix(3)); montagem \(m.map { "\($0.serial) lacrada \($0.sealed) em uso \($0.checks) esperando \($0.waitingChecks)" } ?? "nenhuma")")
+        }
+    }
+    if !projects.contains(where: { $0.session.blockingSummaryOffMain(slowAfter: 5).checkWaiting }) {
+        let snap = registry.snapshot
+        note("DIAG nenhuma conferência esperando vaga; conferências em uso \(snap.checks)")
+        for (i, p) in projects.enumerated() {
+            note("DIAG projeto \(i): pendente \(p.session.isRootCheckPending), esperando \(p.session.blockingSummaryOffMain(slowAfter: 5).checkWaiting), conferências \(p.session.rootChecksStarted), estados \(p.roots.suffix(3))")
+        }
+        for m in snap.mounts where nine.contains(where: { Data($0.mnt.utf8) == m.point }) {
+            note("DIAG montagem \(m.serial) \(String(decoding: m.point, as: UTF8.self).split(separator: "/").last ?? ""): lacrada \(m.sealed), conferências \(m.checks), esperando \(m.waitingChecks)")
+        }
+    }
     let runningProjects = projects.indices.filter { $0 != waitingIndex }.map { projects[$0] }
     check(registry.snapshot.checks == limits.checks, "G5: 8 conferências em execução (vagas de conferência esgotadas)")
-    let t0 = Date()
-    let c4 = waitUntil(5) { runningProjects.allSatisfy { $0.roots.contains(.notResponding) } }
+    let c4 = settled && runningProjects.allSatisfy { $0.roots.contains(.notResponding) }
+    if !c4 { diag("C4 faltando") }
     check(c4, String(format: "G5: as 8 conferências em execução viram \"O volume não responde\" (%.1f s; tempo limite 1 s + batida)", Date().timeIntervalSince(t0)))
     let ninth = projects[waitingIndex]
-    check(waitUntil(2) { ninth.tree.header == .waitingCheck }, "G5: a 9ª espera vaga: \"Aguardando para verificar este volume\"")
+    let shown = waitUntil(2) { ninth.tree.header == .waitingCheck }
+    if !shown { diag("aviso de espera faltando") }
+    check(shown, "G5: a 9ª espera vaga: \"Aguardando para verificar este volume\"")
     spin(3.0) // 3 × o tempo limite
     check(!ninth.roots.contains(.notResponding) && ninth.tree.header == .waitingCheck, "G5: depois de 3 × o tempo limite esperando vaga, a 9ª não é C4")
     // Uma das 8 responde: a 9ª ganha a vaga, começa e só então conta o tempo limite.
@@ -345,6 +381,7 @@ do {
     let started = waitUntil(3) { (mountInfo(nine[waitingIndex])?.checks ?? 0) == 1 }
     let t1 = Date()
     check(started, "G5: a 9ª ganha a vaga quando uma das 8 termina")
+    check(waitUntil(1) { ninth.tree.header == .verifying }, "G5: em execução depois da espera: \"Verificando…\" (300 ms contados do início da execução)")
     check(waitUntil(4) { ninth.roots.contains(.notResponding) }, String(format: "T4: a 9ª, presa em execução, vira C4 depois do tempo limite dela (%.1f s)", Date().timeIntervalSince(t1)))
     for g in gates { g.held = false }
     for p in projects { p.session.setRootCheckHookForTests(nil); p.close() }
@@ -353,7 +390,7 @@ do {
 
 // ═════ T3: pasta ampla com abertura kqueue presa ═════
 print("\n## T3: pasta ampla, abertura kqueue presa")
-do {
+if section("T3") {
     let v = v1
     v.remount()
     let p = Project(v.mnt) // raiz do volume: pasta ampla
@@ -381,7 +418,7 @@ do {
 
 // ═════ T7, G7: o volume morre com chamadas presas; remontagem ═════
 print("\n## T7, G7: volume morto e remontagem")
-for (label, rootSuffix) in [("comum", "/p"), ("ampla", "")] {
+for (label, rootSuffix) in section("T7") ? [("comum", "/p"), ("ampla", "")] : [] {
     let v = v1
     v.remount()
     let p = Project(v.mnt + rootSuffix)
@@ -413,7 +450,7 @@ for (label, rootSuffix) in [("comum", "/p"), ("ampla", "")] {
     check(waitUntil(5) { (1...10).allSatisfy { q.session.state(q.ids[$0]!)?.listed == true } }, "G7 (\(label)): a montagem nova lista normalmente")
     q.close()
 }
-do { // exFAT: sem UUID estável
+if section("T7") { // exFAT: sem UUID estável
     let x = Volume("P8X", fs: "ExFAT", folders: 10)
     let p = Project(x.mnt + "/p")
     let first = registry.snapshot.mounts.last { $0.point == Data(x.mnt.utf8) && !$0.sealed }?.serial

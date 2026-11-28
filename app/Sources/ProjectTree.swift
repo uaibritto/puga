@@ -30,6 +30,9 @@ enum ProjectExplorerProvisional {
     static let observation = ProjectObservationSettings(relistInterval: 0.25, rootCheckInterval: 3, rootCheckTimeout: 5)
     static let maxConcurrentListings = 8
     static let descriptorReserve: UInt64 = 265
+    /// Limite flexível de descritores pedido no lançamento (P9; decisão do fundador em
+    /// 2026-11-28, valor provisório). O rígido nunca é alterado.
+    static let descriptorSoftLimit: UInt64 = 2048
     /// Vagas para chamadas ao volume que podem ficar presas (P8; P7). Provisórias: 8 por
     /// montagem, 32 no app, folga de 8 para montagens sem vaga em uso, 8 conferências da
     /// raiz; descritores temporários: 96 das operações (32 × 3) e 16 das conferências
@@ -521,6 +524,7 @@ final class ProjectTree {
 
     private func rootSlow() {
         rootCheckSlow = true
+        rootCheckWaiting = false // começou a executar
         if !header.treeIsStale { setHeader(.verifying) }
     }
 
@@ -531,7 +535,9 @@ final class ProjectTree {
 
     private func headerForTree() -> ProjectHeaderStatus {
         if rootCheckSlow { return .verifying }
-        if rootCheckWaiting && blocking.checkWaiting { return .waitingCheck }
+        // Vale até a conferência começar (rootSlow) ou terminar (rootState); não depende do
+        // resumo de estados, que pode estar velho num projeto sem listagens em andamento.
+        if rootCheckWaiting { return .waitingCheck }
         if let since = verifyingAllSince, now - since >= ProjectExplorerTiming.verifying { return .verifying }
         if blocking.slow > 0 { return .someFoldersSlow }
         return .none

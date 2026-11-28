@@ -7,6 +7,9 @@ import AppKit
 import CoreServices
 import Darwin
 
+// P9: o limite flexível de descritores, como no lançamento do app (2.048, sem tocar no rígido).
+ProjectDescriptorLimit.applyAtLaunch()
+
 nonisolated(unsafe) var failures = 0
 nonisolated(unsafe) var passes = 0
 

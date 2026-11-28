@@ -59,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Ciclo do aplicativo
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ProjectDescriptorLimit.applyAtLaunch() // P9: limite flexível de descritores (§6.2)
         NSApp.mainMenu = buildMenu()
         startRecovery()
         restoreRecoveredDocuments()

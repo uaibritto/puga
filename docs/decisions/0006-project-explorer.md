@@ -6,7 +6,7 @@
   - Decisões técnicas **T1, T2, T4, T5, T6 e T7 aprovadas pelo fundador em 2026-11-25**, T7 com ajuste (seção 6).
   - **T3 decidida pelo fundador em 2026-11-25: kqueue por pasta expandida nas pastas amplas, FSEvents nos projetos comuns**, com teto lógico de até 1.024 descritores no app inteiro, orçamento efetivo definido pelas medições da P1, e as condições da seção 6.2.
   - Detalhes da seção 7 aprovados, menos o tempo limite da listagem, ajustado pelo fundador (item 6).
-  - **As decisões do ADR estão tomadas, com quatro pontos para investigação na P1:** (a) como reconhecer a mesma raiz para limitar as conferências pendentes, pelo caminho ou pela identidade (T6); (b) chamadas de listagem presas no sistema (seção 7, item 6); (c) como acompanhar a raiz movida, renomeada, enviada ao Lixo ou removida: comparação de A2 e A3 (T6); (d) limite efetivo de descritores do Puga.app aberto pelo Finder, reserva e orçamento efetivo (seção 6.2). (a) e (b) continuam sem solução escolhida; os resultados voltam ao fundador para aprovação. **Atualização (fundador, 2026-11-26):** (c) A2 aprovado como direção para implementação e validação na P1, com conferência obrigatória de identidade pelo descritor aberto (T6); A3 não é adotado como alternativa automática; SMB sem garantia de suporte. (d) Reserva provisória de planejamento de 265 descritores e 2.048 como candidato para experimentação; nenhum dos dois é decisão definitiva. Texto final confirmado e commit autorizado pelo fundador em 2026-11-25.
+  - **As decisões do ADR estão tomadas, com quatro pontos para investigação na P1:** (a) como reconhecer a mesma raiz para limitar as conferências pendentes, pelo caminho ou pela identidade (T6); (b) chamadas de listagem presas no sistema (seção 7, item 6); (c) como acompanhar a raiz movida, renomeada, enviada ao Lixo ou removida: comparação de A2 e A3 (T6); (d) limite efetivo de descritores do Puga.app aberto pelo Finder, reserva e orçamento efetivo (seção 6.2). (a) e (b) continuam sem solução escolhida; os resultados voltam ao fundador para aprovação. **Atualização (fundador, 2026-11-26):** (c) A2 aprovado como direção para implementação e validação na P1, com conferência obrigatória de identidade pelo descritor aberto (T6); A3 não é adotado como alternativa automática; SMB sem garantia de suporte. (d) Reserva provisória de planejamento de 265 descritores e 2.048 como candidato para experimentação; nenhum dos dois é decisão definitiva. **Atualização (fundador, 2026-11-27):** (b) resolvido pela investigação P7 e pelas decisões A–E (seção 7, item 6). **Atualização (fundador, 2026-11-28):** (d) limite flexível de 2.048 adotado no lançamento, valor provisório (seção 6.2). Texto final confirmado e commit autorizado pelo fundador em 2026-11-25.
 - **Data:** 2026-11-25
 - **Proposta por:** Engenheiro Principal de Produto
 - **Aprovação do escopo:** fundador, 2026-11-25 (Bloco 8, diretrizes 1–6)
@@ -253,6 +253,17 @@ O texto abaixo é a proposta original, que vale para os **projetos comuns**. Nas
 - **Orçamento efetivo do kqueue:** `max(0, min(1.024, limite efetivo − reserva))`.
 - **Se o sistema não permitir o limite necessário:** degradação controlada. As pastas afetadas ficam "possivelmente desatualizadas" (condições abaixo), sem comprometer documentos, salvamentos e operações essenciais, que a reserva protege contra `EMFILE`.
 - O limite não é elevado a 10.240 para esconder vazamentos. O 256 também não fica como decisão definitiva sem avaliar a capacidade necessária.
+
+**Atualização (fundador, 2026-11-28): limite flexível de 2.048 no lançamento** (evidência em [`bloco-8-p9-limite-descritores.md`](../benchmarks/bloco-8-p9-limite-descritores.md)).
+- **Medido pelo Finder:** o Puga.app recebe 256/ilimitado. Com 256, o orçamento do kqueue é **0**: nas pastas amplas, nada abaixo da raiz é observado. Além disso, uma dúzia de projetos comuns abertos esgota o processo, porque cada um mantém o fluxo FSEvents (cerca de 13 descritores num caminho de 9 componentes) e os 2 da raiz.
+- **Decidido:** no início do lançamento, o app eleva **só o limite flexível** para 2.048, valor **provisório** em `ProjectExplorerProvisional.descriptorSoftLimit`.
+  - O limite rígido nunca é alterado, e um limite flexível já maior nunca é reduzido.
+  - Se o rígido for menor que o pedido, ou o sistema recusar, nada é contornado: o app segue com o limite recebido, o orçamento do kqueue é calculado sobre o limite efetivo real (com a degradação controlada acima), e o resultado fica registrado no log do sistema, sem dados de projeto.
+- **Com 2.048** (medido pelo Finder): elevação aceita sem erro; orçamento do kqueue de 1.024; sobra de cerca de 900 descritores no pior caso combinado (kqueue cheio e as vagas da P8).
+- **Limitações:**
+  - acima de 1.024 descritores, nenhum código pode usar `select()` (o executável atual não usa);
+  - processos filhos herdam o limite elevado;
+  - medido numa máquina só; volumes de rede não medidos.
 
 **Condições do fundador e como serão cumpridas:**
 

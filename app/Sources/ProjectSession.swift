@@ -550,19 +550,21 @@ private final class ProjectEngine: @unchecked Sendable {
             return false
         }
         let number = counters.checks
-        // Limiar de 300 ms (na batida, nunca na fila de trabalho): esperando vaga é
-        // "Aguardando para verificar"; em execução, "Verificando…".
+        // Limiares de 300 ms (na batida, nunca na fila de trabalho): esperando vaga desde o
+        // pedido é "Aguardando para verificar"; em execução, "Verificando…" conta do início da
+        // EXECUÇÃO (depois de uma espera, o pedido é antigo).
         timers.asyncAfter(deadline: .now() + Self.verifyingThreshold) { [self] in
-            let state: Int = lock.withLock {
-                guard !closed, checkPending, checksRun == number else { return 0 }
-                return checkStarted == nil ? 1 : 2
-            }
-            if state == 1 { deliverCheckWaiting?() } else if state == 2 { deliverCheckSlow?() }
+            let waiting = lock.withLock { !closed && checkPending && checksRun == number && checkStarted == nil }
+            if waiting { deliverCheckWaiting?() }
         }
         let hook = checkHookForTests
         let ok = registry.submit(currentMount(), kind: .check, cost: ProjectBlockingCost.check, owner: self,
                                  dropped: { [self] in lock.withLock { checkPending = false; checkStarted = nil } }) { [self] in
             lock.withLock { checkStarted = ProcessInfo.processInfo.systemUptime } // o tempo limite conta daqui
+            timers.asyncAfter(deadline: .now() + Self.verifyingThreshold) { [self] in
+                let slow = lock.withLock { !closed && checkPending && checksRun == number && checkStarted != nil }
+                if slow { deliverCheckSlow?() }
+            }
             hook?()
             let status = root.check()
             work.async { [self] in handleCheck(ProjectPacking.rootState(status), path: root.path(), watch: root.watchDescriptor()) }
