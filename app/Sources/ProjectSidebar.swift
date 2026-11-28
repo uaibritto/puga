@@ -454,12 +454,16 @@ extension ProjectSidebarController: NSOutlineViewDataSource, NSOutlineViewDelega
             cell.textField?.font = .systemFont(ofSize: NSFont.systemFontSize).withTraits(.italic)
             cell.icon.image = nil
             cell.statusField.stringValue = ""
+            cell.toolTip = nil
             cell.setAccessibilityLabel(text)
+            cell.setAccessibilityHelp(nil)
             return
         }
         guard let n = item as? ProjectNode else { return }
         cell.textField?.stringValue = n.displayName
-        cell.textField?.textColor = n.isPugaHidden ? .secondaryLabelColor : .labelColor
+        // Excluídos por regra (ADR 0007, Q5) e ocultados pelo Puga visíveis (⇧⌘.): esmaecidos.
+        let excluded = n.exclusion.isExcluded
+        cell.textField?.textColor = n.isPugaHidden || excluded ? .secondaryLabelColor : .labelColor
         cell.textField?.font = .systemFont(ofSize: NSFont.systemFontSize)
         let (symbol, kind): (String, String) = switch n.kind {
         case .folder: ("folder", "pasta")
@@ -470,7 +474,18 @@ extension ProjectSidebarController: NSOutlineViewDataSource, NSOutlineViewDelega
         cell.icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: kind)
         let status = n.status.text
         cell.statusField.stringValue = status ?? ""
-        cell.setAccessibilityLabel([n.displayName, kind, status].compactMap { $0 }.joined(separator: ", "))
+        let explanation = Self.exclusionExplanation(n)
+        cell.toolTip = explanation
+        cell.setAccessibilityLabel([n.displayName, kind, excluded ? "corresponde a uma regra de exclusão" : nil, status].compactMap { $0 }.joined(separator: ", "))
+        cell.setAccessibilityHelp(explanation)
+    }
+
+    /// Dica e ajuda do VoiceOver de um item excluído (ADR 0007, Q5): a regra, o arquivo e
+    /// a linha. Nunca "ignorado pelo Git": o Puga não sabe o que o Git rastreia.
+    static func exclusionExplanation(_ n: ProjectNode) -> String? {
+        guard n.exclusion.isExcluded, let r = n.exclusionRule else { return nil }
+        let rule = "à regra `\(r.pattern)` em \(r.source), linha \(r.line)"
+        return n.exclusion == .excludedInherited ? "Dentro de uma pasta que corresponde \(rule)" : "Corresponde \(rule)"
     }
 }
 

@@ -28,9 +28,11 @@ mod os;
 pub mod root;
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use budget::DescriptorBudget;
+use ignore::{CaseSensitivity, Fold, IgnoreRules, ReadOutcome, RuleMatch, RuleRef, VolumeCases};
 use listing::{Entry, EntryKind, ListError};
 
 /// Pasta do modelo. A raiz da parte 1 (uma raiz por projeto) é sempre [`ROOT`]; o modelo
@@ -89,6 +91,9 @@ pub struct ListRequest {
     pub seq: u64,
     /// Nomes a partir da raiz (vazio: a própria raiz).
     pub components: Vec<Vec<u8>>,
+    /// Ler o `.gitignore` da pasta (ADR 0007, Q5: nunca dentro de pasta excluída nem de
+    /// `.git`).
+    pub read_rules: bool,
 }
 
 /// Resultado de uma listagem, devolvido ao modelo.
@@ -98,13 +103,71 @@ pub struct ListResult {
     pub folder: FolderId,
     pub seq: u64,
     pub outcome: Result<Vec<Entry>, ListError>,
+    /// `.gitignore` lido na mesma operação (`None`: não lido, pasta excluída).
+    pub rules: Option<ReadOutcome>,
+    /// Volume da pasta (dispositivo) e a sensibilidade a maiúsculas dele (ADR 0007, Q3).
+    pub volume: Option<(i32, CaseSensitivity)>,
+}
+
+impl ListResult {
+    /// Resultado sem regras nem volume (erros e testes).
+    pub fn new(generation: Generation, folder: FolderId, seq: u64, outcome: Result<Vec<Entry>, ListError>) -> ListResult {
+        ListResult { generation, folder, seq, outcome, rules: None, volume: None }
+    }
 }
 
 impl ListRequest {
-    /// Executa o pedido a partir do descritor conferido da raiz.
+    /// Executa o pedido a partir do descritor conferido da raiz. Na mesma operação (ADR
+    /// 0007, Q1), lê o `.gitignore` da pasta, se houver e se o pedido permitir, e consulta
+    /// a sensibilidade a maiúsculas do volume.
     pub fn run(&self, root: &std::os::fd::OwnedFd) -> ListResult {
-        ListResult { generation: self.generation, folder: self.folder, seq: self.seq, outcome: listing::list(root, &self.components) }
+        let read_rules = self.read_rules;
+        let listed = listing::list_with(root, &self.components, |dir, entries| {
+            let rules = read_rules.then(|| match entries.iter().find(|e| e.name == ignore::RULE_FILE) {
+                None => ReadOutcome::Absent,
+                Some(e) if e.kind == EntryKind::File => ignore::read_rule_file(dir),
+                Some(_) => ReadOutcome::NotRegular,
+            });
+            let volume = os::device_id(dir).ok().map(|dev| (dev, ignore::case_sensitivity(dir)));
+            (rules, volume)
+        });
+        match listed {
+            Ok((entries, (rules, volume))) => ListResult { generation: self.generation, folder: self.folder, seq: self.seq, outcome: Ok(entries), rules, volume },
+            Err(e) => ListResult::new(self.generation, self.folder, self.seq, Err(e)),
+        }
     }
+}
+
+/// Classificação de uma entrada no explorador (ADR 0007, Q5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryExclusion {
+    /// Sem marca; indexável.
+    None,
+    /// Incluída por uma negação: sem marca; indexável.
+    Included,
+    /// Excluída por regra: esmaecida; fora do índice.
+    Excluded,
+    /// Dentro de uma pasta excluída: esmaecida; fora do índice.
+    ExcludedInherited,
+    /// Ocultada pelo Puga (`.git`, `.DS_Store`, pelo próprio nome; D4).
+    HiddenByPuga,
+}
+
+impl EntryExclusion {
+    pub fn is_excluded(self) -> bool {
+        matches!(self, EntryExclusion::Excluded | EntryExclusion::ExcludedInherited)
+    }
+}
+
+/// Classificação e a regra que a decidiu (para a dica e o VoiceOver).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryClass {
+    pub exclusion: EntryExclusion,
+    pub rule: Option<Arc<RuleRef>>,
+}
+
+impl EntryClass {
+    const NONE: EntryClass = EntryClass { exclusion: EntryExclusion::None, rule: None };
 }
 
 /// Mudanças numa pasta depois de uma releitura (nomes em bytes).
@@ -127,6 +190,9 @@ pub struct Changes {
     pub moved: Vec<FolderId>,
     /// Pastas que saíram do modelo (removidas, substituídas ou com erro na pai).
     pub dropped: Vec<FolderId>,
+    /// Pastas listadas em que a classificação de alguma entrada mudou (regras de exclusão
+    /// alteradas, ADR 0007, Q5).
+    pub reclassified: Vec<FolderId>,
     pub errors: Vec<(FolderId, ListError)>,
     /// Resultados descartados (geração encerrada, pasta fora do modelo ou resultado
     /// mais antigo que o aplicado).
@@ -166,11 +232,44 @@ struct Folder {
     stale_seq: u64,
     observation: Observation,
     refresh: bool,
+    /// `.gitignore` da última listagem (`None`: não lido).
+    rules: Option<ReadOutcome>,
+    /// Sensibilidade a maiúsculas do volume da pasta (ADR 0007, Q3).
+    case: Option<CaseSensitivity>,
+    /// Classificação das entradas, na ordem de `entries`.
+    classes: Vec<EntryClass>,
+    /// Pasta ampla: o `.gitignore` tem um observador próprio do orçamento (ADR 0007, E2:
+    /// gravações no mesmo arquivo não mudam a pasta e o kqueue da pasta não as vê).
+    rule_watch: bool,
 }
 
 impl Folder {
     fn new(parent: Option<FolderId>, name: Vec<u8>, file_id: u64, observation: Observation) -> Folder {
-        Folder { parent, name, file_id, entries: None, error: None, expanded: true, children: BTreeMap::new(), dirty: true, requested_seq: 0, applied_seq: 0, returned_seq: 0, stale_seq: 0, observation, refresh: false }
+        Folder {
+            parent,
+            name,
+            file_id,
+            entries: None,
+            error: None,
+            expanded: true,
+            children: BTreeMap::new(),
+            dirty: true,
+            requested_seq: 0,
+            applied_seq: 0,
+            returned_seq: 0,
+            stale_seq: 0,
+            observation,
+            refresh: false,
+            rules: None,
+            case: None,
+            classes: Vec::new(),
+            rule_watch: false,
+        }
+    }
+    /// Identificador do `.gitignore` regular listado na pasta.
+    fn rule_file_id(&self) -> Option<u64> {
+        let e = self.entries.as_ref()?.get(ignore::RULE_FILE)?;
+        (e.kind == EntryKind::File).then_some(e.file_id)
     }
     fn in_flight(&self) -> bool {
         self.requested_seq > self.applied_seq.max(self.returned_seq)
@@ -192,6 +291,12 @@ pub struct Project {
     /// antiga, nome antigo, identificador). Ficam até aparecerem em outra pasta ou até
     /// não haver mais releitura pendente (P8).
     orphans: Vec<(FolderId, FolderId, Vec<u8>, u64)>,
+    /// Regras de exclusão do projeto (ADR 0007), refeitas a partir dos `.gitignore` das
+    /// pastas listadas quando mudam ou quando o caminho de uma pasta com regras muda.
+    rules: IgnoreRules,
+    rules_stale: bool,
+    /// Sensibilidade a maiúsculas por volume (ADR 0007, Q3).
+    cases: VolumeCases,
 }
 
 impl Project {
@@ -201,7 +306,19 @@ impl Project {
         let observation = observation_for(broad, budget);
         let mut folders = HashMap::new();
         folders.insert(ROOT, Folder::new(None, Vec::new(), 0, observation));
-        Project { generation: Generation(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)), broad, closed: false, folders, next_id: 1, loss_pending: false, roots: vec![ROOT], orphans: Vec::new() }
+        Project {
+            generation: Generation(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)),
+            broad,
+            closed: false,
+            folders,
+            next_id: 1,
+            loss_pending: false,
+            roots: vec![ROOT],
+            orphans: Vec::new(),
+            rules: IgnoreRules::new(),
+            rules_stale: false,
+            cases: VolumeCases::new(),
+        }
     }
 
     /// Raízes do projeto, na ordem em que foram acrescentadas (parte 1: só [`ROOT`]).
@@ -262,6 +379,50 @@ impl Project {
         v
     }
 
+    /// Classificação das entradas da pasta, na ordem de [`Project::entries`] (ADR 0007, Q5).
+    pub fn entry_classes(&self, id: FolderId) -> Option<&[EntryClass]> {
+        let f = self.folders.get(&id)?;
+        f.entries.as_ref()?;
+        Some(&f.classes)
+    }
+
+    /// Regras de exclusão em uso (ADR 0007).
+    pub fn ignore_rules(&self) -> &IgnoreRules {
+        &self.rules
+    }
+
+    /// Sensibilidade a maiúsculas dos volumes vistos nas listagens (ADR 0007, Q3).
+    pub fn volume_cases(&self) -> &VolumeCases {
+        &self.cases
+    }
+
+    /// Pastas amplas cujo `.gitignore` tem observador próprio do orçamento: (pasta,
+    /// identificador do arquivo). O adaptador kqueue abre um descritor `O_EVTONLY` para
+    /// cada um, confere o identificador e fecha os que saíram da lista.
+    pub fn observed_rule_files(&self) -> Vec<(FolderId, u64)> {
+        let mut v: Vec<(FolderId, u64)> = self.folders.iter().filter(|(_, f)| f.rule_watch).filter_map(|(id, f)| Some((*id, f.rule_file_id()?))).collect();
+        v.sort();
+        v
+    }
+
+    /// O adaptador não conseguiu abrir o observador do `.gitignore` (por exemplo,
+    /// `EMFILE`): a pasta inteira fica "não observada" (possivelmente desatualizada) e os
+    /// dois descritores voltam ao orçamento; nada a observa de outro jeito sem aviso.
+    pub fn rule_watch_failed(&mut self, id: FolderId, budget: &mut DescriptorBudget) -> bool {
+        match self.folders.get_mut(&id) {
+            Some(f) if f.rule_watch => {
+                f.rule_watch = false;
+                budget.release();
+                if f.observation == Observation::Observed {
+                    f.observation = Observation::NotObserved;
+                    budget.release();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Identificador da pasta no sistema de arquivos, como listado na pasta pai (0 para a
     /// raiz, que tem a identidade própria do A2). O adaptador confere que o descritor que
     /// abriu é desta pasta.
@@ -277,6 +438,10 @@ impl Project {
             Some(f) if f.observation == Observation::Observed => {
                 f.observation = Observation::NotObserved;
                 budget.release();
+                if f.rule_watch {
+                    f.rule_watch = false;
+                    budget.release();
+                }
                 true
             }
             _ => false,
@@ -332,7 +497,9 @@ impl Project {
             return Err(ModelError::UnknownFolder);
         }
         if self.broad {
-            Ok(self.drop_subtree(id, budget))
+            let dropped = self.drop_subtree(id, budget);
+            self.refresh_classes(&[], &mut Vec::new(), budget);
+            Ok(dropped)
         } else {
             self.folders.get_mut(&id).expect("conhecida").expanded = false;
             Ok(Vec::new())
@@ -429,10 +596,11 @@ impl Project {
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             let components = self.components(id).expect("pasta conhecida");
+            let read_rules = self.reads_rules(id);
             let f = self.folders.get_mut(&id).expect("pasta conhecida");
             f.dirty = false;
             f.requested_seq += 1;
-            out.push(ListRequest { generation: self.generation, folder: id, seq: f.requested_seq, components });
+            out.push(ListRequest { generation: self.generation, folder: id, seq: f.requested_seq, components, read_rules });
         }
         out
     }
@@ -449,6 +617,8 @@ impl Project {
         // Regra A (P7/P8): só há uma listagem pendente por pasta; a devolução de cada pedido é
         // registrada, e o que foi pedido por um caminho que não vale mais é descartado.
         let mut ready: Vec<ListResult> = Vec::with_capacity(results.len());
+        // Pastas listadas neste lote, com a classificação anterior por nome.
+        let mut listed_now: Vec<(FolderId, HashMap<Vec<u8>, EntryClass>)> = Vec::new();
         for r in results {
             let usable = !self.closed && r.generation == self.generation && self.folders.get(&r.folder).is_some_and(|f| r.seq > f.applied_seq && r.seq <= f.requested_seq);
             if !usable {
@@ -473,17 +643,20 @@ impl Project {
                 continue;
             }
             let id = r.folder;
-            match r.outcome {
+            let seq = r.seq;
+            let (outcome, rules, volume) = (r.outcome, r.rules, r.volume);
+            match outcome {
                 Err(e) => {
                     let volume = e == ListError::VolumeUnavailable;
                     let (children, parent) = {
                         let f = self.folders.get_mut(&id).expect("válida");
-                        f.applied_seq = r.seq;
+                        f.applied_seq = seq;
                         // Volume indisponível (C4): o modelo não é apagado nem tratado como
                         // exclusão. A última listagem fica, marcada pelo erro (nunca
                         // apresentada como atual), até uma listagem bem-sucedida.
                         if !volume {
                             f.entries = None;
+                            f.classes.clear();
                         }
                         f.error = Some(e.clone());
                         (f.children.values().copied().collect::<Vec<_>>(), f.parent)
@@ -508,9 +681,22 @@ impl Project {
                     let new: BTreeMap<Vec<u8>, Entry> = list.into_iter().map(|e| (e.name.clone(), e)).collect();
                     let (fc, renames) = {
                         let f = self.folders.get_mut(&id).expect("válida");
-                        f.applied_seq = r.seq;
+                        f.applied_seq = seq;
                         f.error = None;
                         let old = f.entries.take();
+                        let old_classes: HashMap<Vec<u8>, EntryClass> = match &old {
+                            Some(o) if o.len() == f.classes.len() => o.keys().cloned().zip(std::mem::take(&mut f.classes)).collect(),
+                            _ => HashMap::new(),
+                        };
+                        listed_now.push((id, old_classes));
+                        if f.rules != rules {
+                            f.rules = rules;
+                            self.rules_stale = true;
+                        }
+                        if let Some((dev, case)) = volume {
+                            f.case = Some(case);
+                            self.cases.record(dev, case);
+                        }
                         let (fc, renames) = diff(id, old.as_ref(), &new);
                         f.entries = Some(new);
                         if f.refresh && f.observation == Observation::NotObserved && !f.in_flight() && budget.try_acquire() {
@@ -588,6 +774,9 @@ impl Project {
         if self.loss_pending && self.folders.values().all(|f| !f.dirty && !f.in_flight()) {
             self.loss_pending = false;
         }
+        let mut reclassified = Vec::new();
+        self.refresh_classes(&listed_now, &mut reclassified, budget);
+        changes.reclassified = reclassified;
         changes
     }
 
@@ -600,6 +789,9 @@ impl Project {
         self.closed = true;
         for f in self.folders.values() {
             if f.observation == Observation::Observed {
+                budget.release();
+            }
+            if f.rule_watch {
                 budget.release();
             }
         }
@@ -657,10 +849,16 @@ impl Project {
             }
         }
         for d in &ids {
-            if let Some(f) = self.folders.remove(d)
-                && f.observation == Observation::Observed
-            {
-                budget.release();
+            if let Some(f) = self.folders.remove(d) {
+                if f.observation == Observation::Observed {
+                    budget.release();
+                }
+                if f.rule_watch {
+                    budget.release();
+                }
+                if f.rules.is_some() {
+                    self.rules_stale = true;
+                }
             }
         }
         ids
@@ -674,6 +872,7 @@ impl Project {
             n.name = new.to_vec();
         }
         self.invalidate_paths(node);
+        self.rules_stale = true;
     }
 
     /// Um pedido voltou sem resultado aplicável (a raiz ainda não estava conferida): deixa
@@ -724,7 +923,157 @@ impl Project {
         n.parent = Some(to);
         n.name = new_name;
         self.invalidate_paths(node);
+        self.rules_stale = true;
         changes.moved.push(node);
+    }
+
+    /// A pasta pode ler o próprio `.gitignore`: não está dentro de `.git` nem é excluída
+    /// (ou ocultada) na classificação da pasta pai (ADR 0007, Q5).
+    fn reads_rules(&self, id: FolderId) -> bool {
+        let Some(f) = self.folders.get(&id) else { return true };
+        let mut cur = f;
+        while let Some(p) = cur.parent {
+            if cur.name == b".git" {
+                return false;
+            }
+            cur = match self.folders.get(&p) {
+                Some(x) => x,
+                None => return true,
+            };
+        }
+        let Some(parent) = f.parent.and_then(|p| self.folders.get(&p)) else { return true };
+        let Some(entries) = parent.entries.as_ref() else { return true };
+        if entries.len() != parent.classes.len() {
+            return true;
+        }
+        match entries.keys().position(|k| *k == f.name) {
+            Some(i) => !matches!(parent.classes[i].exclusion, EntryExclusion::Excluded | EntryExclusion::ExcludedInherited | EntryExclusion::HiddenByPuga),
+            None => true,
+        }
+    }
+
+    /// Refaz as regras a partir dos `.gitignore` das pastas que podem lê-los.
+    fn rebuild_rules(&mut self) {
+        let mut rules = IgnoreRules::new();
+        let ids: Vec<FolderId> = self.folders.iter().filter(|(_, f)| f.rules.is_some()).map(|(id, _)| *id).collect();
+        for id in ids {
+            if !self.reads_rules(id) {
+                continue;
+            }
+            if let (Some(c), Some(outcome)) = (self.components(id), self.folders[&id].rules.clone()) {
+                rules.set(&c, outcome);
+            }
+        }
+        self.rules = rules;
+        self.rules_stale = false;
+    }
+
+    /// Classificação das entradas de uma pasta listada (ADR 0007, Q5).
+    fn classify_folder(&self, id: FolderId) -> Vec<EntryClass> {
+        let Some(f) = self.folders.get(&id) else { return Vec::new() };
+        let Some(entries) = f.entries.as_ref() else { return Vec::new() };
+        let comps = self.components(id).unwrap_or_default();
+        let fold = f.case.map_or(Fold::Insensitive, CaseSensitivity::fold);
+        // Dentro de `.git` (visível com ⇧⌘.), nada de regras: como na parte 1.
+        let in_git = comps.iter().any(|c| c == b".git");
+        // Pasta inteira excluída: todas as entradas herdam a mesma regra.
+        let own = if in_git || comps.is_empty() {
+            None
+        } else {
+            match self.rules.match_rules(&comps, EntryKind::Directory, fold) {
+                RuleMatch::Excluded { rule, .. } => Some(Arc::new(rule)),
+                _ => None,
+            }
+        };
+        let mut path = comps.clone();
+        entries
+            .values()
+            .map(|e| {
+                if ignore::is_hidden_by_puga(&e.name) {
+                    return EntryClass { exclusion: EntryExclusion::HiddenByPuga, rule: None };
+                }
+                if in_git {
+                    return EntryClass::NONE;
+                }
+                if let Some(r) = &own {
+                    return EntryClass { exclusion: EntryExclusion::ExcludedInherited, rule: Some(r.clone()) };
+                }
+                path.push(e.name.clone());
+                let m = self.rules.match_rules(&path, e.kind, fold);
+                path.pop();
+                match m {
+                    RuleMatch::None => EntryClass::NONE,
+                    RuleMatch::Negated(r) => EntryClass { exclusion: EntryExclusion::Included, rule: Some(Arc::new(r)) },
+                    RuleMatch::Excluded { rule, inherited } => EntryClass {
+                        exclusion: if inherited { EntryExclusion::ExcludedInherited } else { EntryExclusion::Excluded },
+                        rule: Some(Arc::new(rule)),
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Recalcula a classificação: das pastas listadas no lote e, se as regras mudaram, de
+    /// todas as listadas. Devolve em `reclassified` as pastas em que alguma entrada que
+    /// continua lá mudou de classificação. Depois, acerta os observadores de `.gitignore`
+    /// das pastas amplas.
+    fn refresh_classes(&mut self, listed_now: &[(FolderId, HashMap<Vec<u8>, EntryClass>)], reclassified: &mut Vec<FolderId>, budget: &mut DescriptorBudget) {
+        let all = self.rules_stale;
+        if all {
+            self.rebuild_rules();
+        }
+        let batch: HashMap<FolderId, &HashMap<Vec<u8>, EntryClass>> = listed_now.iter().map(|(id, m)| (*id, m)).collect();
+        let mut ids: Vec<FolderId> = if all {
+            self.folders.iter().filter(|(_, f)| f.entries.is_some()).map(|(id, _)| *id).collect()
+        } else {
+            batch.keys().copied().filter(|id| self.folders.get(id).is_some_and(|f| f.entries.is_some())).collect()
+        };
+        // Das mais rasas para as mais fundas: `reads_rules` usa a classificação da pai.
+        ids.sort_by_key(|id| (self.depth(*id), *id));
+        for id in ids {
+            let new = self.classify_folder(id);
+            let f = self.folders.get_mut(&id).expect("listada");
+            let entries = f.entries.as_ref().expect("listada");
+            let changed = match batch.get(&id) {
+                Some(old) => entries.keys().zip(&new).any(|(name, c)| old.get(name).is_some_and(|o| o != c)),
+                None => f.classes.len() == new.len() && f.classes != new,
+            };
+            f.classes = new;
+            if changed {
+                reclassified.push(id);
+            }
+        }
+        if self.broad {
+            let ids: Vec<FolderId> = self.folders.keys().copied().collect();
+            for id in ids {
+                self.settle_rule_watch(id, budget);
+            }
+        }
+    }
+
+    /// Pasta ampla observada com um `.gitignore` regular cujas regras valem: o arquivo
+    /// precisa de um observador próprio, contado no mesmo orçamento do kqueue. Pasta e
+    /// arquivo vão juntos: sem orçamento para os dois, a pasta fica "não observada"
+    /// (possivelmente desatualizada), como em qualquer falta de orçamento (seção 6.2).
+    fn settle_rule_watch(&mut self, id: FolderId, budget: &mut DescriptorBudget) {
+        let Some(f) = self.folders.get(&id) else { return };
+        let candidate = f.observation == Observation::Observed && f.rule_file_id().is_some();
+        if !candidate && !f.rule_watch {
+            return;
+        }
+        let want = candidate && self.reads_rules(id);
+        let f = self.folders.get_mut(&id).expect("conhecida");
+        if want && !f.rule_watch {
+            if budget.try_acquire() {
+                f.rule_watch = true;
+            } else {
+                f.observation = Observation::NotObserved;
+                budget.release();
+            }
+        } else if !want && f.rule_watch {
+            f.rule_watch = false;
+            budget.release();
+        }
     }
 
     /// O caminho da pasta mudou (renomeação ou movimentação): listagens em andamento

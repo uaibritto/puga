@@ -291,6 +291,10 @@ impl VolumeCases {
     pub fn incomplete_reasons(&self) -> Vec<IncompleteReason> {
         if self.has_unknown() { vec![IncompleteReason::UnknownCaseSensitivity] } else { Vec::new() }
     }
+    /// Registra a sensibilidade de um volume consultada fora daqui (na listagem).
+    pub fn record(&mut self, device: i32, case: CaseSensitivity) {
+        self.by_device.insert(device, case);
+    }
     pub fn forget_all(&mut self) {
         self.by_device.clear();
         self.unknown_without_device = false;

@@ -30,8 +30,35 @@ struct ProjectEntry: Hashable, Sendable {
     let name: Data
     let kind: Kind
     let fileID: UInt64
+    /// Classificação pelas regras de exclusão (ADR 0007, Q5), calculada no núcleo.
+    var exclusion: ProjectExclusion = .none
+    /// Regra que decidiu a classificação (dica e VoiceOver).
+    var rule: ProjectExclusionRule?
     /// Texto exibido, derivado dos bytes (nunca usado para procurar um item).
     var displayName: String { String(decoding: name, as: UTF8.self) }
+}
+
+/// Classificação de uma entrada (ADR 0007, Q5): exclusão visual (esmaecida) e de
+/// indexação. Os ocultados pelo Puga (`.git`, `.DS_Store`, D4) vêm do núcleo.
+enum ProjectExclusion: Hashable, Sendable {
+    case none
+    /// Incluída por uma negação: sem marca.
+    case included
+    /// Excluída por regra.
+    case excluded
+    /// Dentro de uma pasta excluída.
+    case excludedInherited
+    case hiddenByPuga
+
+    var isExcluded: Bool { self == .excluded || self == .excludedInherited }
+}
+
+/// Regra de exclusão para a interface: o `.gitignore` (caminho relativo à raiz), a linha
+/// e o padrão, como no arquivo.
+struct ProjectExclusionRule: Hashable, Sendable {
+    let source: String
+    let line: UInt32
+    let pattern: String
 }
 
 enum ProjectListError: Equatable, Sendable {
@@ -67,6 +94,8 @@ struct ProjectChangeSet: Equatable, Sendable {
     let folders: [ProjectFolderChange]
     let moved: [ProjectFolderID]
     let dropped: [ProjectFolderID]
+    /// Pastas em que a classificação de alguma entrada mudou (ADR 0007, Q5).
+    var reclassified: [ProjectFolderID] = []
     let errors: [ProjectFolderID: ProjectListError]
     let discarded: Int
 }
@@ -177,6 +206,45 @@ enum ProjectPacking {
         return out
     }
 
+    /// Entradas classificadas (ADR 0007): tipo, classificação, identificador, índice da
+    /// regra e nome (formato do `pack` da fronteira).
+    static func classifiedEntries(_ fe: FolderEntries) -> [ProjectEntry] {
+        let rules: [ProjectExclusionRule] = fe.rules.map { r in
+            var source = names(r.dir).map { String(decoding: $0, as: UTF8.self) }
+            source.append(".gitignore")
+            return ProjectExclusionRule(source: source.joined(separator: "/"), line: r.line, pattern: String(decoding: r.text, as: UTF8.self))
+        }
+        var out: [ProjectEntry] = []
+        fe.entries.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var i = 0
+            while i + 18 <= raw.count {
+                let kind: ProjectEntry.Kind
+                switch raw[i] {
+                case 0: kind = .folder
+                case 1: kind = .file
+                case 2: kind = .symlink
+                default: kind = .other
+                }
+                let exclusion: ProjectExclusion
+                switch raw[i + 1] {
+                case 1: exclusion = .included
+                case 2: exclusion = .excluded
+                case 3: exclusion = .excludedInherited
+                case 4: exclusion = .hiddenByPuga
+                default: exclusion = .none
+                }
+                let id = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: i + 2, as: UInt64.self))
+                let ruleIndex = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: i + 10, as: UInt32.self)))
+                let len = Int(UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: i + 14, as: UInt32.self)))
+                guard i + 18 + len <= raw.count else { return }
+                out.append(ProjectEntry(name: Data(raw[(i + 18)..<(i + 18 + len)]), kind: kind, fileID: id,
+                                        exclusion: exclusion, rule: ruleIndex < rules.count ? rules[ruleIndex] : nil))
+                i += 18 + len
+            }
+        }
+        return out
+    }
+
     static func listError(_ e: ListFailureKind) -> ProjectListError {
         switch e {
         case .permissionDenied: .permissionDenied
@@ -221,6 +289,7 @@ enum ProjectPacking {
             },
             moved: c.moved.map(ProjectFolderID.init(raw:)),
             dropped: c.dropped.map(ProjectFolderID.init(raw:)),
+            reclassified: c.reclassified.map(ProjectFolderID.init(raw:)),
             errors: Dictionary(c.errors.map { (ProjectFolderID(raw: $0.folder), listError($0.error)) }, uniquingKeysWith: { _, b in b }),
             discarded: Int(c.discarded))
     }
@@ -296,6 +365,12 @@ private final class ProjectEngine: @unchecked Sendable {
     private var folderWatchers: [UInt32: ProjectFolderWatcher] = [:]
     /// Pastas cujo descritor kqueue está sendo aberto (numa vaga).
     private var openingWatchers = Set<UInt32>()
+    /// Pasta ampla: observador do `.gitignore` de cada pasta observada que tem um (ADR
+    /// 0007, E2): gravações no mesmo arquivo não mudam a pasta, e o kqueue da pasta não as
+    /// vê. Contado no mesmo orçamento do kqueue pelo núcleo.
+    private var ruleWatchers: [UInt32: (fileID: UInt64, watcher: ProjectFolderWatcher)] = [:]
+    private var openingRuleWatchers = Set<UInt32>()
+    private var ruleWatcherCount = 0
     private var rootWatcher: ProjectFolderWatcher?
     private var rootWatchGeneration: UInt64 = 0
     private var timer: DispatchSourceTimer?
@@ -370,6 +445,11 @@ private final class ProjectEngine: @unchecked Sendable {
     var isCheckPending: Bool { lock.withLock { checkPending } }
     var counters: (inFlight: Int, queued: Int, peak: Int, applied: Int, pumps: Int, checks: Int, fsevents: Int, discarded: Int, watchers: Int) {
         lock.withLock { (inFlight, queued, peak, applied, pumps, checksRun, fseventsReceived, eventsDiscarded, watcherCount) }
+    }
+
+    /// Observadores de `.gitignore` abertos (pasta ampla, ADR 0007).
+    var ruleWatchersOpen: Int {
+        lock.withLock { ruleWatcherCount }
     }
 
     // MARK: Releituras
@@ -743,6 +823,64 @@ private final class ProjectEngine: @unchecked Sendable {
             }
         }
         lock.withLock { watcherCount = folderWatchers.count }
+        syncRuleWatchers(model: model, suspended: suspendedNow)
+    }
+
+    /// Observadores dos `.gitignore` = os que o núcleo contou no orçamento (ADR 0007, E2).
+    /// Abrir pode ficar preso no sistema, como abrir uma pasta (P7): roda numa vaga, com o
+    /// mesmo custo.
+    private func syncRuleWatchers(model: ProjectModel, suspended suspendedNow: Bool) {
+        let wanted = Dictionary(model.observedRuleFiles().map { ($0.folder, $0.fileId) }, uniquingKeysWith: { a, _ in a })
+        for (id, w) in ruleWatchers where wanted[id] != w.fileID || suspendedNow {
+            w.watcher.cancel()
+            ruleWatchers[id] = nil
+        }
+        if !suspendedNow {
+            for (id, fileID) in wanted where ruleWatchers[id] == nil && !openingRuleWatchers.contains(id) {
+                guard let packed = model.components(id: id) else { continue }
+                var path = rootPath
+                for n in ProjectPacking.names(packed) { path.append(UInt8(ascii: "/")); path.append(n) }
+                path.append(contentsOf: Array("/.gitignore".utf8))
+                openingRuleWatchers.insert(id)
+                let filePath = path
+                registry.submit(currentMount(), kind: .operation, cost: ProjectBlockingCost.folderWatch, owner: self, ownerCap: listingCap,
+                                dropped: { [self] in work.async { [self] in openingRuleWatchers.remove(id) } }) { [self] in
+                    let opened = projectOpenRuleFile(path: filePath, expectedFileID: fileID)
+                    work.async { [self] in installRuleWatcher(id: id, fileID: fileID, opened) }
+                }
+            }
+        }
+        lock.withLock { ruleWatcherCount = ruleWatchers.count }
+    }
+
+    /// Resultado da abertura do observador do `.gitignore` (fila de trabalho).
+    private func installRuleWatcher(id: UInt32, fileID: UInt64, _ opened: ProjectFolderOpen) {
+        openingRuleWatchers.remove(id)
+        let stillWanted = !isClosed && !lock.withLock({ suspended }) && ruleWatchers[id] == nil
+            && (model?.observedRuleFiles().contains { $0.folder == id && $0.fileId == fileID } ?? false)
+        switch opened {
+        case .watcher(let fd):
+            guard stillWanted else { Darwin.close(fd); return }
+            let w = ProjectFolderWatcher(fd: fd, owned: true, folder: id, parent: nil, mask: [.write, .extend, .attrib, .delete, .rename, .revoke, .link], queue: events) { [weak self] _ in
+                self?.ruleFileEvent(id: id)
+            }
+            ruleWatchers[id] = (fileID, w)
+        case .noDescriptor:
+            // Sem descritor: a pasta inteira fica "não observada" (possivelmente
+            // desatualizada) e o observador dela também sai.
+            if stillWanted, model?.ruleWatchFailed(id: id) == true { syncFolderWatchers() }
+        case .moved:
+            // O arquivo mudou (substituído ou apagado): a pasta é relida e o núcleo decide.
+            if stillWanted { ruleFileEvent(id: id) }
+        }
+        lock.withLock { ruleWatcherCount = ruleWatchers.count }
+    }
+
+    /// Aviso do `.gitignore` de uma pasta ampla: relê a pasta (o `.gitignore` é lido junto).
+    private func ruleFileEvent(id: UInt32) {
+        guard let model, !isClosed else { return }
+        _ = model.markDirty(id: id)
+        requestPump(immediate: false)
     }
 
     /// Resultado da abertura do descritor kqueue (fila de trabalho).
@@ -770,7 +908,12 @@ private final class ProjectEngine: @unchecked Sendable {
     private func stopFolderWatchers() {
         for w in folderWatchers.values { w.cancel() }
         folderWatchers.removeAll()
-        lock.withLock { watcherCount = 0 }
+        for w in ruleWatchers.values { w.watcher.cancel() }
+        ruleWatchers.removeAll()
+        lock.withLock {
+            watcherCount = 0
+            ruleWatcherCount = 0
+        }
     }
 
     private func stopObservation(keepTimer: Bool) {
@@ -980,8 +1123,8 @@ final class ProjectSession {
     }
 
     func entries(_ folder: ProjectFolderID) -> [ProjectEntry]? {
-        guard let m = try? model(), let packed = m.entries(id: folder.raw) else { return nil }
-        return ProjectPacking.entries(packed)
+        guard let m = try? model(), let fe = m.classifiedEntries(id: folder.raw) else { return nil }
+        return ProjectPacking.classifiedEntries(fe)
     }
 
     func state(_ folder: ProjectFolderID) -> ProjectFolderState? {
@@ -1018,8 +1161,8 @@ final class ProjectSession {
     /// Entradas de uma pasta, de qualquer fila (P5: a ordem do Finder é calculada fora da
     /// thread principal, T2). `nil` se a pasta não está listada ou o projeto encerrou.
     nonisolated func entriesOffMain(_ folder: ProjectFolderID) -> [ProjectEntry]? {
-        guard !engine.isClosed, let m = engine.model, let packed = m.entries(id: folder.raw) else { return nil }
-        return ProjectPacking.entries(packed)
+        guard !engine.isClosed, let m = engine.model, let fe = m.classifiedEntries(id: folder.raw) else { return nil }
+        return ProjectPacking.classifiedEntries(fe)
     }
 
     /// Fase da listagem pendente de uma pasta, de qualquer fila (P8): aguardando vaga ou em
@@ -1108,6 +1251,8 @@ final class ProjectSession {
     var fseventsReceived: Int { engine.counters.fsevents }
     var eventsDiscarded: Int { engine.counters.discarded }
     var kqueueWatchers: Int { engine.counters.watchers }
+    /// Observadores de `.gitignore` abertos numa pasta ampla (ADR 0007, E2).
+    var ruleWatchers: Int { engine.ruleWatchersOpen }
     /// Entrega eventos sintéticos ao mesmo tratamento do FSEvents (testes: perdas,
     /// duplicados, fora de ordem, marcadores).
     nonisolated func injectFSEventsForTests(_ batch: [ProjectFSEvent]) { engine.events.async { [engine] in engine.handleFSEvents(batch) } }

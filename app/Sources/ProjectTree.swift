@@ -60,6 +60,9 @@ final class ProjectNode: NSObject, @unchecked Sendable {
     private(set) var displayName: String
     private(set) var kind: ProjectEntry.Kind
     private(set) var fileID: UInt64
+    /// Classificação pelas regras de exclusão (ADR 0007, Q5), vinda do núcleo.
+    fileprivate(set) var exclusion: ProjectExclusion
+    fileprivate(set) var exclusionRule: ProjectExclusionRule?
     fileprivate(set) weak var parent: ProjectNode?
     /// Pasta no modelo do núcleo (expandida e ainda conhecida).
     fileprivate(set) var folder: ProjectFolderID?
@@ -83,25 +86,34 @@ final class ProjectNode: NSObject, @unchecked Sendable {
     /// Linha "Carregando…", "Pasta vazia" ou o erro, como filho da pasta.
     private(set) lazy var placeholder = ProjectPlaceholder(owner: self)
 
-    init(name: Data, kind: ProjectEntry.Kind, fileID: UInt64, parent: ProjectNode?) {
+    init(name: Data, kind: ProjectEntry.Kind, fileID: UInt64, parent: ProjectNode?,
+         exclusion: ProjectExclusion = .none, rule: ProjectExclusionRule? = nil) {
         self.name = name
         self.displayName = String(decoding: name, as: UTF8.self)
         self.kind = kind
         self.fileID = fileID
+        self.exclusion = exclusion
+        self.exclusionRule = rule
         self.parent = parent
+    }
+
+    convenience init(_ key: ProjectSortKey, parent: ProjectNode?) {
+        self.init(name: key.name, kind: key.kind, fileID: key.fileID, parent: parent, exclusion: key.exclusion, rule: key.rule)
     }
 
     var isFolder: Bool { kind == .folder }
 
-    /// Ocultado pelo Puga (D4): fora da navegação normal, visível sob pedido.
-    var isPugaHidden: Bool { (name.count == 4 || name.count == 9) && Self.hiddenNames.contains(name) }
-    static let hiddenNames: Set<Data> = [Data(".git".utf8), Data(".DS_Store".utf8)]
+    /// Ocultado pelo Puga (D4): fora da navegação normal, visível sob pedido. A lista
+    /// (`.git`, `.DS_Store`) é definida no núcleo (ADR 0007, Q5).
+    var isPugaHidden: Bool { exclusion == .hiddenByPuga }
 
     fileprivate func renamed(to key: ProjectSortKey) {
         name = key.name
         displayName = key.display as String
         kind = key.kind
         fileID = key.fileID
+        exclusion = key.exclusion
+        exclusionRule = key.rule
     }
 
     /// Renomeado ou substituído (busca por pasta conhecida): o mesmo nó, dados novos.
@@ -110,6 +122,16 @@ final class ProjectNode: NSObject, @unchecked Sendable {
         displayName = other.displayName
         kind = other.kind
         fileID = other.fileID
+        exclusion = other.exclusion
+        exclusionRule = other.exclusionRule
+    }
+
+    /// Nova classificação (regras de exclusão alteradas). Devolve se mudou.
+    fileprivate func reclassify(_ e: ProjectEntry) -> Bool {
+        guard exclusion != e.exclusion || exclusionRule != e.rule else { return false }
+        exclusion = e.exclusion
+        exclusionRule = e.rule
+        return true
     }
 
     fileprivate func setChildren(_ kids: [ProjectNode]) {
@@ -191,12 +213,16 @@ final class ProjectSortKey: NSObject, @unchecked Sendable {
     let display: NSString
     let kind: ProjectEntry.Kind
     let fileID: UInt64
+    let exclusion: ProjectExclusion
+    let rule: ProjectExclusionRule?
 
     init(_ e: ProjectEntry) {
         name = e.name
         display = String(decoding: e.name, as: UTF8.self) as NSString
         kind = e.kind
         fileID = e.fileID
+        exclusion = e.exclusion
+        rule = e.rule
     }
 
     /// Pastas primeiro; cada grupo na ordem do Finder; empate desfeito pelos bytes.
@@ -265,7 +291,7 @@ final class ProjectSorter: @unchecked Sendable {
                 return
             }
             bases[folder] = (epoch, keys)
-            let nodes = keys.map { ProjectNode(name: $0.name, kind: $0.kind, fileID: $0.fileID, parent: parent) }
+            let nodes = keys.map { ProjectNode($0, parent: parent) }
             done(.full(nodes))
         }
     }
@@ -282,13 +308,13 @@ final class ProjectSorter: @unchecked Sendable {
             let c: ComparisonResult = i == old.count ? .orderedDescending : j == new.count ? .orderedAscending : old[i].finderCompare(new[j])
             switch c {
             case .orderedSame:
-                if old[i].fileID != new[j].fileID || old[i].kind != new[j].kind { updated.append((i, new[j])) }
+                if old[i].fileID != new[j].fileID || old[i].kind != new[j].kind || old[i].exclusion != new[j].exclusion || old[i].rule != new[j].rule { updated.append((i, new[j])) }
                 i += 1; j += 1
             case .orderedAscending:
                 removed.insert(i); i += 1
             case .orderedDescending:
                 let k = new[j]
-                inserted.append((j, ProjectNode(name: k.name, kind: k.kind, fileID: k.fileID, parent: parent)))
+                inserted.append((j, ProjectNode(k, parent: parent)))
                 j += 1
             }
         }
@@ -446,6 +472,8 @@ final class ProjectTree {
     private(set) var appliedUpdates = 0
     private(set) var fullSorts = 0
     private(set) var incrementalUpdates = 0
+    /// Reclassificações aplicadas (regras de exclusão alteradas, ADR 0007).
+    private(set) var reclassifications = 0
     /// Duração da última aplicação na thread principal (s).
     private(set) var lastApplyDuration = 0.0
     private(set) var maxApplyDuration = 0.0
@@ -668,6 +696,10 @@ final class ProjectTree {
             enqueueSort(node, change: f)
         }
         for id in c.dropped { drop(id) }
+        for id in c.reclassified {
+            guard let node = folderNodes[id.raw] else { continue }
+            enqueueReclassify(node)
+        }
         var touched = Set(c.folders.map(\.folder.raw))
         touched.formUnion(c.errors.keys.map(\.raw))
         requestStates(touched.compactMap { folderNodes[$0] }, all: true)
@@ -686,6 +718,32 @@ final class ProjectTree {
                 MainActor.assumeIsolated { self?.sorted(folder.raw, epoch, out, urgent: urgent) }
             }
         }
+    }
+
+    /// Regras de exclusão alteradas (ADR 0007, Q5): a classificação das entradas da pasta
+    /// é relida fora da thread principal, na fila de ordenação (depois das ordenações já
+    /// pedidas), e só as linhas que mudaram são redesenhadas. A ordem não muda.
+    private func enqueueReclassify(_ node: ProjectNode) {
+        guard let folder = node.folder else { return }
+        let epoch = epochs[folder.raw, default: 0]
+        let session = self.session
+        sorter.queue.async { [weak self] in
+            guard let entries = session.entriesOffMain(folder) else { return }
+            let byName = Dictionary(entries.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.reclassified(folder.raw, epoch, byName) }
+            }
+        }
+    }
+
+    private func reclassified(_ folder: UInt32, _ epoch: UInt64, _ byName: [Data: ProjectEntry]) {
+        guard !isClosed, epochs[folder, default: 0] == epoch, let node = folderNodes[folder] else { return }
+        var rows: [ProjectNode] = []
+        for c in node.children {
+            if let e = byName[c.name], c.reclassify(e) { rows.append(c) }
+        }
+        reclassifications += 1
+        if !rows.isEmpty { each { $0.tree(self, rowsChanged: rows) } }
     }
 
     private func sorted(_ folder: UInt32, _ epoch: UInt64, _ out: ProjectSortOutput, urgent: Bool) {
@@ -786,7 +844,7 @@ final class ProjectTree {
                     reused.renamed(to: key) // renomeado: o mesmo nó (expansão e seleção acompanham)
                     n = reused
                 } else {
-                    n = ProjectNode(name: key.name, kind: key.kind, fileID: key.fileID, parent: node)
+                    n = ProjectNode(key, parent: node)
                 }
                 kids.insert(n, at: i)
             }

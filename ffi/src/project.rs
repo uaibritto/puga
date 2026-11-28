@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use orka_core::project::budget::{self, DescriptorBudget};
 use orka_core::project::listing::{Entry, EntryKind, ListError};
 use orka_core::project::root::{RootCheck, RootHandle, RootOpenError};
-use orka_core::project::{Changes, FolderId, Generation, ListRequest, ListResult, ModelError, Observation, Project, broad};
+use orka_core::project::{Changes, EntryExclusion, FolderId, Generation, ListRequest, ListResult, ModelError, Observation, Project, broad};
 
 /// Formatos empacotados (todos os inteiros em little-endian).
 ///
@@ -31,8 +31,24 @@ use orka_core::project::{Changes, FolderId, Generation, ListRequest, ListResult,
 /// - **Entradas:** repetição de `u8` (tipo: 0 pasta, 1 arquivo, 2 link, 3 outro) + `u64`
 ///   (identificador) + `u32` (tamanho) + bytes do nome.
 /// - **Renomeações:** nomes em pares (antigo, novo).
+/// - **Entradas classificadas** (ADR 0007): repetição de `u8` (tipo) + `u8`
+///   (classificação: 0 sem marca, 1 incluída por negação, 2 excluída, 3 excluída por
+///   estar numa pasta excluída, 4 ocultada pelo Puga) + `u64` (identificador) + `u32`
+///   (índice da regra em `FolderEntries::rules`, ou `u32::MAX`) + `u32` (tamanho) + bytes
+///   do nome.
 pub mod pack {
     use super::{Entry, EntryKind};
+    use orka_core::project::EntryExclusion;
+
+    pub fn exclusion_code(e: EntryExclusion) -> u8 {
+        match e {
+            EntryExclusion::None => 0,
+            EntryExclusion::Included => 1,
+            EntryExclusion::Excluded => 2,
+            EntryExclusion::ExcludedInherited => 3,
+            EntryExclusion::HiddenByPuga => 4,
+        }
+    }
 
     pub fn names<'a>(names: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<u8> {
         let mut out = Vec::new();
@@ -204,6 +220,8 @@ pub struct ProjectListRequest {
     pub seq: u64,
     /// Nomes a partir da raiz, empacotados (vazio: a própria raiz).
     pub components: Vec<u8>,
+    /// Ler o `.gitignore` da pasta (ADR 0007, Q5).
+    pub read_rules: bool,
 }
 
 /// Mudanças numa pasta; os nomes vão empacotados.
@@ -229,6 +247,8 @@ pub struct ProjectChanges {
     pub folders: Vec<FolderChangesData>,
     pub moved: Vec<u32>,
     pub dropped: Vec<u32>,
+    /// Pastas em que a classificação de alguma entrada mudou (ADR 0007, Q5).
+    pub reclassified: Vec<u32>,
     pub errors: Vec<FolderFailure>,
     /// Resultados que não valem mais (geração encerrada, pasta fora do modelo, mais
     /// antigos que o aplicado, ou já aplicados).
@@ -252,10 +272,36 @@ impl From<Changes> for ProjectChanges {
                 .collect(),
             moved: c.moved.into_iter().map(FolderId::raw).collect(),
             dropped: c.dropped.into_iter().map(FolderId::raw).collect(),
+            reclassified: c.reclassified.into_iter().map(FolderId::raw).collect(),
             errors: c.errors.iter().map(|(id, e)| FolderFailure { folder: id.raw(), error: e.into() }).collect(),
             discarded: c.discarded as u64,
         }
     }
+}
+
+/// Regra de exclusão de uma ou mais entradas (dica e VoiceOver, ADR 0007, Q5).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EntryRule {
+    /// Pasta do `.gitignore`, a partir da raiz (nomes empacotados; vazio: a raiz).
+    pub dir: Vec<u8>,
+    pub line: u32,
+    /// Texto do padrão, como no arquivo.
+    pub text: Vec<u8>,
+}
+
+/// Entradas de uma pasta com a classificação, lidas de uma vez (coerentes entre si).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FolderEntries {
+    /// Formato "entradas classificadas" de [`pack`].
+    pub entries: Vec<u8>,
+    pub rules: Vec<EntryRule>,
+}
+
+/// `.gitignore` de uma pasta ampla com observador próprio (ADR 0007, E2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RuleFileWatch {
+    pub folder: u32,
+    pub file_id: u64,
 }
 
 /// Estado de uma pasta para a interface.
@@ -459,7 +505,7 @@ impl ProjectRoot {
         let generation = Generation::from_raw(request.generation);
         let folder = FolderId::from_raw(request.folder);
         let e = ListError::VolumeUnavailable;
-        let result = ListResult { generation, folder, seq: request.seq, outcome: Err(e.clone()) };
+        let result = ListResult::new(generation, folder, request.seq, Err(e.clone()));
         Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some((&e).into()), result: Mutex::new(Some(result)), unanswered: Mutex::new(false) })
     }
 
@@ -478,7 +524,7 @@ impl ProjectRoot {
         // aplicável e a pasta continua "verificando" até a raiz ser conferida e a pasta
         // marcada de novo).
         let as_error = |e: ListError| {
-            let result = ListResult { generation, folder, seq: request.seq, outcome: Err(e.clone()) };
+            let result = ListResult::new(generation, folder, request.seq, Err(e.clone()));
             Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some((&e).into()), result: Mutex::new(Some(result)), unanswered: Mutex::new(false) })
         };
         let dir = {
@@ -495,7 +541,7 @@ impl ProjectRoot {
             // Por exemplo, EMFILE: erro aplicável, para a pasta não ficar "verificando".
             Err(e) => return as_error(ListError::Io(e.raw_os_error().unwrap_or(5))),
         };
-        let result = ListRequest { generation, folder, seq: request.seq, components }.run(&dir);
+        let result = ListRequest { generation, folder, seq: request.seq, components, read_rules: request.read_rules }.run(&dir);
         let failure = result.outcome.as_ref().err().map(ListFailureKind::from);
         Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure, result: Mutex::new(Some(result)), unanswered: Mutex::new(false) })
     }
@@ -616,7 +662,7 @@ impl ProjectModel {
         self.get()
             .take_requests()
             .into_iter()
-            .map(|r| ProjectListRequest { generation: r.generation.raw(), folder: r.folder.raw(), seq: r.seq, components: pack::names(&r.components) })
+            .map(|r| ProjectListRequest { generation: r.generation.raw(), folder: r.folder.raw(), seq: r.seq, components: pack::names(&r.components), read_rules: r.read_rules })
             .collect()
     }
 
@@ -651,6 +697,49 @@ impl ProjectModel {
     /// Pastas com observador do orçamento (adaptador kqueue, P4).
     pub fn observed_folders(&self) -> Vec<u32> {
         self.get().observed_folders().into_iter().map(FolderId::raw).collect()
+    }
+
+    /// `.gitignore` das pastas amplas com observador próprio (adaptador kqueue, ADR 0007).
+    pub fn observed_rule_files(&self) -> Vec<RuleFileWatch> {
+        self.get().observed_rule_files().into_iter().map(|(f, file_id)| RuleFileWatch { folder: f.raw(), file_id }).collect()
+    }
+
+    /// O adaptador não conseguiu abrir o observador do `.gitignore`: a pasta fica "não
+    /// observada" e os dois descritores voltam ao orçamento.
+    pub fn rule_watch_failed(&self, id: u32) -> bool {
+        let mut p = self.get();
+        p.rule_watch_failed(folder(id), &mut self.budget.get())
+    }
+
+    /// Entradas da última listagem com a classificação e as regras, lidas de uma vez
+    /// (ADR 0007, Q5).
+    pub fn classified_entries(&self, id: u32) -> Option<FolderEntries> {
+        let p = self.get();
+        let f = folder(id);
+        let entries = p.entries(f)?;
+        let classes = p.entry_classes(f)?;
+        let mut rules: Vec<EntryRule> = Vec::new();
+        // Uma regra por (pasta do .gitignore, linha): muitas entradas costumam ter a mesma.
+        let mut index: std::collections::HashMap<(&[Vec<u8>], u32), u32> = std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for (i, e) in entries.iter().enumerate() {
+            let c = classes.get(i);
+            let exclusion = c.map_or(EntryExclusion::None, |c| c.exclusion);
+            let rule = match c.and_then(|c| c.rule.as_ref()) {
+                None => u32::MAX,
+                Some(r) => *index.entry((r.dir.as_slice(), r.line)).or_insert_with(|| {
+                    rules.push(EntryRule { dir: pack::names(&r.dir), line: r.line, text: r.text.clone() });
+                    (rules.len() - 1) as u32
+                }),
+            };
+            out.push(pack::kind_code(e.kind));
+            out.push(pack::exclusion_code(exclusion));
+            out.extend_from_slice(&e.file_id.to_le_bytes());
+            out.extend_from_slice(&rule.to_le_bytes());
+            out.extend_from_slice(&(e.name.len() as u32).to_le_bytes());
+            out.extend_from_slice(&e.name);
+        }
+        Some(FolderEntries { entries: out, rules })
     }
 
     /// Identificador da pasta no sistema de arquivos (0 para a raiz).

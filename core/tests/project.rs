@@ -743,7 +743,7 @@ fn volume_indisponivel_nao_apaga_o_modelo() {
     // A listagem da raiz volta com "volume indisponível" (volume ejetado).
     p.mark_dirty(ROOT);
     let r = p.take_requests().remove(0);
-    let ch = p.apply(vec![ListResult { generation: r.generation, folder: ROOT, seq: r.seq, outcome: Err(ListError::VolumeUnavailable) }], &mut bud);
+    let ch = p.apply(vec![ListResult::new(r.generation, ROOT, r.seq, Err(ListError::VolumeUnavailable))], &mut bud);
     assert_eq!(ch.errors, vec![(ROOT, ListError::VolumeUnavailable)]);
     assert!(ch.dropped.is_empty(), "nada sai do modelo");
     assert_eq!(p.error(ROOT), Some(&ListError::VolumeUnavailable), "o erro diz que a listagem não é atual");

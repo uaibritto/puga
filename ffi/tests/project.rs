@@ -96,11 +96,11 @@ fn resultado_aplicado_uma_vez_e_dados_malformados() {
     assert_eq!(model.apply(vec![l]).discarded, 1, "o mesmo resultado não é aplicado duas vezes");
     assert_eq!(model.mark_dirty_paths(b(&t.0), vec![9, 0, 0, 0, b'x']), Err(ModelFailure::Malformed));
     // Componentes malformados num pedido forjado: erro, nunca pânico.
-    let bad = ProjectListRequest { generation: model.generation(), folder: 0, seq: 99, components: vec![7] };
+    let bad = ProjectListRequest { generation: model.generation(), folder: 0, seq: 99, components: vec![7], read_rules: true };
     assert!(root.list(bad).failure().is_some());
     // Pasta inexistente e geração forjada.
     assert_eq!(model.expand(77, b"x".to_vec()), Err(ModelFailure::UnknownFolder));
-    let forged = ProjectListRequest { generation: model.generation() + 1000, folder: 0, seq: 1, components: vec![] };
+    let forged = ProjectListRequest { generation: model.generation() + 1000, folder: 0, seq: 1, components: vec![], read_rules: true };
     assert_eq!(model.apply(vec![root.list(forged)]).discarded, 1);
 }
 
@@ -196,4 +196,96 @@ fn orcamento_e_encerramento() {
     assert_eq!(budget.in_use(), 0);
     assert_eq!(model.apply(late).discarded, 1, "resultado atrasado de projeto encerrado");
     assert_eq!(model.expand(0, b"a".to_vec()), Err(ModelFailure::Closed));
+}
+
+/// Entradas classificadas (ADR 0007): (tipo, classificação, identificador, regra, nome).
+fn unclassified(mut d: &[u8]) -> Vec<(u8, u8, u64, u32, Vec<u8>)> {
+    let mut out = Vec::new();
+    while !d.is_empty() {
+        let kind = d[0];
+        let class = d[1];
+        let id = u64::from_le_bytes(d[2..10].try_into().unwrap());
+        let rule = u32::from_le_bytes(d[10..14].try_into().unwrap());
+        let len = u32::from_le_bytes(d[14..18].try_into().unwrap()) as usize;
+        out.push((kind, class, id, rule, d[18..18 + len].to_vec()));
+        d = &d[18 + len..];
+    }
+    out.sort_by(|a, b| a.4.cmp(&b.4));
+    out
+}
+
+#[test]
+fn entradas_classificadas_e_reclassificacao() {
+    let t = Temp::new("classificadas");
+    fs::write(t.0.join(".gitignore"), b"*.o\ntarget/\n").unwrap();
+    fs::write(t.0.join("a.o"), b"").unwrap();
+    fs::write(t.0.join("b.o"), b"").unwrap();
+    fs::write(t.0.join("main.rs"), b"").unwrap();
+    fs::write(t.0.join(".DS_Store"), b"").unwrap();
+    fs::create_dir(t.0.join("target")).unwrap();
+    fs::write(t.0.join("target/x"), b"").unwrap();
+    let root = ProjectRoot::open(b(&t.0)).unwrap();
+    root.check();
+    let budget = ProjectBudget::new(0);
+    let model = ProjectModel::new(false, Arc::clone(&budget));
+    let reqs = model.take_requests();
+    assert!(reqs[0].read_rules, "a raiz lê o .gitignore");
+    let listings: Vec<_> = reqs.into_iter().map(|r| root.list(r)).collect();
+    model.apply(listings);
+    let fe = model.classified_entries(0).unwrap();
+    let e = unclassified(&fe.entries);
+    let by = |n: &str| e.iter().find(|x| x.4 == n.as_bytes()).unwrap().clone();
+    assert_eq!(by("a.o").1, 2);
+    assert_eq!(by("b.o").1, 2);
+    assert_eq!(by("a.o").3, by("b.o").3, "a mesma regra é enviada uma vez");
+    assert_eq!(by("main.rs").1, 0);
+    assert_eq!(by("main.rs").3, u32::MAX);
+    assert_eq!(by(".DS_Store").1, 4);
+    assert_eq!(by("target").1, 2);
+    assert_eq!(fe.rules.len(), 2);
+    let r = &fe.rules[by("target").3 as usize];
+    assert_eq!((r.dir.clone(), r.line, r.text.clone()), (Vec::new(), 2, b"target/".to_vec()));
+    // Formato antigo das entradas, sem classificação, continua igual (parte 1).
+    assert_eq!(unentries(&model.entries(0).unwrap()).len(), e.len());
+    // Pasta excluída expandida: herda, e o pedido não lê o .gitignore de dentro.
+    let target = model.expand(0, b"target".to_vec()).unwrap();
+    let reqs = model.take_requests();
+    assert!(!reqs[0].read_rules);
+    let listings: Vec<_> = reqs.into_iter().map(|r| root.list(r)).collect();
+    model.apply(listings);
+    assert_eq!(unclassified(&model.classified_entries(target).unwrap().entries)[0].1, 3);
+    // Mudar o .gitignore reclassifica.
+    fs::write(t.0.join(".gitignore"), b"main.rs\n").unwrap();
+    model.mark_dirty(0);
+    let ch = sync(&model, &root);
+    assert!(ch.reclassified.contains(&0) && ch.reclassified.contains(&target), "{:?}", ch.reclassified);
+    let e = unclassified(&model.classified_entries(0).unwrap().entries);
+    assert_eq!(e.iter().find(|x| x.4 == b"main.rs").unwrap().1, 2);
+    assert_eq!(e.iter().find(|x| x.4 == b"a.o").unwrap().1, 0);
+    assert!(model.classified_entries(999).is_none());
+}
+
+#[test]
+fn observador_do_gitignore_nas_pastas_amplas() {
+    let t = Temp::new("regras-amplas");
+    fs::write(t.0.join(".gitignore"), b"*.o\n").unwrap();
+    let root = ProjectRoot::open(b(&t.0)).unwrap();
+    root.check();
+    let budget = ProjectBudget::new(1);
+    let model = ProjectModel::new(true, Arc::clone(&budget));
+    sync(&model, &root);
+    // Uma vaga só: pasta e arquivo não cabem juntos; a raiz fica não observada.
+    assert_eq!(model.status(0).observation, Some(ObservationKind::NotObserved));
+    assert!(model.observed_rule_files().is_empty());
+    assert_eq!(budget.in_use(), 0);
+    let budget = ProjectBudget::new(2);
+    let model = ProjectModel::new(true, Arc::clone(&budget));
+    sync(&model, &root);
+    let w = model.observed_rule_files();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].folder, 0);
+    assert_eq!(budget.in_use(), 2);
+    assert!(model.rule_watch_failed(0));
+    assert_eq!(budget.in_use(), 0);
+    assert_eq!(model.status(0).observation, Some(ObservationKind::NotObserved));
 }

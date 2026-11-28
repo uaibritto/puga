@@ -142,3 +142,20 @@ func projectOpenFolder(path: Data, expectedFileID: UInt64) -> ProjectFolderOpen 
     }
     return .watcher(fd)
 }
+
+/// Abre o `.gitignore` de uma pasta ampla para observar (ADR 0007, E2), sem seguir links,
+/// e confere que é o arquivo regular listado (mesmo identificador).
+func projectOpenRuleFile(path: Data, expectedFileID: UInt64) -> ProjectFolderOpen {
+    var p = path
+    p.append(0)
+    let fd = p.withUnsafeBytes { open($0.bindMemory(to: CChar.self).baseAddress!, O_EVTONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
+    if fd < 0 {
+        return errno == EMFILE || errno == ENFILE ? .noDescriptor : .moved
+    }
+    var st = stat()
+    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, UInt64(st.st_ino) == expectedFileID else {
+        close(fd)
+        return .moved
+    }
+    return .watcher(fd)
+}

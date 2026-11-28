@@ -503,6 +503,132 @@ if hdiutil(["create", "-quiet", "-size", "32m", "-fs", "APFS", "-volname", "ORKA
     check(false, "imagem APFS para a pasta ampla (hdiutil)")
 }
 
+// ═════ 7b. Regras de exclusão (ADR 0007, E2): esmaecidos, dica, VoiceOver, reclassificação ═════
+/// Grava no mesmo arquivo (mesmo identificador): a pasta não muda, só o conteúdo.
+func writeInPlace(_ path: String, _ text: String) {
+    let h = FileHandle(forWritingAtPath: path)!
+    try! h.truncate(atOffset: 0)
+    h.write(Data(text.utf8))
+    try! h.close()
+}
+func inode(_ path: String) -> UInt64 { var st = stat(); stat(path, &st); return UInt64(st.st_ino) }
+@MainActor
+func cellView(_ sb: ProjectSidebarController, _ item: Any) -> ProjectCellView? {
+    let row = sb.outline.row(forItem: item)
+    guard row >= 0 else { return nil }
+    return sb.outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? ProjectCellView
+}
+@MainActor
+func dimmed(_ sb: ProjectSidebarController, _ n: ProjectNode) -> Bool { cellView(sb, n)?.textField?.textColor == .secondaryLabelColor }
+
+let r2 = base + "/regras"
+for d in ["target/debug", "src", ".git/objects"] { try! fm.createDirectory(atPath: r2 + "/" + d, withIntermediateDirectories: true) }
+for f in ["a.log", "keep.log", "src/main.rs", "src/b.log", "target/debug/app", "target/x.txt", ".env", ".DS_Store", ".git/HEAD"] { touch(r2 + "/" + f) }
+try! "target/\n*.log\n!keep.log\n".write(toFile: r2 + "/.gitignore", atomically: false, encoding: .utf8)
+try! "!*\n".write(toFile: r2 + "/target/.gitignore", atomically: false, encoding: .utf8)
+let we = openProject(r2)
+let se = sidebar(we)
+let te = we.project!.tree
+let eTarget = child(se, te.root, "target")!, eLog = child(se, te.root, "a.log")!, eKeep = child(se, te.root, "keep.log")!
+let eEnv = child(se, te.root, ".env")!, eSrc = child(se, te.root, "src")!
+check(eTarget.exclusion == .excluded && eLog.exclusion == .excluded && eKeep.exclusion == .included, "classificação do núcleo: excluídos e incluído por negação")
+check(eEnv.exclusion == .none && !dimmed(se, eEnv), "oculto com ponto (.env): sem marca (Q5)")
+check(dimmed(se, eTarget) && dimmed(se, eLog) && !dimmed(se, eKeep) && !dimmed(se, eSrc), "excluídos esmaecidos; os demais com a cor normal")
+check(cellView(se, eTarget)?.toolTip == "Corresponde à regra `target/` em .gitignore, linha 1", "dica: regra, arquivo e linha (\(cellView(se, eTarget)?.toolTip ?? "nil"))")
+check(cellLabel(se, eTarget) == "target, pasta, corresponde a uma regra de exclusão", "VoiceOver: \"corresponde a uma regra de exclusão\" no rótulo (\(cellLabel(se, eTarget) ?? "nil"))")
+check(cellView(se, eTarget)?.accessibilityHelp() == "Corresponde à regra `target/` em .gitignore, linha 1", "VoiceOver: a regra como ajuda")
+check(cellView(se, eKeep)?.toolTip == nil && cellLabel(se, eKeep) == "keep.log, arquivo", "incluído por negação: sem dica nem marca")
+// Expandir uma pasta excluída: só os filhos diretos, todos herdando; o .gitignore de dentro não vale.
+let appliedBefore7b = te.session.appliedResults
+se.outline.expandItem(eTarget)
+check(waitUntil { eTarget.listed }, "pasta excluída expande normalmente")
+spin(0.2)
+let eDebug = child(se, eTarget, "debug")!, eX = child(se, eTarget, "x.txt")!
+check(eDebug.exclusion == .excludedInherited && eX.exclusion == .excludedInherited, "os filhos herdam a exclusão (a negação de dentro não traz de volta)")
+check(!eDebug.expanded && eDebug.folder == nil && te.session.appliedResults == appliedBefore7b + 1, "nenhuma leitura além dos filhos diretos")
+check(cellView(se, eX)?.toolTip == "Dentro de uma pasta que corresponde à regra `target/` em .gitignore, linha 1", "dica do item herdado")
+check(dimmed(se, eX), "item herdado esmaecido")
+// .git com ⇧⌘.: ocultado pelo Puga, e o que está dentro dele aparece como na parte 1.
+se.toggleHiddenItems(nil)
+let eGit = child(se, te.root, ".git")!
+check(eGit.isPugaHidden && dimmed(se, eGit), ".git visível sob pedido, esmaecido como na parte 1")
+se.outline.expandItem(eGit)
+check(waitUntil { eGit.listed }, ".git expandido")
+let eHead = child(se, eGit, "HEAD")!
+check(eHead.exclusion == .none && !dimmed(se, eHead), "dentro de .git: nada de regras nem esmaecimento (como na parte 1)")
+se.outline.collapseItem(eGit)
+se.toggleHiddenItems(nil)
+se.outline.expandItem(eSrc)
+check(waitUntil { eSrc.listed }, "src expandida")
+let eB = child(se, eSrc, "b.log")!
+check(eB.exclusion == .excluded, "regra da raiz vale na subpasta")
+snapshot(we, "exclusao")
+// Gravar no mesmo .gitignore (FSEvents): reclassifica em cerca de 1 s, sem mudar a ordem.
+let ino0 = inode(r2 + "/.gitignore")
+let order0 = rowTexts(se)
+var t7b = Date()
+writeInPlace(r2 + "/.gitignore", "target/\nsrc/\n")
+check(inode(r2 + "/.gitignore") == ino0, "gravação no mesmo arquivo (mesmo identificador)")
+check(waitUntil(5) { eLog.exclusion == .none && eB.exclusion == .excludedInherited && eSrc.exclusion == .excluded }, "reclassificado: a.log volta, src passa a ser excluída e b.log herda")
+measure(String(format: "reclassificação depois de gravar no .gitignore (projeto comum): %.0f ms", Date().timeIntervalSince(t7b) * 1000))
+check(!dimmed(se, eLog) && dimmed(se, eSrc) && dimmed(se, eB), "linhas redesenhadas com a cor nova")
+check(rowTexts(se) == order0, "a ordem e as linhas não mudam")
+check(te.reclassifications > 0, "só reclassificação, sem nova ordenação das linhas")
+// Apagar o .gitignore: nada excluído.
+try! fm.removeItem(atPath: r2 + "/.gitignore")
+check(waitUntil(5) { eTarget.exclusion == .none && eSrc.exclusion == .none && eB.exclusion == .none && eX.exclusion == .none }, "sem .gitignore: nada esmaecido")
+we.window?.close()
+spin(0.2)
+
+// Pasta ampla (raiz de volume): o .gitignore tem observador próprio, no mesmo orçamento.
+let dmg2 = base + "/regras.dmg", mnt2 = base + "/mnt-regras"
+try? fm.createDirectory(atPath: mnt2, withIntermediateDirectories: true)
+if hdiutil(["create", "-quiet", "-size", "16m", "-fs", "APFS", "-volname", "ORKAE2", dmg2]) && hdiutil(["attach", "-quiet", "-nobrowse", "-mountpoint", mnt2, dmg2]) {
+    try! fm.createDirectory(atPath: mnt2 + "/p", withIntermediateDirectories: true)
+    try! fm.createDirectory(atPath: mnt2 + "/q", withIntermediateDirectories: true)
+    for f in ["x.o", "p/y.tmp", "p/z.txt", "q/w.tmp"] { touch(mnt2 + "/" + f) }
+    try! "*.o\n".write(toFile: mnt2 + "/.gitignore", atomically: false, encoding: .utf8)
+    try! "*.tmp\n".write(toFile: mnt2 + "/p/.gitignore", atomically: false, encoding: .utf8)
+    try! "*.tmp\n".write(toFile: mnt2 + "/q/.gitignore", atomically: false, encoding: .utf8)
+    let budgetBefore = delegate.projectBudget
+    delegate.projectBudget = ProjectDescriptorBudget(capacity: 4)
+    let wa = openProject(mnt2)
+    let sa = sidebar(wa)
+    let ta = wa.project!.tree
+    check(ta.isBroad, "raiz de volume: pasta ampla")
+    let aX = child(sa, ta.root, "x.o")!, aP = child(sa, ta.root, "p")!, aQ = child(sa, ta.root, "q")!
+    check(aX.exclusion == .excluded, "pasta ampla: regras valem nas pastas expandidas")
+    check(waitUntil { ta.session.ruleWatchers == 1 } && delegate.projectBudget.inUse == 2, "raiz e o .gitignore dela: 2 do orçamento")
+    sa.outline.expandItem(aP)
+    check(waitUntil { aP.listed && ta.session.ruleWatchers == 2 && ta.session.kqueueWatchers == 1 }, "pasta com .gitignore: observador da pasta e do arquivo")
+    check(delegate.projectBudget.inUse == 4, "orçamento: 4 de 4")
+    let aZ = child(sa, aP, "z.txt")!
+    // Gravar no mesmo .gitignore de uma pasta ampla: o kqueue da pasta não vê; o do arquivo vê.
+    let inoP = inode(mnt2 + "/p/.gitignore")
+    t7b = Date()
+    writeInPlace(mnt2 + "/p/.gitignore", "z.txt\n")
+    check(inode(mnt2 + "/p/.gitignore") == inoP, "gravação no mesmo arquivo")
+    check(waitUntil(5) { aZ.exclusion == .excluded && child(sa, aP, "y.tmp")?.exclusion == ProjectExclusion.none }, "pasta ampla: gravação no .gitignore reclassifica sem \"Atualizar\"")
+    measure(String(format: "reclassificação depois de gravar no .gitignore (pasta ampla, kqueue do arquivo): %.0f ms", Date().timeIntervalSince(t7b) * 1000))
+    writeInPlace(mnt2 + "/.gitignore", "")
+    check(waitUntil(5) { aX.exclusion == .none }, "pasta ampla: .gitignore da raiz gravado no mesmo arquivo reclassifica")
+    // Sem orçamento para pasta e arquivo: a pasta fica possivelmente desatualizada.
+    sa.outline.expandItem(aQ)
+    check(waitUntil { aQ.listed }, "terceira pasta")
+    check(waitUntil { aQ.status == .possiblyStale }, "sem orçamento para pasta e .gitignore: \"Possivelmente desatualizada\"")
+    check(delegate.projectBudget.inUse <= 4, "orçamento respeitado (\(delegate.projectBudget.inUse) de 4)")
+    sa.outline.collapseItem(aP)
+    check(waitUntil { ta.session.ruleWatchers == 1 } && delegate.projectBudget.inUse == 2, "recolher devolve pasta e arquivo ao orçamento")
+    snapshot(wa, "exclusao-ampla")
+    wa.window?.close()
+    spin(0.2)
+    check(delegate.projectBudget.inUse == 0 && ta.isClosed && ta.session.ruleWatchers == 0, "fechar devolve tudo e fecha os observadores dos .gitignore")
+    delegate.projectBudget = budgetBefore
+    _ = hdiutil(["detach", "-quiet", "-force", mnt2])
+} else {
+    check(false, "imagem APFS para as regras numa pasta ampla (hdiutil)")
+}
+
 // ═════ 8. Desempenho: 10 mil e 100 mil entradas, enxurrada ═════
 let perf = base + "/perf"
 try! fm.createDirectory(atPath: perf + "/dez", withIntermediateDirectories: true)

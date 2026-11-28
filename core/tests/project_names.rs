@@ -132,13 +132,13 @@ fn modelo_nfc_e_nfd_coexistem_como_num_volume_de_rede() {
     let mut p = Project::new(false, &mut bud);
     let req = p.take_requests().remove(0);
     let dir = |name: &[u8], id| Entry { name: name.to_vec(), kind: EntryKind::Directory, file_id: id };
-    let ch = p.apply(vec![ListResult { generation: req.generation, folder: ROOT, seq: req.seq, outcome: Ok(vec![dir(NFC, 10), dir(NFD, 11)]) }], &mut bud);
+    let ch = p.apply(vec![ListResult::new(req.generation, ROOT, req.seq, Ok(vec![dir(NFC, 10), dir(NFD, 11)]))], &mut bud);
     assert_eq!(ch.folders[0].created.len(), 2, "duas entradas, sem colisão");
     let a = p.expand(ROOT, NFC, &mut bud).unwrap();
     let c = p.expand(ROOT, NFD, &mut bud).unwrap();
     assert_ne!(a, c);
     for r in p.take_requests() {
-        p.apply(vec![ListResult { generation: r.generation, folder: r.folder, seq: r.seq, outcome: Ok(vec![]) }], &mut bud);
+        p.apply(vec![ListResult::new(r.generation, r.folder, r.seq, Ok(vec![]))], &mut bud);
     }
     let mut ev = b"/vol/projeto/".to_vec();
     ev.extend_from_slice(NFD);

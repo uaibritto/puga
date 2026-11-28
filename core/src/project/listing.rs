@@ -52,12 +52,21 @@ const DIR_FLAGS: i32 = os::O_RDONLY | os::O_DIRECTORY | os::O_NOFOLLOW | os::O_C
 /// Lista a pasta em `components` (nomes a partir da raiz; vazio é a própria raiz). A
 /// ordem das entradas é a do sistema: a ordem de exibição é do Swift (T2).
 pub fn list(root: &OwnedFd, components: &[Vec<u8>]) -> Result<Vec<Entry>, ListError> {
+    list_with(root, components, |_, _| ()).map(|(entries, ())| entries)
+}
+
+/// Como [`list`], e chama `then` com o descritor da pasta listada e as entradas, na
+/// mesma operação (ADR 0007, Q1: o `.gitignore` e a sensibilidade do volume são lidos
+/// pela pasta que acabou de ser listada).
+pub fn list_with<T>(root: &OwnedFd, components: &[Vec<u8>], then: impl FnOnce(&OwnedFd, &[Entry]) -> T) -> Result<(Vec<Entry>, T), ListError> {
     let result = (|| {
         let mut current = os::open_at(root, b".", DIR_FLAGS).map_err(|e| ListError::from_io(&e))?;
         for name in components {
             current = os::open_at(&current, name, DIR_FLAGS).map_err(|e| ListError::from_io(&e))?;
         }
-        read_verified(&current)
+        let entries = read_verified(&current)?;
+        let extra = then(&current, &entries);
+        Ok((entries, extra))
     })();
     // Um volume que morre no meio da listagem devolve erros variados (P8: "não encontrada",
     // "não é uma pasta", E/S). Com o volume do descritor de partida fora, a causa é o volume.
