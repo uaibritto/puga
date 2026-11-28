@@ -56,4 +56,5 @@ poc/project-p1/a2/run.sh 3     # A2 experimental e orçamento de descritores, 3 
 poc/project-p1/fd/run-c3.sh    # recuperação, painel Abrir, fechar documentos, 2.048, descritores altos
 poc/project-p7/run.sh          # listagens presas: imagem com o diskimages-helper suspenso (SIGSTOP), ~2 min
 poc/project-p9/run.sh          # baterias do projeto abertas pelo Finder (limite recebido e elevado), ~25 min
+poc/project-p9/verificar-app.sh # o Puga.app final aberto pelo Finder: limite no log, projeto aberto, encerramento
 ```
