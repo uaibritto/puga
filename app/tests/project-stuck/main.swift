@@ -136,9 +136,13 @@ final class Project {
 
     /// `listed`: espera a raiz listada (falso quando as vagas da montagem estão todas presas:
     /// a listagem da raiz espera vaga, como projetado).
-    init(_ path: String, listings: Int = ProjectExplorerProvisional.maxConcurrentListings, listed: Bool = true) {
+    /// `indexLimit`: as seções da P8 precisam de pastas fora do cache para as listagens do
+    /// explorador ficarem presas; o índice (E3), que começa ao abrir o projeto, leria todas
+    /// e as deixaria no cache. Nelas, o índice existe mas para na raiz (limite 1). A seção
+    /// I usa o índice completo (`nil`).
+    init(_ path: String, listings: Int = ProjectExplorerProvisional.maxConcurrentListings, listed: Bool = true, indexLimit: UInt64? = 1) {
         session = ProjectSession(rootPath: Data(path.utf8), home: home, budget: ProjectDescriptorBudget(capacity: 64),
-                                 maxConcurrentListings: listings, observation: settings)
+                                 maxConcurrentListings: listings, observation: settings, indexLimit: indexLimit)
         tree = ProjectTree(session: session)
         let probe = session.onRootState
         session.onRootState = { [unowned self] s in roots.append(s); probe?(s) }
@@ -504,6 +508,89 @@ if section("T7") { // exFAT: sem UUID estável
     check(second != nil && second!.serial != first && second!.operations == 0, "G7 (exFAT): remontagem com entrada nova e sem herdar contagem (\(stuck) presas antes)")
     q.close()
     x.detach()
+}
+
+// ═════ I: índice com o volume parado (ADR 0007, seção 7.2) ═════
+print("\n## I: índice com o volume parado")
+@MainActor
+func indexState(_ p: Project) -> IndexStateKind? { p.session.indexStatusOffMain()?.presented }
+@MainActor
+func indexNotResponding(_ p: Project) -> Bool { p.session.indexStatusOffMain()?.status.incomplete.first == .volumeNotResponding }
+/// Um pouco de espera antes de cada listagem do índice: o percurso ainda está andando
+/// quando o volume para (a chamada presa é real: SIGSTOP).
+let slowIndex: @Sendable () -> Void = { Thread.sleep(forTimeInterval: 0.05) }
+if section("I") {
+    let vi = Volume("P8I")
+    // I1: leitura do índice presa: suspensão, vaga e descritores seguros, explorador com o
+    // resto das vagas, retomada sozinha até "disponível".
+    var p = Project(vi.mnt + "/p", listed: false, indexLimit: nil)
+    p.session.setIndexListingHookForTests(slowIndex)
+    _ = waitUntil(10) { p.tree.root.listed }
+    vi.stop()
+    check(waitUntil(9) { indexNotResponding(p) && indexState(p) == .incomplete }, "I1: leitura do índice presa: depois de 5 s, incompleto, \"O volume não responde\"")
+    check(p.session.indexRunning && (mountInfo(vi)?.operations ?? 0) >= 1 && registry.snapshot.operationDescriptors >= ProjectBlockingCost.listing,
+          "I1: a vaga e os descritores da leitura presa continuam ocupados")
+    let listingsStuck = p.session.indexListings
+    p.session.retryIndex()
+    spin(0.5)
+    check(p.session.indexListings == listingsStuck && p.session.indexPeakConcurrent == 1, "I1: \"Tentar de novo\" com a leitura presa: nenhuma tentativa paralela")
+    p.expand(1...40)
+    check(waitUntil(5) { (mountInfo(vi)?.operations ?? 0) == limits.perMount }, "I1: o explorador fica com as vagas restantes (\(mountInfo(vi)?.operations ?? -1) de \(limits.perMount) em uso)")
+    vi.resume()
+    check(waitUntil(20) { indexState(p) == .available }, "I1: volume de volta: o percurso continua sozinho até \"disponível\"")
+    check(p.session.indexPathsForTests().contains(Data("d40/f5".utf8)), "I1: índice completo depois da retomada")
+    p.close()
+    _ = waitUntil(5) { registry.snapshot.operations == 0 }
+
+    // I2: o volume morre com a leitura presa: indisponível.
+    vi.remount()
+    p = Project(vi.mnt + "/p", listed: false, indexLimit: nil)
+    p.session.setIndexListingHookForTests(slowIndex)
+    _ = waitUntil(10) { p.tree.root.listed }
+    vi.stop()
+    _ = waitUntil(9) { indexNotResponding(p) }
+    vi.killHelper()
+    check(waitUntil(15) { indexState(p) == .unavailable }, "I2: o volume morre com a leitura presa: índice indisponível (\(String(describing: indexState(p))))")
+    p.close()
+    _ = run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", vi.mnt], timeout: 30)
+    _ = waitUntil(10) { registry.snapshot.operations == 0 }
+    vi.attach()
+
+    // I3: fechar o projeto com a leitura presa: a vaga volta quando a chamada voltar.
+    vi.remount()
+    p = Project(vi.mnt + "/p", listed: false, indexLimit: nil)
+    p.session.setIndexListingHookForTests(slowIndex)
+    _ = waitUntil(10) { p.tree.root.listed }
+    vi.stop()
+    _ = waitUntil(9) { indexNotResponding(p) }
+    p.close()
+    spin(0.5)
+    check((mountInfo(vi)?.operations ?? 0) >= 1, "I3: fechado com a leitura presa: a vaga continua ocupada até a chamada voltar")
+    vi.resume()
+    check(waitUntil(10) { (mountInfo(vi)?.operations ?? 0) == 0 }, "I3: a chamada voltou: resultado descartado e vaga devolvida")
+
+    // I4: uma listagem do explorador presa trava a montagem para o índice.
+    vi.resume()
+    // Todas as pastas excluídas: o índice só lê a raiz, e nada das pastas entra no cache.
+    try! "d*/\n".write(toFile: vi.mnt + "/p/.gitignore", atomically: false, encoding: .utf8)
+    vi.remount()
+    p = Project(vi.mnt + "/p", listings: 2, indexLimit: nil) // explorador com 2 listagens: sobram vagas livres na montagem
+    check(waitUntil(10) { indexState(p) == .available }, "I4: índice disponível (pastas excluídas, nunca lidas pelo índice)")
+    vi.stop()
+    p.expand(1...40) // pastas excluídas, fora do cache: listagens do explorador ficam presas
+    spin(ProjectIndexFairness.stalledAfter + 0.5)
+    note("I4: listagens do explorador presas na montagem: \(mountInfo(vi).map { "\($0.operations) em uso, \($0.waiting) esperando" } ?? "nil")")
+    let mount = registry.snapshot.mounts.last { $0.point == Data(vi.mnt.utf8) && !$0.sealed }
+    check(mount.map { _ in registry.isStalled(p.session.mountForTests()) } == true, "I4: listagem do explorador acima de 5 s: montagem travada para o índice")
+    let before = p.session.indexListings
+    p.session.injectFSEventsForTests([ProjectFSEvent(path: Data((vi.mnt + "/p/novo").utf8), flags: 0)])
+    spin(1.0)
+    check(p.session.indexListings == before && !p.session.indexRunning && (mountInfo(vi)?.operations ?? 0) < limits.perMount,
+          "I4: com vagas livres, o índice não recebe vaga numa montagem travada (\(mountInfo(vi)?.operations ?? -1) de \(limits.perMount) em uso)")
+    vi.resume()
+    check(waitUntil(10) { p.session.indexListings > before && indexState(p) == .available }, "I4: a listagem do explorador voltou: o índice volta a pedir vaga e termina")
+    p.close()
+    vi.detach()
 }
 
 // Fim: tudo de volta.

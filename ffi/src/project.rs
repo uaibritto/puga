@@ -790,3 +790,179 @@ impl ProjectModel {
         p.close(&mut self.budget.get());
     }
 }
+
+// ───────────── índice (ADR 0007, E3) ─────────────
+
+use orka_core::project::index::{IndexIncomplete, IndexState, IndexUnavailable, ProjectIndex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IndexStateKind {
+    Building,
+    Available,
+    Incomplete,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IndexIncompleteKind {
+    EntryLimit,
+    UnreadFolders,
+    RuleFile,
+    UnknownCaseSensitivity,
+    VolumeNotResponding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum IndexUnavailableKind {
+    BroadRoot,
+    RootUnavailable,
+    Closed,
+}
+
+/// Situação do índice (Q11), calculada no núcleo.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IndexStatusData {
+    pub state: IndexStateKind,
+    pub incomplete: Vec<IndexIncompleteKind>,
+    pub unavailable: Option<IndexUnavailableKind>,
+    /// Entradas mantidas: pastas, arquivos e links (limite da Q7).
+    pub entries: u64,
+    /// Arquivos e links.
+    pub files: u64,
+    pub unread_folders: u64,
+    pub pending_folders: u64,
+    pub other_volume_folders: u64,
+    /// Memória aproximada do índice (medição da E3).
+    pub approximate_bytes: u64,
+}
+
+/// Índice de caminhos de um projeto comum (ADR 0007, E3). Uma operação por vez: o
+/// adaptador pede [`ProjectPathIndex::next_request`], executa a listagem pela raiz
+/// conferida (`ProjectRoot::list`) numa vaga de índice e devolve o resultado.
+#[derive(uniffi::Object)]
+pub struct ProjectPathIndex {
+    inner: Mutex<ProjectIndex>,
+}
+
+impl ProjectPathIndex {
+    fn get(&self) -> MutexGuard<'_, ProjectIndex> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[uniffi::export]
+impl ProjectPathIndex {
+    #[uniffi::constructor]
+    pub fn new(broad: bool) -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(ProjectIndex::new(broad)) })
+    }
+
+    /// Com outro limite de entradas (testes).
+    #[uniffi::constructor]
+    pub fn with_limit(broad: bool, limit: u64) -> Arc<Self> {
+        Arc::new(Self { inner: Mutex::new(ProjectIndex::with_limit(broad, limit as usize)) })
+    }
+
+    pub fn next_request(&self) -> Option<ProjectListRequest> {
+        self.get().next_request().map(|r| ProjectListRequest { generation: r.generation.raw(), folder: r.folder.raw(), seq: r.seq, components: pack::names(&r.components), read_rules: r.read_rules })
+    }
+
+    /// Aplica o resultado da listagem pedida. Devolve se foi aplicado.
+    pub fn apply(&self, listing: Arc<ProjectListing>) -> bool {
+        let r = listing.result.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut idx = self.get();
+        match r {
+            Some(r) => idx.apply(r),
+            None => {
+                let mut u = listing.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+                if *u {
+                    *u = false;
+                    idx.returned_unanswered(Generation::from_raw(listing.generation), folder(listing.folder), listing.seq);
+                }
+                false
+            }
+        }
+    }
+
+    /// Caminhos de evento (Q6), empacotados como nomes. Devolve quantos marcaram uma pasta
+    /// indexada; os outros são descartados sem rastro.
+    pub fn mark_dirty_paths(&self, root_path: Vec<u8>, packed_paths: Vec<u8>) -> Result<u32, ModelFailure> {
+        let paths = pack::unnames(&packed_paths).ok_or(ModelFailure::Malformed)?;
+        let mut idx = self.get();
+        Ok(paths.iter().filter(|p| idx.mark_dirty_path(&root_path, p)).count() as u32)
+    }
+
+    pub fn must_scan_subdirs(&self, root_path: Vec<u8>, path: Vec<u8>) -> bool {
+        self.get().must_scan_subdirs(&root_path, &path)
+    }
+
+    pub fn signal_loss(&self) {
+        self.get().signal_loss();
+    }
+
+    /// Raiz perdida ou volume fora (conferência da raiz).
+    pub fn set_root_unavailable(&self, unavailable: bool) {
+        self.get().set_root_unavailable(unavailable);
+    }
+
+    /// Leitura presa há mais de 5 s (seção 7.2).
+    pub fn set_suspended(&self, suspended: bool) {
+        self.get().set_suspended(suspended);
+    }
+
+    /// "Tentar de novo" (Q11).
+    pub fn retry(&self) {
+        self.get().retry();
+    }
+
+    pub fn in_flight(&self) -> bool {
+        self.get().in_flight()
+    }
+
+    pub fn status(&self) -> IndexStatusData {
+        let idx = self.get();
+        let s = idx.status();
+        IndexStatusData {
+            state: match s.state {
+                IndexState::Building => IndexStateKind::Building,
+                IndexState::Available => IndexStateKind::Available,
+                IndexState::Incomplete => IndexStateKind::Incomplete,
+                IndexState::Unavailable => IndexStateKind::Unavailable,
+            },
+            incomplete: s
+                .incomplete
+                .iter()
+                .map(|r| match r {
+                    IndexIncomplete::EntryLimit => IndexIncompleteKind::EntryLimit,
+                    IndexIncomplete::UnreadFolders => IndexIncompleteKind::UnreadFolders,
+                    IndexIncomplete::RuleFile => IndexIncompleteKind::RuleFile,
+                    IndexIncomplete::UnknownCaseSensitivity => IndexIncompleteKind::UnknownCaseSensitivity,
+                    IndexIncomplete::VolumeNotResponding => IndexIncompleteKind::VolumeNotResponding,
+                })
+                .collect(),
+            unavailable: s.unavailable.map(|u| match u {
+                IndexUnavailable::BroadRoot => IndexUnavailableKind::BroadRoot,
+                IndexUnavailable::RootUnavailable => IndexUnavailableKind::RootUnavailable,
+                IndexUnavailable::Closed => IndexUnavailableKind::Closed,
+            }),
+            entries: s.entries as u64,
+            files: s.files as u64,
+            unread_folders: s.unread_folders as u64,
+            pending_folders: s.pending_folders as u64,
+            other_volume_folders: s.other_volume_folders as u64,
+            approximate_bytes: idx.approximate_bytes() as u64,
+        }
+    }
+
+    /// Caminhos mantidos, relativos à raiz, empacotados como nomes (testes; a consulta da
+    /// abertura rápida é da E4).
+    pub fn entry_paths(&self) -> Vec<u8> {
+        let e = self.get().entries();
+        pack::names(e.iter().map(|(p, _)| p))
+    }
+
+    /// Encerra (T5).
+    pub fn close(&self) {
+        self.get().close();
+    }
+}

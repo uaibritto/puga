@@ -50,7 +50,20 @@ enum ProjectBlockingCost {
     }
 }
 
-enum ProjectBlockingKind: Sendable { case operation, check }
+/// `operation`: listagem, abertura kqueue e fluxo FSEvents do explorador. `index`: listagem
+/// do índice (ADR 0007, E3), nas mesmas vagas e limites das operações, com a prioridade
+/// do explorador e a vez garantida (seção 7.1). `check`: conferência da raiz.
+enum ProjectBlockingKind: Sendable { case operation, check, index }
+
+/// Prioridade do explorador sobre o índice (ADR 0007, seção 7.1) e montagem travada
+/// (seção 7.2).
+enum ProjectIndexFairness {
+    /// Preterições consecutivas do índice antes da vez garantida (provisório, seção 10).
+    static let maxSkips = 4
+    /// Operação acima disto, sem retorno, trava a montagem para o índice (o limite de
+    /// lentidão do ADR 0006, seção 7, item 6).
+    static let stalledAfter = ProjectExplorerTiming.slowListing
+}
 
 /// Uma montagem (a entrada do registro). Identificada pela montagem, nunca reaproveitada
 /// depois de lacrada.
@@ -66,6 +79,11 @@ final class ProjectMount: @unchecked Sendable, CustomStringConvertible {
     fileprivate var waitingChecks: [ProjectBlockingRegistry.Pending] = []
     fileprivate var persistentFSEvents = 0
     fileprivate var users = 0
+    /// Preterições consecutivas do índice nesta montagem (seção 7.1).
+    fileprivate var indexSkips = 0
+    /// Início de cada operação em execução (chegada → horário), para a montagem travada
+    /// (seção 7.2).
+    fileprivate var runningSince: [UInt64: Double] = [:]
 
     fileprivate init(serial: UInt64, fsid: (Int32, Int32), mountPoint: Data) {
         self.serial = serial
@@ -112,6 +130,8 @@ final class ProjectBlockingRegistry: @unchecked Sendable {
     private var maxHoldCPU = 0.0
     private var peakOperations = 0
     private var peakDescriptors = 0
+    private var indexGrants = 0
+    private var maxIndexSkips = 0
     private var unmountObserver: NSObjectProtocol?
 
     init(limits: ProjectBlockingLimits) {
@@ -239,7 +259,7 @@ final class ProjectBlockingRegistry: @unchecked Sendable {
             let p = Pending(arrival: arrivals, kind: kind, cost: cost, owner: ObjectIdentifier(owner), ownerCap: ownerCap,
                             since: ProcessInfo.processInfo.systemUptime, run: run, dropped: dropped)
             switch kind {
-            case .operation: m.waitingOperations.append(p)
+            case .operation, .index: m.waitingOperations.append(p)
             case .check: m.waitingChecks.append(p)
             }
             return grantLocked()
@@ -279,14 +299,15 @@ final class ProjectBlockingRegistry: @unchecked Sendable {
             finished(m, p)
         }
         t.stackSize = 512 * 1024
-        t.name = p.kind == .check ? "dev.orka.projeto.conferencia" : "dev.orka.projeto.operacao"
+        t.name = p.kind == .check ? "dev.orka.projeto.conferencia" : p.kind == .index ? "dev.orka.projeto.indice" : "dev.orka.projeto.operacao"
         t.start()
     }
 
     private func finished(_ m: ProjectMount, _ p: Pending) {
         let toStart: [(ProjectMount, Pending)] = locked {
             switch p.kind {
-            case .operation:
+            case .operation, .index:
+                m.runningSince[p.arrival] = nil
                 m.operationsInUse -= 1
                 m.operationDescriptors -= p.cost
                 operations -= 1
@@ -329,10 +350,12 @@ final class ProjectBlockingRegistry: @unchecked Sendable {
                 return a < b
             }
             for m in candidates {
-                guard let idx = m.waitingOperations.firstIndex(where: { (ownerInUse[$0.owner] ?? 0) < $0.ownerCap }) else { continue }
+                guard let idx = pickOperation(m) else { continue }
                 let p = m.waitingOperations[idx]
                 if !canGrantOperation(m, cost: p.cost) { continue }
                 m.waitingOperations.remove(at: idx)
+                m.runningSince[p.arrival] = ProcessInfo.processInfo.systemUptime
+                noteGrant(m, p)
                 m.operationsInUse += 1
                 m.operationDescriptors += p.cost
                 operations += 1
@@ -347,6 +370,54 @@ final class ProjectBlockingRegistry: @unchecked Sendable {
         }
         return out
     }
+
+    /// Qual pedido da montagem recebe a próxima vaga (ADR 0007, seções 7.1 e 7.2):
+    /// - o explorador vem primeiro;
+    /// - com o índice preterido `maxSkips` vezes seguidas, a vaga é dele;
+    /// - nenhuma vaga de índice enquanto alguma operação da montagem passa de
+    ///   `stalledAfter` sem retorno (a vez garantida também não vale aí).
+    private func pickOperation(_ m: ProjectMount) -> Int? {
+        let eligible = { (p: Pending) in (self.ownerInUse[p.owner] ?? 0) < p.ownerCap }
+        let explorer = m.waitingOperations.firstIndex { $0.kind != .index && eligible($0) }
+        if !m.waitingOperations.contains(where: { $0.kind == .index }) { m.indexSkips = 0 }
+        let index = mountStalled(m) ? nil : m.waitingOperations.firstIndex { $0.kind == .index && eligible($0) }
+        if let i = index, m.indexSkips >= ProjectIndexFairness.maxSkips { return i }
+        return explorer ?? index
+    }
+
+    /// Contagem das preterições (seção 7.1): só quando há pedido do índice esperando e
+    /// pedido do explorador concorrendo. Zera quando o índice recebe a vaga e quando não há
+    /// pedido do índice na fila.
+    private func noteGrant(_ m: ProjectMount, _ p: Pending) {
+        if p.kind == .index {
+            m.indexSkips = 0
+            indexGrants += 1
+        } else if m.waitingOperations.contains(where: { $0.kind == .index }) && !mountStalled(m) {
+            m.indexSkips += 1
+            maxIndexSkips = max(maxIndexSkips, m.indexSkips)
+        } else {
+            m.indexSkips = 0
+        }
+    }
+
+    /// Alguma operação da montagem passou de `stalledAfter` sem retorno (seção 7.2).
+    private func mountStalled(_ m: ProjectMount) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        return m.runningSince.values.contains { now - $0 > ProjectIndexFairness.stalledAfter }
+    }
+
+    /// Montagem travada para o índice (seção 7.2), para o adaptador e os testes.
+    func isStalled(_ m: ProjectMount) -> Bool { locked { mountStalled(m) } }
+
+    /// Reavalia as concessões (uma operação acabou de passar do limite de lentidão, ou um
+    /// teste mudou o relógio).
+    func regrant() {
+        let toStart = locked { grantLocked() }
+        for (mount, p) in toStart { start(mount, p) }
+    }
+
+    /// Instrumentação da seção 7.1 (testes).
+    var indexFairness: (grants: Int, maxSkips: Int) { locked { (indexGrants, maxIndexSkips) } }
 
     private func canGrantOperation(_ m: ProjectMount, cost: Int) -> Bool {
         guard operations < limits.global else { return false }
@@ -391,5 +462,5 @@ final class ProjectBlockingRegistry: @unchecked Sendable {
         }
     }
 
-    func resetInstrumentationForTests() { locked { maxHold = 0; maxHoldCPU = 0; peakOperations = operations; peakDescriptors = operationDescriptors + checkDescriptors } }
+    func resetInstrumentationForTests() { locked { maxHold = 0; maxHoldCPU = 0; peakOperations = operations; peakDescriptors = operationDescriptors + checkDescriptors; indexGrants = 0; maxIndexSkips = 0 } }
 }

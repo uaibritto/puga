@@ -23,6 +23,7 @@
 pub mod broad;
 pub mod budget;
 pub mod ignore;
+pub mod index;
 pub mod listing;
 mod os;
 pub mod root;

@@ -322,6 +322,24 @@ private final class ProjectEngine: @unchecked Sendable {
     private var closed = false
     private var rootObject: ProjectRoot?
     private var modelObject: ProjectModel?
+    /// Índice de caminhos (ADR 0007, E3): só nos projetos comuns.
+    private var indexObject: ProjectPathIndex?
+    /// Dono das vagas de índice no registro (uma operação de índice por projeto).
+    private let indexOwner = ProjectIndexOwner()
+    /// Só na fila de trabalho: há uma listagem de índice pedida e ainda sem retorno.
+    private var indexBusy = false
+    /// Início da execução da listagem de índice em andamento (nil: esperando vaga ou nenhuma).
+    private var indexRunningSince: Double?
+    private var indexRunningSerial = 0
+    /// Releitura incremental do índice desde quando (limiar de 300 ms, Q11, regra 5).
+    private var indexPendingSince: Double?
+    private var indexListings = 0
+    private var indexConcurrent = 0
+    private var indexPeakConcurrent = 0
+    /// Limite de entradas do índice para os testes (nil: o provisório do núcleo).
+    var indexLimitForTests: UInt64?
+    /// Roda antes de cada listagem do índice (testes).
+    var indexListingHookForTests: (@Sendable () -> Void)?
     private var broad = false
     private var rootPathCache = Data()
     var deliverChanges: (@Sendable (ProjectChangeSet) -> Void)?
@@ -430,11 +448,107 @@ private final class ProjectEngine: @unchecked Sendable {
     }
 
     func attach(root: ProjectRoot, model: ProjectModel, broad: Bool) {
+        // O índice começa ao abrir o projeto, em segundo plano, atrás do explorador na fila
+        // (ADR 0007, E3, decisão do fundador). Numa pasta ampla, fica indisponível (D7).
+        let index = indexLimitForTests.map { ProjectPathIndex.withLimit(broad: broad, limit: $0) } ?? ProjectPathIndex(broad: broad)
         lock.withLock {
             rootObject = root
             modelObject = model
+            indexObject = index
             self.broad = broad
             rootPathCache = root.path()
+        }
+    }
+
+    var index: ProjectPathIndex? { lock.withLock { indexObject } }
+
+    // MARK: Índice (ADR 0007, E3)
+
+    /// Pede a próxima listagem do índice, se não houver outra pendente. Roda numa vaga de
+    /// índice (seção 7.1: o explorador vem primeiro, com vez garantida para o índice; 7.2:
+    /// nenhuma vaga numa montagem travada). Só na fila de trabalho.
+    func pumpIndex() {
+        guard !indexBusy, let index, let root, !isClosed, !lock.withLock({ suspended }) else { return }
+        guard let request = index.nextRequest() else { return }
+        indexBusy = true
+        let hook = indexListingHookForTests
+        let ok = registry.submit(currentMount(), kind: .index, cost: ProjectBlockingCost.listing, owner: indexOwner, ownerCap: 1,
+                                 dropped: { [self] in
+                                     work.async { [self] in indexReturned(root.unavailableListing(request: request), serial: nil) }
+                                 }) { [self] in
+            let serial: Int = lock.withLock {
+                indexRunningSerial += 1
+                indexRunningSince = ProcessInfo.processInfo.systemUptime
+                indexConcurrent += 1
+                indexPeakConcurrent = max(indexPeakConcurrent, indexConcurrent)
+                return indexRunningSerial
+            }
+            // Leitura presa (seção 7.2): passado o limite de lentidão, o percurso fica
+            // suspenso, sem abandono e sem tentativa paralela; o índice fica incompleto.
+            timers.asyncAfter(deadline: .now() + ProjectIndexFairness.stalledAfter) { [self] in
+                let stuck = lock.withLock { indexRunningSerial == serial && indexRunningSince != nil }
+                if stuck { index.setSuspended(suspended: true) }
+            }
+            hook?()
+            let listing = root.list(request: request)
+            lock.withLock { indexConcurrent -= 1 }
+            work.async { [self] in indexReturned(listing, serial: serial) }
+        }
+        if !ok { indexBusy = false }
+    }
+
+    /// A listagem do índice voltou: a vaga já foi devolvida; a suspensão sai, o resultado é
+    /// aplicado e o percurso continua (as pastas marcadas durante a espera são relidas antes
+    /// de o índice voltar a "disponível").
+    private func indexReturned(_ listing: ProjectListing, serial: Int?) {
+        lock.withLock {
+            if serial == nil || serial == indexRunningSerial { indexRunningSince = nil }
+            indexListings += 1
+        }
+        indexBusy = false
+        guard let index, !isClosed else { return }
+        // Continua suspenso só se a raiz também não responde (C4).
+        index.setSuspended(suspended: lock.withLock { notRespondingReported })
+        let applied = index.apply(listing: listing)
+        notePendingIndex()
+        if applied {
+            pumpIndex()
+        } else {
+            // Sem resultado aplicável (raiz ainda não conferida): tenta de novo depois.
+            work.asyncAfter(deadline: .now() + 0.5) { [self] in pumpIndex() }
+        }
+    }
+
+    /// Acompanha o início das releituras incrementais (limiar de 300 ms).
+    private func notePendingIndex() {
+        guard let index else { return }
+        let pending = index.status().pendingFolders > 0
+        lock.withLock {
+            if !pending { indexPendingSince = nil } else if indexPendingSince == nil { indexPendingSince = ProcessInfo.processInfo.systemUptime }
+        }
+    }
+
+    /// Estado do índice como a interface o apresenta (Q11): o do núcleo, e "construindo"
+    /// quando uma releitura incremental passa de 300 ms (regra 5).
+    func indexPresentation() -> (status: IndexStatusData, presented: IndexStateKind)? {
+        guard let index else { return nil }
+        let s = index.status()
+        let since = lock.withLock { indexPendingSince }
+        if s.state == .available, s.pendingFolders > 0, let since, ProcessInfo.processInfo.systemUptime - since > Self.verifyingThreshold {
+            return (s, .building)
+        }
+        return (s, s.state)
+    }
+
+    var indexCounters: (listings: Int, peakConcurrent: Int, running: Bool) {
+        lock.withLock { (indexListings, indexPeakConcurrent, indexRunningSince != nil) }
+    }
+
+    /// "Tentar de novo" do índice.
+    func retryIndex() {
+        work.async { [self] in
+            index?.retry()
+            pumpIndex()
         }
     }
 
@@ -481,6 +595,7 @@ private final class ProjectEngine: @unchecked Sendable {
             return true
         }
         guard go, let model, let root else { return }
+        work.async { [self] in pumpIndex() }
         let requests = model.takeRequests()
         if !requests.isEmpty { deliverActivity?() }
         let listingHook = listingHookForTests
@@ -572,7 +687,16 @@ private final class ProjectEngine: @unchecked Sendable {
         let rootPath = self.rootPath
         if loss || rootChanged { model.signalLoss() }
         for p in mustScan { _ = model.mustScanSubdirs(rootPath: rootPath, path: p) }
-        let marked = paths.isEmpty ? 0 : Int((try? model.markDirtyPaths(rootPath: rootPath, packedPaths: ProjectPacking.pack(paths))) ?? 0)
+        let packed = paths.isEmpty ? Data() : ProjectPacking.pack(paths)
+        let marked = paths.isEmpty ? 0 : Int((try? model.markDirtyPaths(rootPath: rootPath, packedPaths: packed)) ?? 0)
+        // O mesmo lote alimenta o índice (Q6): só as pastas indexadas são marcadas.
+        if let index {
+            if loss || rootChanged { index.signalLoss() }
+            for p in mustScan { _ = index.mustScanSubdirs(rootPath: rootPath, path: p) }
+            if !paths.isEmpty, ((try? index.markDirtyPaths(rootPath: rootPath, packedPaths: packed)) ?? 0) > 0 {
+                work.async { [self] in notePendingIndex() }
+            }
+        }
         lock.withLock {
             fseventsReceived += batch.count
             eventsDiscarded += paths.count - marked
@@ -672,6 +796,8 @@ private final class ProjectEngine: @unchecked Sendable {
             // Mesmo efeito de segurança da desconexão, sem atribuir causa: a árvore fica
             // "verificando" e nada novo é listado até a raiz responder.
             model?.signalLoss()
+            index?.signalLoss()
+            index?.setSuspended(suspended: true)
             deliverRoot?(.notResponding)
             return
         }
@@ -690,16 +816,22 @@ private final class ProjectEngine: @unchecked Sendable {
         switch state {
         case .found(_, let moved):
             lock.withLock { suspended = false }
+            if let index {
+                index.setRootUnavailable(unavailable: false)
+                if wasSuspended { index.setSuspended(suspended: lock.withLock { indexRunningSince != nil }) }
+            }
             syncRootWatcher(watch)
             if moved || wasSuspended { restartStream() }
             if wasSuspended {
                 syncFolderWatchers()
                 model?.signalLoss() // o que mudou enquanto não respondia ou estava fora
+                index?.signalLoss()
                 requestPump(immediate: true)
             }
         case .volumeGone, .notFound, .replaced:
             // Sem novas listagens e sem descritores presos ao volume.
             lock.withLock { suspended = true }
+            index?.setRootUnavailable(unavailable: true)
             stopObservation(keepTimer: true)
             syncRootWatcher(watch)
             if case .volumeGone = state {
@@ -943,11 +1075,14 @@ private final class ProjectEngine: @unchecked Sendable {
         // As que esperam vaga saem da espera; as em execução terminam (não dá para
         // interrompê-las), são descartadas e só então devolvem a vaga.
         registry.cancelWaiting(owner: self)
+        registry.cancelWaiting(owner: indexOwner)
         work.async { [self] in
             model?.close()
+            index?.close()
             let mount: ProjectMount? = lock.withLock {
                 rootObject = nil
                 modelObject = nil
+                indexObject = nil
                 defer { mountRef = nil }
                 return mountRef
             }
@@ -989,8 +1124,10 @@ final class ProjectSession {
     /// bytes; `home` é a pasta do usuário (para reconhecer raízes amplas). O limite de
     /// listagens simultâneas e os parâmetros de observação são de quem cria (sem
     /// observação, os avisos só chegam pelos métodos de marcação).
-    init(rootPath: Data, home: Data, budget: ProjectDescriptorBudget, maxConcurrentListings: Int, observation: ProjectObservationSettings? = nil) {
+    init(rootPath: Data, home: Data, budget: ProjectDescriptorBudget, maxConcurrentListings: Int, observation: ProjectObservationSettings? = nil,
+         indexLimit: UInt64? = nil) {
         self.engine = ProjectEngine(maxConcurrentListings: maxConcurrentListings, settings: observation)
+        engine.indexLimitForTests = indexLimit
         self.budget = budget
         let engine = self.engine, core = budget.core
         engine.deliverChanges = { [weak self] changes in
@@ -1260,6 +1397,26 @@ final class ProjectSession {
     nonisolated func setRootCheckHookForTests(_ hook: (@Sendable () -> Void)?) { engine.checkHookForTests = hook }
     /// Gancho que roda antes de cada listagem (testes: listagem demorada).
     nonisolated func setListingHookForTests(_ hook: (@Sendable () -> Void)?) { engine.listingHookForTests = hook }
+    // MARK: Índice (ADR 0007, E3)
+
+    /// Situação do índice e o estado como a interface o apresenta (Q11). De qualquer fila.
+    nonisolated func indexStatusOffMain() -> (status: IndexStatusData, presented: IndexStateKind)? { engine.indexPresentation() }
+    /// "Tentar de novo" do índice.
+    func retryIndex() { engine.retryIndex() }
+    /// Caminhos mantidos pelo índice (testes; a consulta é da E4).
+    nonisolated func indexPathsForTests() -> [Data] { engine.index.map { ProjectPacking.names($0.entryPaths()) } ?? [] }
+    var indexListings: Int { engine.indexCounters.listings }
+    var indexPeakConcurrent: Int { engine.indexCounters.peakConcurrent }
+    var indexRunning: Bool { engine.indexCounters.running }
+    /// Montagem atual da raiz (testes).
+    nonisolated func mountForTests() -> ProjectMount { engine.currentMount() }
+    /// Gancho que roda antes de cada listagem do índice (testes).
+    nonisolated func setIndexListingHookForTests(_ hook: (@Sendable () -> Void)?) { engine.indexListingHookForTests = hook }
+
     /// Espera a fila de trabalho esvaziar (testes): não usar na interface.
     nonisolated func drainWorkQueueForTests() { engine.work.sync {} }
 }
+
+/// Dono das vagas de índice no registro (ADR 0007, E3): separado do motor, para o limite
+/// de uma operação de índice por projeto e para retirar só os pedidos do índice.
+final class ProjectIndexOwner: @unchecked Sendable {}
