@@ -2,10 +2,10 @@
 
 Fotografia curta do que está decidido, do que está em andamento e do que bloqueia o próximo passo. Detalhes ficam nos documentos referenciados.
 
-- **Atualizado em:** 2026-11-25
+- **Atualizado em:** 2026-11-28
 - **Nome:** o projeto passou a se chamar **Puga** (antes Orka) em 2026-11-24, antes do primeiro envio ao repositório remoto. Mudaram a identidade e a apresentação: nome exibido do app e do pacote (`Puga.app`, executável `Puga`), textos da interface e documentação ativa. Ficaram com o nome antigo, por compatibilidade: o identificador do pacote `dev.orka.Orka` (e os que derivam dele: pasta de recuperação `dev.orka.Orka/Recovery.noindex`, `dev.orka.document`, filas `dev.orka.*`), os crates e módulos `orka-core`/`orka-ffi`/`orka_ffi`, o formato das cópias de recuperação (`ORKAREC`, `.orkarec`), o prefixo dos temporários de salvamento, nomes técnicos dos testes (`ORKA_*`, pastas temporárias), os ADRs, a avaliação de viabilidade, as evidências em `docs/benchmarks`, o código de `poc/`, a PoC-5 e o histórico Git.
 - **Responsável pela atualização:** Engenheiro Principal de Produto (mudanças sujeitas à aprovação do fundador, conforme `AGENT_COORDINATION.md` §9)
-- **Fase:** 1 — Esqueleto. **Blocos 1 a 7 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70`, `691ad7d`, `357598a` e `7305ea7`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5); destaque de sintaxe para Rust (bloco 6); símbolos do documento (bloco 7). R1 e R3 pendentes; R4 aprovado no bloco 6; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
+- **Fase:** 1 — Esqueleto. **Blocos 1 a 7 integrados em `main` (`cb4d4fc`, `691651d`, `7bdecc1`, `409ae70`, `691ad7d`, `357598a` e `7305ea7`):** o app abre, edita e salva texto numa superfície Core Text própria, com cursor, seleção, desfazer e refazer, método de entrada e acessibilidade; vários documentos em janelas e abas nativas, recuperação após falha, alteração externa, busca e substituição, e conveniências de edição (bloco 4); operações de linha (bloco 5); destaque de sintaxe para Rust (bloco 6); símbolos do documento (bloco 7). **Bloco 8, parte 1 (projeto: abrir pasta e explorador somente leitura), concluído na branch `bloco-8-projeto` em 2026-11-28, não integrado em `main`.** R1 e R3 pendentes; R4 aprovado no bloco 6; verificação no macOS 15 pendente. O código em `poc/` continua descartável.
 
 ## Decisões aprovadas
 
@@ -44,7 +44,7 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
 | 5 | Operações de linha (L1): mover para cima e para baixo, duplicar e apagar as linhas da seleção | **Integrado em `main` (`691ad7d`), autorizado pelo fundador após o relatório de encerramento do bloco.** L1 `4575c11`: **aprovada em 2026-11-24**; correções da L1 `2cd4ed3` (privacidade do "Colar" e Enter em documentos grandes): **aprovadas em 2026-11-24**; ver abaixo |
 | 6 | Destaque de sintaxe para Rust (ADR 0004): S1 núcleo e fronteira; S2 integração visual com Core Text e R4 | **Em andamento na branch `bloco-6-sintaxe`, aprovado pelo fundador em 2026-11-24** com as dependências `tree-sitter` 0.27.2 e `tree-sitter-rust` 0.24.2 (cache local, sem download). **Integrado em `main` (`357598a`), autorizado pelo fundador em 2026-11-25.** Encerrado pelo fundador em 2026-11-25. S1 `628417c`, complemento do S1 `a8bbfc3`, S2 `3f76cea` + `f4c7bba`: aprovados; validação manual aprovada (aparências, composição, arquivo grande); paleta aceita provisoriamente. Ver abaixo |
 | 7 | Símbolos do documento (Rust): Editar > Símbolos do documento… (⌃6) | **Integrado em `main` (`7305ea7`), autorizado pelo fundador em 2026-11-25.** N1 `05ebd7f`, N2 `05e4281`, N3 `5cba3c1`, N4 `71d2642`. Ver abaixo |
-| 8 | Projeto, parte 1: abrir pasta e explorador somente leitura (P0–P5) | **Escopo aprovado pelo fundador em 2026-11-25** (diretrizes 1–6). P0 concluída na branch `bloco-8-projeto`. **D1–D8 aprovadas** (D4 e D7 com ajustes), requisitos RB1–RB6 definidos, **T1–T7 decididas** (T7 com ajuste; T3: kqueue nas pastas amplas e FSEvents nos projetos comuns, teto de 1.024 descritores) e detalhes da seção 7 aprovados (tempo limite ajustado); falta confirmar o texto final do ADR e autorizar o commit; P1 não iniciada ([ADR 0006, em consolidação](docs/decisions/0006-project-explorer.md); [medições](docs/benchmarks/bloco-8-p0.md)). Ver abaixo |
+| 8 | Projeto, parte 1: abrir pasta e explorador somente leitura | **Parte 1 concluída na branch `bloco-8-projeto` (fundador, 2026-11-28), não integrada em `main`.** ADR 0006 aceito (2026-11-25), com o fechamento na seção 13. P0–P9 e passos de conclusão 1–7 (`c2f69c7` … `431fcaf`, mais o commit do fechamento). Validação manual: M1, M3, M4 e M5 aprovados; **M2 e M6 não validados** (sem reprovação nem defeito confirmado). Riscos de ambiente aceitos: macOS 15 não validado, SMB sem garantia e RB4 em rede pendente, medições numa máquina só. Ver abaixo |
 
 ### Bloco 3, E5: registro da aprovação (2026-11-23)
 
@@ -363,6 +363,21 @@ Tabela completa de decisões (D1–D20): [avaliação de viabilidade, §4](docs/
     Registrada no ADR 0006, seção 6.2.
 - **Documentação:** ADR 0006 consolidado (status "proposta em consolidação"). `WORKSPACE.md` e `WORKSPACE-consolidacao.md` receberam nota de situação: decisões tomadas, pontos superados e PoC-W substituída pela P0 na parte 1. Os dois passam a ser versionados com o ADR, para que as referências dele não fiquem quebradas.
 
+### Bloco 8, parte 1: fechamento (2026-11-28)
+
+- **Branch:** `bloco-8-projeto`, sem merge nem envio ao remoto. A integração em `main` depende de autorização separada do fundador.
+- **Entregue:** abrir pasta como projeto (painel Abrir, Dock, arrastar, Abrir recente); explorador nativo somente leitura com ordem do Finder; nomes em bytes do núcleo à interface; observação por FSEvents nos projetos comuns e kqueue nas pastas amplas, com orçamento de descritores; raiz com identidade (A2) e conferência periódica; vagas reais para chamadas que podem ficar presas (P8, decisões A–E); limite flexível de 2.048 no lançamento (P9); o núcleo guarda a lista de raízes (uma só na parte 1). Etapas, commits e relatórios: [ADR 0006, seção 13.1](docs/decisions/0006-project-explorer.md).
+- **Regressão (passo 4, 2026-11-28):** todas as baterias verdes pelo terminal e pelo Finder, inclusive a acessibilidade (45 de 45); a edição mantém as 3 falhas de pixels anteriores à P5; executável final com 0 símbolos de rede ([relatório](docs/benchmarks/bloco-8-passos-1-a-4.md)).
+- **Validação manual do fundador (passo 5)** ([roteiro com os registros](docs/benchmarks/bloco-8-roteiro-validacao-manual.md)):
+  - **aprovados:** M1 (VoiceOver em 100 mil itens), M3 (Dock, arrastar, Abrir recente), M4 (pastas protegidas), M5 (uso geral);
+  - **não validados:** M2 (isolamento de abas com "Combinar todas as janelas") e M6 (desempenho percebido). O fundador não conseguiu reproduzir os testes; **não são reprovações nem defeitos confirmados**. Os critérios 3, 4 e 8 contam com a cobertura automática, sem a validação manual.
+- **Limitações de ambiente (passo 6), riscos aceitos pelo fundador:**
+  - A1: **não validado no macOS 15**; nenhuma compatibilidade com o macOS 15 é afirmada por este bloco;
+  - A2: **SMB sem garantia de suporte**; RB4 em rede (coexistência de NFC e NFD em volume real) **pendente**;
+  - A3: medições numa máquina só (Mac mini, macOS 26.7.3).
+- **Valores provisórios, sem decisão definitiva:** limites das vagas da P8, reserva de 265 descritores e limite flexível de 2.048.
+- **Limitações conhecidas:** com uma chamada presa no kernel, o processo não termina e o volume não é ejetado até o sistema responder (limitação do macOS); uma mudança vista no meio de uma leitura pode ser classificada como remoção mais criação, com o modelo terminando igual ao disco.
+
 ### Bloco 4: nota sobre o histórico de commits
 
 Algumas mensagens de commit do bloco 4 descrevem o estado inicial de uma entrega e foram superadas por correções posteriores, registradas nos commits seguintes e nos registros de aprovação acima. O histórico não foi reescrito. Vale o estado descrito neste arquivo:
@@ -403,10 +418,11 @@ Critérios de conclusão adicionais:
 | Revisão de segurança das gramáticas do ADR 0004 (fuzzing dos scanners, licenças). **Bloco 6:** licenças conferidas e testes de robustez do scanner do Rust feitos (ver o registro do S1); **fuzzing guiado por cobertura continua pendente**. Fronteira e dependências do bloco 1: [auditadas](docs/engineering/bloco-1-auditoria.md) | Uso do Tree-sitter no produto | Engenheiro de Segurança |
 | Ratificar os orçamentos de desempenho (D16) | Critérios de aceitação das fases | Engenheiro de Desempenho |
 | Repetir as medições das PoCs no macOS 15 | Conclusão do ADR 0003 | Engenheiro de Desempenho |
+| Bloco 8, parte 1: macOS 15 e volumes de rede (RB4 em rede) não validados, riscos aceitos pelo fundador | Afirmar compatibilidade com o macOS 15 ou suporte a SMB | Engenheiro de Desempenho |
 
 ## Próximo passo recomendado
 
-**Bloco 8 (projeto, parte 1): P0 concluída e decisões de produto aprovadas.** Todas as decisões do [ADR 0006](docs/decisions/0006-project-explorer.md) estão tomadas. Aguardando a confirmação do texto final, a autorização do commit do Bloco 8 (P0) e a decisão separada sobre `coordination/README.md`, `coordination/ownership.md` e `docs/engineering/plan-poc-4-5.md`. A P1 (núcleo) só começa depois dessa confirmação.
+**Bloco 8 (projeto, parte 1): concluído na branch `bloco-8-projeto` (2026-11-28).** Aguardando a decisão do fundador sobre a integração em `main` e, separadamente, sobre `coordination/README.md`, `coordination/ownership.md` e `docs/engineering/plan-poc-4-5.md`. A parte 2 do workspace não começa sem escopo aprovado.
 
 Continuam em aberto, com os critérios originais:
 - **R1 e R3:** pendentes (ver a decisão do fundador acima).

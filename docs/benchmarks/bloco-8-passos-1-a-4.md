@@ -53,7 +53,6 @@
 - **Imagens que sobraram:** duas execuções de reprodução que caíram (o laço das seções não aceitava zero rodadas, corrigido no passo 2) deixaram 26 imagens temporárias montadas. Elas foram desmontadas e apagadas; as execuções normais limpam tudo.
 - **Efeito colateral do passo 3:** a pasta temporária aberta pelo app real entra em "Abrir recente" do Puga ("Limpar menu" a remove).
 
-## O que falta para concluir o Bloco 8
+## Depois dos passos 1 a 4
 
-1. **Passos 5 e 6:** validação manual e decisões de ambiente, pelo [roteiro](bloco-8-roteiro-validacao-manual.md).
-2. **Passo 7:** registro de estado do bloco, ADR atualizada e regressão final. O Bloco 8 não está concluído antes disso.
+Os passos 5 e 6 (validação manual e riscos de ambiente) e o passo 7 (fechamento) estão registrados na [ADR 0006, seção 13](../decisions/0006-project-explorer.md) e no `STATE.md`.

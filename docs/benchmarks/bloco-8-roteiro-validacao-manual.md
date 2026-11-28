@@ -28,7 +28,7 @@ mkdir -p ~/orka-v100k/grande && cd ~/orka-v100k/grande && for i in $(seq 1 10000
 - durante a expansão de 100 mil itens, **nenhuma pausa perceptível na interface**; a medida automática foi de até ~96 ms;
 - o VoiceOver não trava.
 
-**Registro:** ☐ Aprovado ☐ Com observação: ________
+**Registro:** [x] Aprovado ☐ Com observação: ________
 
 ### M2. Isolamento de abas entre projetos (D1, critério 8)
 
@@ -36,13 +36,13 @@ mkdir -p ~/orka-v100k/grande && cd ~/orka-v100k/grande && for i in $(seq 1 10000
 1. Abra duas pastas diferentes como projetos (A e B).
 2. Em cada uma, abra dois arquivos pela barra lateral (cada um vira uma aba do projeto).
 3. Abra também um arquivo solto, fora de projeto (⌘O num arquivo).
-4. Use **Janela → Mesclar todas as janelas**.
+4. Use **Janela → Combinar todas as janelas**.
 
 **Esperado:**
-- antes do "Mesclar", as abas de A ficam juntas, as de B juntas, e o arquivo solto fica fora delas;
-- **anote o que o "Mesclar todas as janelas" faz**: se junta projetos diferentes numa janela só, isso vira observação (o critério 8 diz que as abas não se misturam **sozinhas**; o "Mesclar" é um pedido explícito).
+- antes do "Combinar", as abas de A ficam juntas, as de B juntas, e o arquivo solto fica fora delas;
+- **anote o que o "Combinar todas as janelas" faz**: se junta projetos diferentes numa janela só, isso vira observação (o critério 8 diz que as abas não se misturam **sozinhas**; o "Combinar" é um pedido explícito).
 
-**Registro:** ☐ Aprovado ☐ Com observação: ________
+**Registro:** **Não validado** (registro definitivo do fundador, 2026-11-28; não é reprovação nem defeito confirmado). Nota do fundador: "Não sei se foi eu que não consegui replicar o teste, ou realmente não funcionou."
 
 ### M3. Abrir pasta pelo Dock, arrastando para a janela e pelo Abrir recente (critério 1)
 
@@ -53,7 +53,7 @@ mkdir -p ~/orka-v100k/grande && cd ~/orka-v100k/grande && for i in $(seq 1 10000
 
 **Esperado:** cada pasta abre como projeto, na própria janela, com a barra lateral; abrir a mesma pasta de novo traz a janela dela para a frente.
 
-**Registro:** ☐ Aprovado ☐ Com observação: ________
+**Registro:** [x] Aprovado ☐ Com observação: ________
 
 ### M4. Pastas protegidas pelo macOS (D7; ponto de parada da P3)
 
@@ -74,7 +74,7 @@ tccutil reset All dev.orka.Orka
 - nenhum texto sugere conceder Acesso Total ao Disco;
 - **anote** em quais pastas o sistema pediu acesso e em quais devolveu erro direto.
 
-**Registro:** ☐ Aprovado ☐ Com observação: ________
+**Registro:** [x] Aprovado ☐ Com observação: ________
 
 ### M5. Uso geral do explorador (sua validação, §10)
 
@@ -91,7 +91,7 @@ Num projeto real seu (por exemplo, este repositório):
 - "Fechar projeto" pergunta pelo documento não salvo;
 - nada de estado estranho na barra lateral.
 
-**Registro:** ☐ Aprovado ☐ Com observação: ________
+**Registro:** [x] Aprovado ☐ Com observação: ________
 
 ### M6. Desempenho percebido (critérios 3 e 4)
 
@@ -103,21 +103,23 @@ Na pasta do M1 e numa pasta de cerca de 10 mil itens:
 
 Se perceber travamento, anote. A T7 já prevê, como plano B, dividir a aplicação.
 
-**Registro:** ☐ Aprovado ☐ Com observação: ________
+**Registro:** **Não validado** (registro definitivo do fundador, 2026-11-28; não é reprovação nem defeito confirmado). Nota do fundador: "Não consegui replicar o teste para dar um parecer verdadeiro"
 
 ## Passo 6: decisão sobre o que o ambiente não permitiu medir
 
 Para cada item, escolha uma opção. A decisão vai para a ADR 0006 no passo 7.
 
-| # | Limitação | Opção A: medir | Opção B: aceitar o risco |
-| --- | --- | --- | --- |
-| A1 | **macOS 15** (mínimo do app; tudo foi medido no macOS 26.7.3) | Você providencia uma máquina virtual (Virtualization.framework) ou outra máquina com macOS 15; eu rodo as baterias e a verificação pelo Finder nela | Registrar "não validado no macOS 15" como risco aceito para a parte 1 |
-| A2 | **Volumes de rede** (RB4 em rede; NFS/SMB) | Você liga o Compartilhamento de Arquivos (SMB) nos Ajustes; eu monto o compartilhamento local e meço a coexistência de NFC e NFD e o comportamento de volume sem resposta | Manter a decisão vigente: **SMB sem garantia**; RB4 em rede pendente |
-| A3 | **Uma máquina só** (margens de desempenho) | As medições de M6 na sua máquina servem como segunda medição | Aceitar as margens medidas aqui |
+| #   | Limitação                                                     | Opção A: medir                                                                                                                                                            | Opção B: aceitar o risco                                              |
+| --- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| A1  | **macOS 15** (mínimo do app; tudo foi medido no macOS 26.7.3) | Você providencia uma máquina virtual (Virtualization.framework) ou outra máquina com macOS 15; eu rodo as baterias e a verificação pelo Finder nela                       | Registrar "não validado no macOS 15" como risco aceito para a parte 1 |
+| A2  | **Volumes de rede** (RB4 em rede; NFS/SMB)                    | Você liga o Compartilhamento de Arquivos (SMB) nos Ajustes; eu monto o compartilhamento local e meço a coexistência de NFC e NFD e o comportamento de volume sem resposta | Manter a decisão vigente: **SMB sem garantia**; RB4 em rede pendente  |
+| A3  | **Uma máquina só** (margens de desempenho)                    | As medições de M6 na sua máquina servem como segunda medição                                                                                                              | Aceitar as margens medidas aqui                                       |
 
-**Registro:** A1 ☐ A ☐ B · A2 ☐ A ☐ B · A3 ☐ A ☐ B
+**Registro (fundador, 2026-11-28):** A1: **B**, risco aceito (não validado no macOS 15) · A2: **B**, SMB sem garantia e RB4 em rede pendente · A3: **B**, valem as medições desta máquina.
 
 ## Depois do roteiro
+
+**Situação (2026-11-28):** registros feitos e levados à [ADR 0006, seção 13](../decisions/0006-project-explorer.md).
 
 Com os itens registrados, o passo 7 faz o fechamento:
 - registro de estado do bloco;

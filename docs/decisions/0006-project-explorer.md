@@ -7,6 +7,7 @@
   - **T3 decidida pelo fundador em 2026-11-25: kqueue por pasta expandida nas pastas amplas, FSEvents nos projetos comuns**, com teto lógico de até 1.024 descritores no app inteiro, orçamento efetivo definido pelas medições da P1, e as condições da seção 6.2.
   - Detalhes da seção 7 aprovados, menos o tempo limite da listagem, ajustado pelo fundador (item 6).
   - **As decisões do ADR estão tomadas, com quatro pontos para investigação na P1:** (a) como reconhecer a mesma raiz para limitar as conferências pendentes, pelo caminho ou pela identidade (T6); (b) chamadas de listagem presas no sistema (seção 7, item 6); (c) como acompanhar a raiz movida, renomeada, enviada ao Lixo ou removida: comparação de A2 e A3 (T6); (d) limite efetivo de descritores do Puga.app aberto pelo Finder, reserva e orçamento efetivo (seção 6.2). (a) e (b) continuam sem solução escolhida; os resultados voltam ao fundador para aprovação. **Atualização (fundador, 2026-11-26):** (c) A2 aprovado como direção para implementação e validação na P1, com conferência obrigatória de identidade pelo descritor aberto (T6); A3 não é adotado como alternativa automática; SMB sem garantia de suporte. (d) Reserva provisória de planejamento de 265 descritores e 2.048 como candidato para experimentação; nenhum dos dois é decisão definitiva. **Atualização (fundador, 2026-11-27):** (b) resolvido pela investigação P7 e pelas decisões A–E (seção 7, item 6). **Atualização (fundador, 2026-11-28):** (d) limite flexível de 2.048 adotado no lançamento, valor provisório (seção 6.2). Texto final confirmado e commit autorizado pelo fundador em 2026-11-25.
+  - **Parte 1 concluída (fundador, 2026-11-28)**, com os registros da validação manual e a aceitação dos riscos de ambiente (seção 13). Dois itens da validação manual ficaram **não validados** (M2 e M6), sem defeito confirmado. Valores provisórios continuam provisórios. A integração em `main` depende de autorização separada.
 - **Data:** 2026-11-25
 - **Proposta por:** Engenheiro Principal de Produto
 - **Aprovação do escopo:** fundador, 2026-11-25 (Bloco 8, diretrizes 1–6)
@@ -446,6 +447,8 @@ As chamadas de listagem presas no sistema (inclusive o acúmulo de tentativas do
 | P4 | Observação (FSEvents nos projetos comuns, kqueue nas pastas amplas, teto de descritores) e estados visíveis | **Digitação p99 e pausas da thread principal durante enxurrada (RB3)** |
 | P5 | Medições, regressões, macOS 15 se houver máquina, registro no `STATE.md` | Validação manual do fundador |
 
+Na execução, as etapas foram desdobradas em P1–P9 e nos passos de conclusão 1–7. O resultado está na seção 13.
+
 ## 11. Consequências
 
 **Positivas:** o Puga passa a servir num projeto real; a base (raiz com identidade, modelo no núcleo, observação reconciliada) é a mesma que a parte 2, o LSP e a confiança vão usar; nenhuma dependência nova.
@@ -468,3 +471,69 @@ As chamadas de listagem presas no sistema (inclusive o acúmulo de tentativas do
   - FSEvents por FFI no núcleo (W4): agora no Swift, D2 e T3, e kqueue por pasta nas pastas amplas;
   - a lista "sempre escondida" (seção 2.4): agora só `.git` e `.DS_Store`, visíveis sob pedido, D4.
 - **ADR do workspace completo:** este ADR cobre só a parte 1. As partes seguintes terão ADR próprio ou emendas a este, conforme o fundador decidir.
+
+## 13. Fechamento da parte 1 (fundador, 2026-11-28)
+
+**Branch:** `bloco-8-projeto`, de `c2f69c7` (P0) a `431fcaf` (passo 4), mais o commit deste fechamento. Não integrada em `main`.
+
+### 13.1. O que foi entregue
+
+| Etapa | Commit | Relatório |
+| --- | --- | --- |
+| P0: medições e este ADR | `c2f69c7`, `d72d6cb` | [bloco-8-p0](../benchmarks/bloco-8-p0.md) |
+| P1: núcleo (listagem, modelo, reconciliação, raiz A2) e medições de descritores | `ad28400`, `600afc4` | [medições](../benchmarks/bloco-8-p1-medicoes.md), [A2](../benchmarks/bloco-8-p1-a2-c3.md), [núcleo](../benchmarks/bloco-8-p1-nucleo.md) |
+| P2: fronteira UniFFI, em bytes | `fe6e039` | [bloco-8-p2](../benchmarks/bloco-8-p2-fronteira.md) |
+| P3: camada Swift (`ProjectSession`) | `b55164a` | [bloco-8-p3](../benchmarks/bloco-8-p3-camada-swift.md) |
+| P4: observação (FSEvents, kqueue) e conferência da raiz | `51e7efe` | [bloco-8-p4](../benchmarks/bloco-8-p4-observacao.md) |
+| P5: explorador na interface | `44fdf62` | [bloco-8-p5](../benchmarks/bloco-8-p5-explorador.md) |
+| P6: revelar o arquivo atual; digitação durante enxurrada (RB3) | `c23de83` | [bloco-8-p6](../benchmarks/bloco-8-p6-revelar-e-rb3.md) |
+| P7: investigação das listagens presas | `e12b5c9` | [bloco-8-p7](../benchmarks/bloco-8-p7-listagens-presas.md) |
+| P8: vagas reais (decisões A–E, seção 7, item 6) | `6c41b75` | [bloco-8-p8](../benchmarks/bloco-8-p8-vagas.md) |
+| P9: limite flexível de 2.048 no lançamento; correção do G5 | `ec10b04` | [bloco-8-p9](../benchmarks/bloco-8-p9-limite-descritores.md) |
+| Passos 1–4: lista de raízes no núcleo; raiz com volume morto (defeito não confirmado); `Puga.app` final pelo Finder; regressão completa | `114325f`, `68d374d`, `d817bf1`, `431fcaf` | [passos 1 a 4](../benchmarks/bloco-8-passos-1-a-4.md) |
+
+### 13.2. Validação manual (passo 5)
+
+Registros definitivos do fundador, pelo [roteiro](../benchmarks/bloco-8-roteiro-validacao-manual.md):
+
+| Item | Registro |
+| --- | --- |
+| M1. VoiceOver numa pasta de 100 mil itens (RB2, critério 9) | **Aprovado** |
+| M2. Isolamento de abas entre projetos, com "Combinar todas as janelas" (critério 8) | **Não validado**: não foi possível reproduzir o teste no ambiente do fundador. Não é reprovação nem defeito confirmado |
+| M3. Abrir pasta pelo Dock, arrastando e pelo Abrir recente (critério 1) | **Aprovado** |
+| M4. Pastas protegidas pelo macOS (D7) | **Aprovado** |
+| M5. Uso geral do explorador | **Aprovado** |
+| M6. Desempenho percebido (critérios 3 e 4) | **Não validado**: não foi possível reproduzir o teste para um parecer confiável. Não é reprovação nem defeito confirmado |
+
+### 13.3. Limitações de ambiente (passo 6): riscos aceitos
+
+| # | Limitação | Decisão do fundador |
+| --- | --- | --- |
+| A1 | Tudo foi medido no macOS 26.7.3; o mínimo do app é o macOS 15 | **Risco aceito.** A parte 1 **não foi validada no macOS 15**; nenhuma compatibilidade com ele é afirmada por este bloco |
+| A2 | Volumes de rede (NFS, SMB) não medidos | **SMB continua sem garantia de suporte**; a coexistência de NFC e NFD em volume real (RB4 em rede) **continua pendente** |
+| A3 | Medições numa máquina só (Mac mini, Macmini9,1) | **Risco aceito**: valem as margens medidas nessa máquina |
+
+### 13.4. Critérios de aceitação (seção 9)
+
+| # | Situação |
+| --- | --- |
+| 1 | Atendido: painel Abrir, Dock, arrastar e Abrir recente (bateria do explorador; M3) |
+| 2 | Atendido: comparação automática com a ordem do Finder (bateria do explorador) |
+| 3 | Atendido pela medição automática (10 mil entradas: 57–98 ms nas execuções da P5 ao passo 4). Percepção manual (M6) não validada |
+| 4 | Atendido pela medição automática (100 mil entradas: maior pausa de 79–96 ms). Percepção manual (M6) não validada |
+| 5 | Atendido: 13–14 ms até a árvore (P5); M5 aprovado |
+| 6 | RB1, RB3, RB5 e RB6 atendidos pelas baterias; RB2 atendido (M1); RB4 atendido nos volumes locais, **pendente em rede** (A2) |
+| 7 | Atendido pelas baterias (P4, P5, P8, P9), com o orçamento calculado sobre o limite efetivo real; M4 aprovado |
+| 8 | Implementado e coberto pela bateria do explorador (agrupamento de abas próprio por projeto). **Validação manual (M2) não feita** |
+| 9 | Atendido: bateria de acessibilidade e M1 |
+| 10 | Executável final com 0 símbolos de rede; nenhum processo executado pelo app; o Abrir recente usa a lista do sistema, como já fazia com documentos |
+| 11 | Atendido (passo 4), com as 3 falhas de pixels da bateria de edição anteriores à P5 |
+
+### 13.5. O que continua aberto depois da parte 1
+
+- **Valores provisórios**, sem decisão definitiva: os limites das vagas (`ProjectBlockingRegistry`: 8 por montagem, 32 no app, folga 8, 8 conferências, 96 e 16 descritores temporários), a reserva de 265 descritores e o limite flexível de 2.048 (`ProjectExplorerProvisional`).
+- **Limitação do macOS** (seção 7, item 6, E): com uma chamada presa no kernel, o processo não termina e o volume não é ejetado até o sistema responder.
+- **Classificação durante leitura** (P8): uma mudança vista no meio de uma leitura pode ser classificada como remoção mais criação; o modelo termina igual ao disco. Observada uma vez na bateria P4 durante os passos 1–4.
+- **Não validados:** macOS 15 (A1), volumes de rede (A2), M2 e M6.
+- **Riscos da seção 6.2** (`select()` acima de 1.024 descritores, herança do limite pelos processos filhos) continuam documentados.
+- O `F_GETPATH` continua sendo só um caminho candidato da raiz (T6).
