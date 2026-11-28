@@ -227,6 +227,7 @@ fn filtragem_compara_bytes_e_descarta_o_desconhecido() {
     assert!(p.mark_dirty_path(&root, &b(&t.path().join("x/novo"))));
     let reqs = p.take_requests();
     assert_eq!(reqs.iter().map(|r| r.folder).collect::<Vec<_>>(), [x]);
+    p.apply(reqs.iter().map(|r| r.run(&dir)).collect(), &mut bud); // regra A: sem pedido pendente
     // A própria pasta conhecida (renomeada, apagada): marca ela e a pai.
     assert!(p.mark_dirty_path(&root, &b(&t.path().join("x"))));
     let mut got: Vec<FolderId> = p.take_requests().iter().map(|r| r.folder).collect();
@@ -256,13 +257,17 @@ fn resultados_que_nao_valem_mais_sao_descartados() {
     p.collapse(d, &mut bud).unwrap();
     let ch = p.apply(reqs.iter().map(|r| r.run(&dir)).collect(), &mut bud);
     assert_eq!(ch.discarded, 1);
-    // Resultado mais antigo que o aplicado ("vale o mais recente que terminar").
+    // Regra A (P7): com uma listagem pendente, a pasta não é pedida de novo; o resultado
+    // pendente é aplicado, e o mesmo resultado entregue de novo é descartado.
     p.mark_dirty(ROOT);
-    let old = p.take_requests();
+    let pending = p.take_requests();
     p.mark_dirty(ROOT);
-    let new = p.take_requests();
-    assert_eq!(p.apply(new.iter().map(|r| r.run(&dir)).collect(), &mut bud).discarded, 0);
-    assert_eq!(p.apply(old.iter().map(|r| r.run(&dir)).collect(), &mut bud).discarded, 1);
+    assert!(p.take_requests().is_empty(), "nenhum segundo pedido com o primeiro pendente");
+    assert_eq!(p.apply(pending.iter().map(|r| r.run(&dir)).collect(), &mut bud).discarded, 0);
+    assert_eq!(p.apply(pending.iter().map(|r| r.run(&dir)).collect(), &mut bud).discarded, 1);
+    let reread = p.take_requests();
+    assert_eq!(reread.len(), 1, "marcada durante a pendência: relida depois");
+    p.apply(reread.iter().map(|r| r.run(&dir)).collect(), &mut bud);
     // Projeto encerrado: nada mais é aplicado e o orçamento volta.
     p.mark_dirty(ROOT);
     let late = p.take_requests();
@@ -681,16 +686,21 @@ fn erro_pelo_caminho_antigo_em_lote_anterior_e_relido_depois_da_renomeacao() {
     let (ra, rs): (Vec<_>, Vec<_>) = reqs.iter().map(|r| r.run(&dir)).partition(|r| r.folder == a);
     let ch = p.apply(rs, &mut bud);
     assert_eq!(ch.errors, vec![(sub, ListError::NotFound)]);
-    // Depois chega a pasta pai, com a renomeação: "sub" volta a ser relida.
+    // Depois chega a pasta pai, com a renomeação. Ela foi marcada pelo "não encontrada" de
+    // "sub" durante a própria leitura: o resultado fica guardado e "a" é relida (regra A,
+    // P8); guardado e releitura são aplicados juntos, e "sub" é relida pelo caminho novo.
     p.apply(ra, &mut bud);
-    assert_eq!(p.child(a, b"sub2"), Some(sub));
-    let again = p.take_requests();
-    let mut ids: Vec<FolderId> = again.iter().map(|r| r.folder).collect();
-    ids.sort();
-    // "sub" relida pelo caminho novo; "a" também, pedida pelo "não encontrada" de "sub".
-    assert_eq!(ids, [a, sub], "relida pelo caminho novo");
-    assert_eq!(again.iter().find(|r| r.folder == sub).unwrap().components, [b"a".to_vec(), b"sub2".to_vec()]);
-    p.apply(again.iter().map(|r| r.run(&dir)).collect(), &mut bud);
+    let mut sub_paths = Vec::new();
+    for _ in 0..4 {
+        let more = p.take_requests();
+        if more.is_empty() {
+            break;
+        }
+        sub_paths.extend(more.iter().filter(|r| r.folder == sub).map(|r| r.components.clone()));
+        p.apply(more.iter().map(|r| r.run(&dir)).collect(), &mut bud);
+    }
+    assert_eq!(p.child(a, b"sub2"), Some(sub), "o mesmo nó, renomeado");
+    assert_eq!(sub_paths.last(), Some(&vec![b"a".to_vec(), b"sub2".to_vec()]), "relida pelo caminho novo");
     assert_eq!(p.error(sub), None);
     assert_eq!(names(&p, sub), [b"fundo".to_vec()]);
 }
@@ -745,4 +755,134 @@ fn volume_indisponivel_nao_apaga_o_modelo() {
     sync(&mut p, &dir, &mut bud);
     assert_eq!(p.error(ROOT), None);
     p.close(&mut bud);
+}
+
+/// P7, regra A: no máximo uma listagem pendente por pasta. "Atualizar", avisos e perda
+/// numa pasta com listagem em andamento não geram outro pedido; a pasta continua marcada
+/// e é pedida de novo quando o resultado pendente chega.
+#[test]
+fn uma_listagem_pendente_por_pasta() {
+    let t = TempDir::new("p7-a");
+    fs::create_dir(t.path().join("sub")).unwrap();
+    let (_h, dir) = root_dir(t.path());
+    let mut bud = DescriptorBudget::new(0);
+    let mut p = Project::new(false, &mut bud);
+    sync(&mut p, &dir, &mut bud);
+    let sub = p.expand(ROOT, b"sub", &mut bud).unwrap();
+    let first = p.take_requests();
+    assert_eq!(first.len(), 1, "um pedido para a pasta expandida");
+    // A listagem está "presa": nada volta. Atualizar, aviso e perda não geram outro pedido.
+    p.refresh(sub).unwrap();
+    assert!(p.mark_dirty(sub));
+    p.signal_loss();
+    let again = p.take_requests();
+    assert!(again.iter().all(|r| r.folder != sub), "nenhum pedido novo para a pasta pendente");
+    // O resultado pendente chega e é aplicado; a pasta, ainda marcada, é pedida de novo uma
+    // vez (a chamada anterior já voltou).
+    let results = vec![first[0].run(&dir)];
+    p.apply(results, &mut bud);
+    assert!(p.entries(sub).is_some(), "o resultado pendente foi aplicado");
+    let next = p.take_requests();
+    assert_eq!(next.iter().filter(|r| r.folder == sub).count(), 1, "relida uma vez depois do resultado");
+    assert!(p.take_requests().is_empty(), "com a releitura pendente, nenhum outro pedido");
+    p.apply(next.iter().map(|r| r.run(&dir)).collect(), &mut bud);
+    assert!(p.take_requests().is_empty(), "nada mais pendente");
+}
+
+/// T4 com a regra A: uma pasta movida entre duas pastas conhecidas mantém o nó quando a
+/// listagem da origem estava em andamento durante a movimentação.
+#[test]
+fn movimentacao_com_listagem_da_origem_em_andamento() {
+    let t = TempDir::new("p8-mover");
+    fs::create_dir_all(t.path().join("a/sub/fundo")).unwrap();
+    fs::create_dir_all(t.path().join("b")).unwrap();
+    let (_h, dir) = root_dir(t.path());
+    let mut bud = DescriptorBudget::new(0);
+    let mut p = Project::new(false, &mut bud);
+    sync(&mut p, &dir, &mut bud);
+    let a = p.expand(ROOT, b"a", &mut bud).unwrap();
+    let b_ = p.expand(ROOT, b"b", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    let sub = p.expand(a, b"sub", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    let fundo = p.expand(sub, b"fundo", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    // A listagem de "a" sai e só volta depois da movimentação (vê "sub" sumida).
+    p.mark_dirty(a);
+    let inflight = p.take_requests();
+    fs::rename(t.path().join("a/sub"), t.path().join("b/sub")).unwrap();
+    let late: Vec<_> = inflight.iter().map(|r| r.run(&dir)).collect();
+    // Os avisos da movimentação marcam as duas pastas; "a" continua pendente (regra A):
+    // o núcleo não pede "a" de novo, só "b".
+    p.mark_dirty(a);
+    p.mark_dirty(b_);
+    let reqs = p.take_requests();
+    assert!(reqs.iter().all(|r| r.folder != a), "origem pendente: sem segundo pedido");
+    // Ordem difícil: o destino volta primeiro, sozinho ("sub" aparece em "b" sem nó)...
+    p.apply(reqs.iter().map(|r| r.run(&dir)).collect(), &mut bud);
+    // ...e a origem depois, num lote próprio ("sub" some de "a"): é a mesma pasta, movida.
+    let ch = p.apply(late, &mut bud);
+    assert_eq!(ch.moved, [sub], "movimentação reconhecida entre lotes diferentes");
+    assert!(ch.dropped.is_empty());
+    for _ in 0..3 {
+        let more = p.take_requests();
+        if more.is_empty() { break }
+        p.apply(more.iter().map(|r| r.run(&dir)).collect(), &mut bud);
+    }
+    assert_eq!(names(&p, a), Vec::<Vec<u8>>::new());
+    assert_eq!(names(&p, b_), [b"sub".to_vec()]);
+    assert_eq!(p.child(b_, b"sub"), Some(sub), "o mesmo nó, agora em b");
+    assert_eq!(p.child(sub, b"fundo"), Some(fundo), "a expansão abaixo acompanha");
+}
+
+/// P8: a origem volta antes do destino. A pasta conhecida fica órfã (o mesmo nó) enquanto
+/// o destino está pendente e é reconhecida como movida quando ele volta. Uma pasta apagada
+/// de verdade sai do modelo quando não há mais nada pendente.
+#[test]
+fn orfa_movida_depois_e_apagada_quando_nada_mais_pendente() {
+    let t = TempDir::new("p8-orfa");
+    fs::create_dir_all(t.path().join("a/sub/fundo")).unwrap();
+    fs::create_dir_all(t.path().join("a/apagar")).unwrap();
+    fs::create_dir_all(t.path().join("b")).unwrap();
+    let (_h, dir) = root_dir(t.path());
+    let mut bud = DescriptorBudget::new(0);
+    let mut p = Project::new(false, &mut bud);
+    sync(&mut p, &dir, &mut bud);
+    let a = p.expand(ROOT, b"a", &mut bud).unwrap();
+    let b_ = p.expand(ROOT, b"b", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    let sub = p.expand(a, b"sub", &mut bud).unwrap();
+    let apagar = p.expand(a, b"apagar", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    let fundo = p.expand(sub, b"fundo", &mut bud).unwrap();
+    sync(&mut p, &dir, &mut bud);
+    // "b" sai para listar antes da movimentação e só volta depois de "a".
+    p.mark_dirty(b_);
+    let slow_b = p.take_requests();
+    fs::rename(t.path().join("a/sub"), t.path().join("b/sub")).unwrap();
+    fs::remove_dir(t.path().join("a/apagar")).unwrap();
+    let late_b: Vec<_> = slow_b.iter().map(|r| r.run(&dir)).collect();
+    p.mark_dirty(a);
+    p.mark_dirty(b_);
+    let ra = p.take_requests();
+    assert!(ra.iter().all(|r| r.folder != b_), "destino pendente: sem segundo pedido");
+    let ch = p.apply(ra.iter().filter(|r| r.folder == a).map(|r| r.run(&dir)).collect(), &mut bud);
+    assert!(ch.dropped.is_empty(), "com o destino pendente, nada sai do modelo");
+    // O destino volta (leitura feita depois da movimentação): a órfã é a pasta movida.
+    let ch = p.apply(late_b, &mut bud);
+    assert_eq!(ch.moved, [sub]);
+    assert_eq!(p.child(b_, b"sub"), Some(sub));
+    assert_eq!(p.child(sub, b"fundo"), Some(fundo), "a expansão abaixo acompanha");
+    // Releituras restantes; sem nada pendente, a pasta apagada sai.
+    let mut dropped = Vec::new();
+    for _ in 0..5 {
+        let more = p.take_requests();
+        if more.is_empty() {
+            break;
+        }
+        dropped.extend(p.apply(more.iter().map(|r| r.run(&dir)).collect(), &mut bud).dropped);
+    }
+    assert!(dropped.contains(&apagar) || p.child(a, b"apagar").is_none(), "a pasta apagada saiu do modelo");
+    assert!(p.child(a, b"apagar").is_none());
+    assert_eq!(p.child(b_, b"sub"), Some(sub));
 }

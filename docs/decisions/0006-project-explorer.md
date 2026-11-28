@@ -391,6 +391,13 @@ Surgiram dos ajustes de D4 e D7 e da P0. **Aprovados pelo fundador em 2026-11-25
 
 As chamadas de listagem presas no sistema (inclusive o acúmulo de tentativas do item 2) serão investigadas separadamente na P1, com proposta própria. A regra de conferência pendente da T6 não se estende automaticamente às listagens.
 
+**Atualização (fundador, 2026-11-27, depois da investigação P7):** a P7 mediu chamadas realmente presas no kernel ([`bloco-8-p7-listagens-presas.md`](../benchmarks/bloco-8-p7-listagens-presas.md)): elas não podem ser interrompidas, e uma tentativa nova na mesma pasta fica presa do mesmo jeito. Decidido (implementação e evidência em [`bloco-8-p8-vagas.md`](../benchmarks/bloco-8-p8-vagas.md)):
+- **A.** No máximo uma listagem pendente por pasta, também no núcleo. **Substitui o ponto 2 acima:** enquanto a anterior não volta, a pasta mostra "Demorando…" sem "Tentar de novo" nem "Atualizar"; depois que ela volta com erro, "Atualizar" relê.
+- **B.** As operações que podem ficar presas (listagem, abertura do descritor kqueue de uma pasta, criação do fluxo FSEvents, conferência da raiz) nunca rodam numa fila que outras operações esperam. A batida da conferência só agenda.
+- **C.** Vagas reais: a vaga e os descritores temporários só voltam quando a chamada termina; tempo limite não é cancelamento. Dois níveis de limite, por montagem e no app inteiro, com folga para montagens sem vaga em uso. As conferências têm vagas próprias. Sem vaga, a pasta mostra "Aguardando outras leituras deste volume". Valores **provisórios** em `ProjectExplorerProvisional`.
+- **D.** A conferência da raiz é independente das listagens. Uma pasta demorada não é "O volume não responde": com leituras presas e a raiz respondendo, o cabeçalho mostra um aviso neutro. O tempo limite do C4 conta do início da execução da conferência; uma conferência esperando vaga mostra "Aguardando para verificar este volume" e não é C4.
+- **E. Limitação do macOS:** com uma chamada em espera não interrompível no kernel, o processo não termina (nem por `SIGKILL`) e o volume não é ejetado até o sistema responder. O Puga não promete encerrar nem ejetar nesse caso e não acumula tentativas que piorem a situação.
+
 ## 8. Privacidade e segurança
 
 - Nenhum acesso de rede; nenhum processo executado.

@@ -589,7 +589,8 @@ extension ProjectSidebarController: NSMenuDelegate, NSMenuItemValidation {
             item.state = showsHiddenItems ? .on : .off
             return true
         case #selector(refreshSelectedFolder(_:)), #selector(refreshClicked(_:)):
-            return tree.isOpen && !tree.header.treeIsStale
+            // Sem "Atualizar" enquanto a listagem anterior da pasta não volta (P8, regra A).
+            return targetFolder(clicked: item.action == #selector(refreshClicked(_:))).map(tree.canRefresh) ?? false
         default:
             return true
         }

@@ -83,6 +83,17 @@ enum ProjectRootState: Equatable, Sendable {
     case notResponding
 }
 
+/// Resumo das listagens pendentes de um projeto (P8).
+struct ProjectBlockingSummary: Equatable, Sendable {
+    var running = 0
+    /// Em execução há mais que o limite de lentidão.
+    var slow = 0
+    /// Esperando vaga.
+    var waiting = 0
+    /// A conferência da raiz espera vaga.
+    var checkWaiting = false
+}
+
 enum ProjectBroadKind: Equatable, Sendable { case systemRoot, home, volumeRoot, container }
 
 enum ProjectOpenError: Error, Equatable, Sendable {
@@ -227,7 +238,13 @@ private final class ProjectEngine: @unchecked Sendable {
     let checks = DispatchQueue(label: "dev.orka.projeto.raiz", qos: .utility)
     /// Tratamento dos eventos do FSEvents e do kqueue (serial; nunca a principal).
     let events = DispatchQueue(label: "dev.orka.projeto.eventos", qos: .userInitiated)
-    let listings = OperationQueue()
+    /// Batida da conferência da raiz (P8): só agenda e mede tempo, nunca chama o sistema,
+    /// para nenhuma chamada presa atrasar a detecção de "O volume não responde" (C4).
+    let timers = DispatchQueue(label: "dev.orka.projeto.batida", qos: .utility)
+    /// Vagas reais para as chamadas ao volume que podem ficar presas (P8).
+    let registry = ProjectBlockingRegistry.shared
+    /// Limite de listagens simultâneas deste projeto (dentro das vagas da montagem).
+    let listingCap: Int
     let settings: ProjectObservationSettings?
 
     private let lock = NSLock()
@@ -252,17 +269,33 @@ private final class ProjectEngine: @unchecked Sendable {
     private var lastPump = 0.0
     /// Sem novas listagens: raiz sem resposta, perdida ou com o volume fora.
     private var suspended = false
-    // Conferência da raiz: no máximo uma pendente (C4).
+    // Conferência da raiz: no máximo uma pendente (C4), aguardando vaga ou em execução.
     private var checkPending = false
-    private var checkStarted = 0.0
+    /// Início da EXECUÇÃO da conferência (nil enquanto ela espera vaga): o tempo limite do
+    /// C4 conta só daqui (P8).
+    private var checkStarted: Double?
+    private var checkRequested = 0.0
     private var notRespondingReported = false
+    /// Montagem da raiz no registro de vagas (refeita quando a entrada é lacrada).
+    private var mountRef: ProjectMount?
+    /// Fase de cada listagem pedida (aguardando vaga, em execução), para a interface.
+    private var phases: [UInt32: ProjectBlockingPhase] = [:]
+    /// A conferência esperou vaga além do limiar (P8: "Aguardando para verificar…").
+    var deliverCheckWaiting: (@Sendable () -> Void)?
     /// Gancho de teste: roda na fila da conferência, antes dela (simula volume sem resposta).
     var checkHookForTests: (@Sendable () -> Void)?
     /// Roda antes de cada listagem (testes: listagem demorada, P5).
     var listingHookForTests: (@Sendable () -> Void)?
     // Adaptadores (só na fila de trabalho).
     private var fsevents: ProjectFSEventsWatcher?
+    /// Descritores permanentes do fluxo FSEvents (contabilizados no registro) e geração do
+    /// pedido de criação (um pedido antigo que termina tarde é descartado).
+    private var fseventsCost = 0
+    private var fseventsMount: ProjectMount?
+    private var streamGeneration = 0
     private var folderWatchers: [UInt32: ProjectFolderWatcher] = [:]
+    /// Pastas cujo descritor kqueue está sendo aberto (numa vaga).
+    private var openingWatchers = Set<UInt32>()
     private var rootWatcher: ProjectFolderWatcher?
     private var rootWatchGeneration: UInt64 = 0
     private var timer: DispatchSourceTimer?
@@ -279,9 +312,46 @@ private final class ProjectEngine: @unchecked Sendable {
 
     init(maxConcurrentListings: Int, settings: ProjectObservationSettings?) {
         self.settings = settings
-        listings.maxConcurrentOperationCount = max(1, maxConcurrentListings)
-        listings.qualityOfService = .userInitiated
-        listings.name = "dev.orka.projeto.listagens"
+        listingCap = max(1, maxConcurrentListings)
+    }
+
+    /// A montagem atual da raiz; uma entrada lacrada é trocada pela da montagem de agora.
+    func currentMount(path: Data? = nil) -> ProjectMount {
+        if let m = lock.withLock({ mountRef }), !m.sealed { return m }
+        let fresh = registry.mount(for: path ?? rootPath)
+        let old: ProjectMount? = lock.withLock {
+            let o = mountRef
+            mountRef = fresh
+            return o
+        }
+        if let old { registry.release(old) }
+        return fresh
+    }
+
+    /// A montagem terminou (`REVOKE`, volume indisponível): lacra a entrada.
+    private func sealMount() {
+        if let m = lock.withLock({ mountRef }) { registry.seal(m) }
+    }
+
+    /// Fase da listagem de uma pasta (nil: nenhuma pendente).
+    func phase(_ folder: UInt32) -> ProjectBlockingPhase? { lock.withLock { phases[folder] } }
+
+    /// Listagens em execução há mais de `seconds` e se a conferência espera vaga.
+    func blockingSummary(slowAfter seconds: Double) -> ProjectBlockingSummary {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock {
+            var r = ProjectBlockingSummary()
+            for p in phases.values {
+                switch p {
+                case .running(let since):
+                    r.running += 1
+                    if now - since >= seconds { r.slow += 1 }
+                case .waiting: r.waiting += 1
+                }
+            }
+            r.checkWaiting = checkPending && checkStarted == nil
+            return r
+        }
     }
 
     func attach(root: ProjectRoot, model: ProjectModel, broad: Bool) {
@@ -334,26 +404,53 @@ private final class ProjectEngine: @unchecked Sendable {
         let requests = model.takeRequests()
         if !requests.isEmpty { deliverActivity?() }
         let listingHook = listingHookForTests
+        let mount = currentMount()
         for request in requests {
-            lock.withLock { queued += 1 }
-            listings.addOperation { [self] in
-                listingHook?()
+            let folder = request.folder
+            lock.withLock {
+                queued += 1
+                phases[folder] = .waiting(since: ProcessInfo.processInfo.systemUptime)
+            }
+            // Uma vaga real (P8): a thread roda a listagem e a vaga só volta quando a
+            // chamada termina. Sem vaga, o pedido espera, sem thread nem descritor.
+            let ok = registry.submit(mount, kind: .operation, cost: ProjectBlockingCost.listing, owner: self, ownerCap: listingCap,
+                                     dropped: { [self] in
+                                         lock.withLock { queued -= 1 }
+                                         received(root.unavailableListing(request: request), ran: false)
+                                     }) { [self] in
                 lock.withLock {
                     queued -= 1
                     inFlight += 1
                     peak = max(peak, inFlight)
+                    phases[folder] = .running(since: ProcessInfo.processInfo.systemUptime)
                 }
-                received(root.list(request: request))
+                listingHook?()
+                received(root.list(request: request), ran: true)
             }
+            if !ok { // a montagem acabou de ser lacrada
+                lock.withLock { queued -= 1 }
+                received(root.unavailableListing(request: request), ran: false)
+            }
+        }
+    }
+
+    /// O volume ficou indisponível: os pedidos que ainda não saíram viram "Volume
+    /// indisponível" sem tocar no volume (P8, T7: nenhuma pasta fica carregando sem fim).
+    private func failPendingAsUnavailable() {
+        guard let model, let root, !isClosed else { return }
+        for request in model.takeRequests() {
+            lock.withLock { phases[request.folder] = .waiting(since: ProcessInfo.processInfo.systemUptime) }
+            received(root.unavailableListing(request: request), ran: false)
         }
     }
 
     /// Resultados que chegam juntos são aplicados num lote só (movimentações entre
     /// pastas conhecidas precisam das duas pastas no mesmo lote, T4). Uma listagem presa
     /// não segura as outras.
-    private func received(_ result: ProjectListing) {
+    private func received(_ result: ProjectListing, ran: Bool) {
         let schedule: Bool = lock.withLock {
-            inFlight -= 1
+            if ran { inFlight -= 1 }
+            phases[result.folder()] = nil
             pending.append(result)
             if applyScheduled { return false }
             applyScheduled = true
@@ -426,6 +523,7 @@ private final class ProjectEngine: @unchecked Sendable {
                 stopFolderWatchers()
             }
             if let root { checks.async { root.volumeRevoked() } }
+            sealMount()
         }
         if mask.contains(.delete) || mask.contains(.rename) || mask.contains(.revoke) { checkNow() }
         if mask.contains(.write) || mask.contains(.link) {
@@ -442,23 +540,35 @@ private final class ProjectEngine: @unchecked Sendable {
         let start: Bool = lock.withLock {
             if closed || checkPending { return false }
             checkPending = true
-            checkStarted = ProcessInfo.processInfo.systemUptime
+            checkStarted = nil // aguardando vaga: ainda não começou
+            checkRequested = ProcessInfo.processInfo.systemUptime
             checksRun += 1
             return true
         }
-        guard start, let root else { return false }
+        guard start, let root else {
+            if start { lock.withLock { checkPending = false } }
+            return false
+        }
         let number = counters.checks
-        work.asyncAfter(deadline: .now() + Self.verifyingThreshold) { [self] in
-            let slow = lock.withLock { !closed && checkPending && checksRun == number }
-            if slow { deliverCheckSlow?() }
+        // Limiar de 300 ms (na batida, nunca na fila de trabalho): esperando vaga é
+        // "Aguardando para verificar"; em execução, "Verificando…".
+        timers.asyncAfter(deadline: .now() + Self.verifyingThreshold) { [self] in
+            let state: Int = lock.withLock {
+                guard !closed, checkPending, checksRun == number else { return 0 }
+                return checkStarted == nil ? 1 : 2
+            }
+            if state == 1 { deliverCheckWaiting?() } else if state == 2 { deliverCheckSlow?() }
         }
         let hook = checkHookForTests
-        checks.async { [self] in
+        let ok = registry.submit(currentMount(), kind: .check, cost: ProjectBlockingCost.check, owner: self,
+                                 dropped: { [self] in lock.withLock { checkPending = false; checkStarted = nil } }) { [self] in
+            lock.withLock { checkStarted = ProcessInfo.processInfo.systemUptime } // o tempo limite conta daqui
             hook?()
             let status = root.check()
             work.async { [self] in handleCheck(ProjectPacking.rootState(status), path: root.path(), watch: root.watchDescriptor()) }
         }
-        return true
+        if !ok { lock.withLock { checkPending = false } }
+        return ok
     }
 
     /// Batida periódica: conferência nova, ou "não responde" se a pendente passou do
@@ -466,8 +576,10 @@ private final class ProjectEngine: @unchecked Sendable {
     private func tick() {
         guard let settings else { return }
         let report: Bool = lock.withLock {
-            guard !closed, checkPending else { return false }
-            if !notRespondingReported && ProcessInfo.processInfo.systemUptime - checkStarted > settings.rootCheckTimeout {
+            // Só uma conferência EM EXECUÇÃO passa do tempo limite: aguardar vaga não é
+            // sinal de volume sem resposta (P8).
+            guard !closed, checkPending, let started = checkStarted else { return false }
+            if !notRespondingReported && ProcessInfo.processInfo.systemUptime - started > settings.rootCheckTimeout {
                 notRespondingReported = true
                 suspended = true
                 return true
@@ -487,6 +599,7 @@ private final class ProjectEngine: @unchecked Sendable {
     private func handleCheck(_ state: ProjectRootState, path: Data, watch: RootWatchDescriptor?) {
         let wasSuspended: Bool = lock.withLock {
             checkPending = false
+            checkStarted = nil
             notRespondingReported = false
             rootPathCache = path
             return suspended
@@ -507,6 +620,12 @@ private final class ProjectEngine: @unchecked Sendable {
             lock.withLock { suspended = true }
             stopObservation(keepTimer: true)
             syncRootWatcher(watch)
+            if case .volumeGone = state {
+                // A montagem acabou: a entrada é lacrada e o que esperava vaga ou ainda
+                // não saiu vira "Volume indisponível" (nenhuma pasta carregando sem fim).
+                sealMount()
+                failPendingAsUnavailable()
+            }
         case .unverifiable, .notResponding:
             break
         }
@@ -521,7 +640,7 @@ private final class ProjectEngine: @unchecked Sendable {
             syncRootWatcher(root?.watchDescriptor())
             restartStream()
             syncFolderWatchers()
-            let t = DispatchSource.makeTimerSource(queue: work)
+            let t = DispatchSource.makeTimerSource(queue: timers)
             t.schedule(deadline: .now() + settings.rootCheckInterval, repeating: settings.rootCheckInterval / 2)
             t.setEventHandler { [weak self] in self?.tick() }
             t.resume()
@@ -533,13 +652,42 @@ private final class ProjectEngine: @unchecked Sendable {
 
     /// Fluxo FSEvents na raiz atual (projetos comuns): refeito quando a raiz muda de
     /// caminho, porque o fluxo segue o caminho em que foi criado.
+    /// A criação do fluxo (com `WatchRoot`) abre as pastas do caminho e pode ficar presa:
+    /// roda numa vaga, com a reserva de profundidade + 4 descritores. Depois de criado, o
+    /// fluxo mantém esses descritores: eles passam para a conta permanente (P8).
     private func restartStream() {
+        stopStream()
+        guard let settings, !isBroadProject, !isClosed else { return }
+        streamGeneration += 1
+        let generation = streamGeneration
+        let path = rootPath
+        let cost = ProjectBlockingCost.fsevents(path: path)
+        let mount = currentMount()
+        registry.submit(mount, kind: .operation, cost: cost, owner: self, ownerCap: listingCap) { [weak self] in
+            guard let self else { return }
+            let watcher = ProjectFSEventsWatcher(path: path, latency: settings.fseventsLatency, queue: events) { [weak self] batch in
+                self?.handleFSEvents(batch)
+            }
+            work.async { [self] in
+                guard let watcher else { return }
+                if generation == streamGeneration && !isClosed && fsevents == nil {
+                    fsevents = watcher
+                    fseventsCost = cost
+                    fseventsMount = mount
+                    registry.addPersistentFSEvents(mount, cost)
+                } else {
+                    watcher.stop() // pedido antigo (raiz mudou, projeto encerrado)
+                }
+            }
+        }
+    }
+
+    private func stopStream() {
         fsevents?.stop()
         fsevents = nil
-        guard let settings, !isBroadProject, !isClosed else { return }
-        fsevents = ProjectFSEventsWatcher(path: rootPath, latency: settings.fseventsLatency, queue: events) { [weak self] batch in
-            self?.handleFSEvents(batch)
-        }
+        if let m = fseventsMount { registry.removePersistentFSEvents(m, fseventsCost) }
+        fseventsMount = nil
+        fseventsCost = 0
     }
 
     /// Observador da raiz no descritor emprestado do A2 (refeito quando a geração muda).
@@ -579,19 +727,40 @@ private final class ProjectEngine: @unchecked Sendable {
                 for n in names { path.append(UInt8(ascii: "/")); path.append(n) }
                 var parent: UInt32 = 0
                 for n in names.dropLast() { parent = model.child(parent: parent, name: n) ?? parent }
-                switch projectOpenFolder(path: path, expectedFileID: fileID) {
-                case .watcher(let fd):
-                    folderWatchers[id] = ProjectFolderWatcher(fd: fd, owned: true, folder: id, parent: parent, mask: [.write, .delete, .rename, .revoke, .link], queue: events) { [weak self] m in
-                        self?.folderEvent(id: id, parent: parent, m)
-                    }
-                case .noDescriptor:
-                    _ = model.observationFailed(id: id)
-                case .moved:
-                    _ = model.markDirty(id: parent)
-                    _ = model.markDirty(id: id)
-                    requestPump(immediate: false)
+                if openingWatchers.contains(id) { continue }
+                openingWatchers.insert(id)
+                // Abrir o descritor pode ficar preso no sistema (P7): roda numa vaga, fora
+                // da fila de trabalho, que nunca espera por ele.
+                let folderPath = path
+                let parentID = parent
+                registry.submit(currentMount(), kind: .operation, cost: ProjectBlockingCost.folderWatch, owner: self, ownerCap: listingCap,
+                                dropped: { [self] in work.async { [self] in openingWatchers.remove(id) } }) { [self] in
+                    let opened = projectOpenFolder(path: folderPath, expectedFileID: fileID)
+                    work.async { [self] in installWatcher(id: id, parent: parentID, opened) }
                 }
             }
+        }
+        lock.withLock { watcherCount = folderWatchers.count }
+    }
+
+    /// Resultado da abertura do descritor kqueue (fila de trabalho).
+    private func installWatcher(id: UInt32, parent: UInt32, _ opened: ProjectFolderOpen) {
+        openingWatchers.remove(id)
+        let stillWanted = !isClosed && !lock.withLock({ suspended }) && folderWatchers[id] == nil
+            && (model?.observedFolders().contains(id) ?? false)
+        switch opened {
+        case .watcher(let fd):
+            guard stillWanted else { Darwin.close(fd); return }
+            folderWatchers[id] = ProjectFolderWatcher(fd: fd, owned: true, folder: id, parent: parent, mask: [.write, .delete, .rename, .revoke, .link], queue: events) { [weak self] m in
+                self?.folderEvent(id: id, parent: parent, m)
+            }
+        case .noDescriptor:
+            if stillWanted { _ = model?.observationFailed(id: id) }
+        case .moved:
+            guard stillWanted, let model else { break }
+            _ = model.markDirty(id: parent)
+            _ = model.markDirty(id: id)
+            requestPump(immediate: false)
         }
         lock.withLock { watcherCount = folderWatchers.count }
     }
@@ -603,8 +772,8 @@ private final class ProjectEngine: @unchecked Sendable {
     }
 
     private func stopObservation(keepTimer: Bool) {
-        fsevents?.stop()
-        fsevents = nil
+        stopStream()
+        streamGeneration += 1 // uma criação em andamento é descartada ao terminar
         stopFolderWatchers()
         if !keepTimer {
             rootWatcher?.cancel()
@@ -626,13 +795,18 @@ private final class ProjectEngine: @unchecked Sendable {
     func close() {
         work.async { [self] in stopObservation(keepTimer: false) }
         lock.withLock { closed = true }
-        listings.cancelAllOperations() // as que ainda não começaram; as em andamento terminam e são descartadas
+        // As que esperam vaga saem da espera; as em execução terminam (não dá para
+        // interrompê-las), são descartadas e só então devolvem a vaga.
+        registry.cancelWaiting(owner: self)
         work.async { [self] in
             model?.close()
-            lock.withLock {
+            let mount: ProjectMount? = lock.withLock {
                 rootObject = nil
                 modelObject = nil
+                defer { mountRef = nil }
+                return mountRef
             }
+            if let mount { registry.release(mount) }
         }
     }
 }
@@ -657,6 +831,9 @@ final class ProjectSession {
     var onChange: ((ProjectChangeSet) -> Void)?
     /// Resultado de uma conferência da raiz (na thread principal).
     var onRootState: ((ProjectRootState) -> Void)?
+    /// A conferência da raiz espera vaga há mais de 300 ms (P8: "Aguardando para
+    /// verificar este volume"; não é C4). O próximo `onRootState` encerra esse estado.
+    var onRootCheckWaiting: (() -> Void)?
     /// Uma conferência da raiz passou de 300 ms sem terminar (na thread principal; P5:
     /// "Verificando…", C4). O próximo `onRootState` encerra esse estado.
     var onRootCheckSlow: (() -> Void)?
@@ -680,10 +857,15 @@ final class ProjectSession {
         engine.deliverCheckSlow = { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { if let self, !self.isClosed { self.onRootCheckSlow?() } } }
         }
+        engine.deliverCheckWaiting = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let self, !self.isClosed { self.onRootCheckWaiting?() } } }
+        }
         engine.deliverActivity = { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { if let self, !self.isClosed { self.onActivity?() } } }
         }
-        engine.checks.async { [weak self] in
+        // Abrir e conferir a raiz pode ficar preso no sistema: roda na vaga de conferência
+        // da montagem (P8), nunca numa fila que outras operações esperam.
+        let opening: @Sendable () -> Void = { [weak self] in
             let outcome: Result<ProjectBroadKind?, ProjectOpenError>
             var state: ProjectRootState?
             do {
@@ -706,6 +888,12 @@ final class ProjectSession {
                 MainActor.assumeIsolated { self?.opened(outcome, state: state) }
             }
         }
+        let mount = engine.currentMount(path: rootPath)
+        let submitted = engine.registry.submit(mount, kind: .check, cost: ProjectBlockingCost.check, owner: engine,
+                                               dropped: { [weak self] in
+                                                   DispatchQueue.main.async { MainActor.assumeIsolated { self?.opened(.failure(.notVerified(.volumeGone)), state: .volumeGone) } }
+                                               }, run: opening)
+        if !submitted { DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.opened(.failure(.notVerified(.volumeGone)), state: .volumeGone) } } }
     }
 
     private nonisolated static func broad(_ k: BroadKind) -> ProjectBroadKind {
@@ -830,6 +1018,16 @@ final class ProjectSession {
     nonisolated func entriesOffMain(_ folder: ProjectFolderID) -> [ProjectEntry]? {
         guard !engine.isClosed, let m = engine.model, let packed = m.entries(id: folder.raw) else { return nil }
         return ProjectPacking.entries(packed)
+    }
+
+    /// Fase da listagem pendente de uma pasta, de qualquer fila (P8): aguardando vaga ou em
+    /// execução desde quando. nil: nenhuma pendente.
+    nonisolated func phaseOffMain(_ folder: ProjectFolderID) -> ProjectBlockingPhase? { engine.phase(folder.raw) }
+
+    /// Resumo das operações pendentes, de qualquer fila (P8): listagens em execução há mais
+    /// de `slowAfter`, listagens aguardando vaga e se a conferência espera vaga.
+    nonisolated func blockingSummaryOffMain(slowAfter: Double) -> ProjectBlockingSummary {
+        engine.blockingSummary(slowAfter: slowAfter)
     }
 
     /// Último caminho conferido da raiz, em bytes (rótulo e base para abrir arquivos; não

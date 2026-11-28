@@ -52,11 +52,19 @@ const DIR_FLAGS: i32 = os::O_RDONLY | os::O_DIRECTORY | os::O_NOFOLLOW | os::O_C
 /// Lista a pasta em `components` (nomes a partir da raiz; vazio é a própria raiz). A
 /// ordem das entradas é a do sistema: a ordem de exibição é do Swift (T2).
 pub fn list(root: &OwnedFd, components: &[Vec<u8>]) -> Result<Vec<Entry>, ListError> {
-    let mut current = os::open_at(root, b".", DIR_FLAGS).map_err(|e| ListError::from_io(&e))?;
-    for name in components {
-        current = os::open_at(&current, name, DIR_FLAGS).map_err(|e| ListError::from_io(&e))?;
+    let result = (|| {
+        let mut current = os::open_at(root, b".", DIR_FLAGS).map_err(|e| ListError::from_io(&e))?;
+        for name in components {
+            current = os::open_at(&current, name, DIR_FLAGS).map_err(|e| ListError::from_io(&e))?;
+        }
+        read_verified(&current)
+    })();
+    // Um volume que morre no meio da listagem devolve erros variados (P8: "não encontrada",
+    // "não é uma pasta", E/S). Com o volume do descritor de partida fora, a causa é o volume.
+    match result {
+        Err(ListError::NotFound | ListError::NotADirectory | ListError::Io(_)) if os::volume_uuid(root).is_err() => Err(ListError::VolumeUnavailable),
+        other => other,
     }
-    read_verified(&current)
 }
 
 /// Lê uma pasta já aberta e confere, **depois da leitura**, que ela ainda é a pasta que
@@ -69,9 +77,17 @@ pub fn read_verified(dir: &OwnedFd) -> Result<Vec<Entry>, ListError> {
     let raw = os::read_dir(dir).map_err(err)?;
     let listed = os::common_identity(dir).map_err(err)?;
     let path = os::get_path(dir).map_err(err)?;
-    let again = os::open_path(&path, os::O_EVTONLY | os::O_DIRECTORY | os::O_NOFOLLOW | os::O_CLOEXEC).map_err(err)?;
+    // Se a pasta não está mais no caminho, pode ser que o volume dela tenha saído (o caminho
+    // passa a cair no ponto de montagem vazio, noutro volume): isso é "volume indisponível",
+    // não "pasta não encontrada" (P8, T7). O volume é consultado pelo descritor já aberto.
+    let gone = |dir: &OwnedFd| os::volume_uuid(dir).is_err();
+    let again = match os::open_path(&path, os::O_EVTONLY | os::O_DIRECTORY | os::O_NOFOLLOW | os::O_CLOEXEC) {
+        Ok(a) => a,
+        Err(e) if matches!(e.raw_os_error(), Some(os::ENOENT) | Some(os::ENOTDIR)) && gone(dir) => return Err(ListError::VolumeUnavailable),
+        Err(e) => return Err(err(e)),
+    };
     if os::common_identity(&again).map_err(err)? != listed {
-        return Err(ListError::NotFound);
+        return Err(if gone(dir) { ListError::VolumeUnavailable } else { ListError::NotFound });
     }
     Ok(raw.into_iter().map(|r| Entry { name: r.name, kind: r.kind, file_id: r.file_id }).collect())
 }

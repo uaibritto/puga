@@ -30,6 +30,12 @@ enum ProjectExplorerProvisional {
     static let observation = ProjectObservationSettings(relistInterval: 0.25, rootCheckInterval: 3, rootCheckTimeout: 5)
     static let maxConcurrentListings = 8
     static let descriptorReserve: UInt64 = 265
+    /// Vagas para chamadas ao volume que podem ficar presas (P8; P7). Provisórias: 8 por
+    /// montagem, 32 no app, folga de 8 para montagens sem vaga em uso, 8 conferências da
+    /// raiz; descritores temporários: 96 das operações (32 × 3) e 16 das conferências
+    /// (8 × 2). Pior caso: 40 threads e 112 descritores, dentro da reserva acima.
+    static let blocking = ProjectBlockingLimits(perMount: 8, global: 32, headroom: 8, checks: 8,
+                                                operationDescriptors: 96, checkDescriptors: 16)
 }
 
 /// Valores de interface aprovados no ADR 0006.
@@ -69,6 +75,8 @@ final class ProjectNode: NSObject, @unchecked Sendable {
     fileprivate var verifyingSince: Double?
     /// Estado mostrado na linha.
     fileprivate(set) var status: ProjectRowStatus = .none
+    /// Listagem pendente (P8): aguardando vaga ou em execução.
+    fileprivate(set) var phase: ProjectBlockingPhase?
     /// Linha "Carregando…", "Pasta vazia" ou o erro, como filho da pasta.
     private(set) lazy var placeholder = ProjectPlaceholder(owner: self)
 
@@ -142,6 +150,9 @@ enum ProjectRowStatus: Equatable {
     case verifying
     /// Pasta ampla além do orçamento do kqueue: sem observação (seção 6.2).
     case possiblyStale
+    /// A listagem espera vaga: todas as vagas do volume estão ocupadas por chamadas que o
+    /// sistema ainda não devolveu (P8).
+    case waitingSlot
     case error(ProjectListError)
 
     /// Texto curto para a linha e para o VoiceOver.
@@ -152,6 +163,7 @@ enum ProjectRowStatus: Equatable {
         case .slow: "Demorando…"
         case .verifying: "Verificando…"
         case .possiblyStale: "Possivelmente desatualizada"
+        case .waitingSlot: "Aguardando outras leituras deste volume"
         case .error(let e): Self.message(e)
         }
     }
@@ -362,6 +374,11 @@ enum ProjectHeaderStatus: Equatable {
     /// Conferência em andamento há mais de 300 ms, ou árvore inteira a reler depois de
     /// uma perda ("Verificando…", sem concluir nada).
     case verifying
+    /// A conferência da raiz espera vaga há mais de 300 ms: ainda não começou, não é C4 (P8).
+    case waitingCheck
+    /// Há leituras deste volume presas além do limite de lentidão, com a raiz respondendo:
+    /// aviso neutro, não é C4 (P8).
+    case someFoldersSlow
     case root(ProjectRootState)
 
     var text: String? {
@@ -370,6 +387,8 @@ enum ProjectHeaderStatus: Equatable {
         case .opening: "Abrindo…"
         case .openFailed(let m): m
         case .verifying: "Verificando…"
+        case .waitingCheck: "Aguardando para verificar este volume."
+        case .someFoldersSlow: "Algumas pastas deste volume estão demorando para responder."
         case .root(let s):
             switch s {
             case .found: nil
@@ -415,6 +434,9 @@ final class ProjectTree {
     // Estados com limiar.
     private var statusTimer: Timer?
     private var rootCheckSlow = false
+    private var rootCheckWaiting = false
+    /// Último resumo das listagens pendentes (P8).
+    private(set) var blocking = ProjectBlockingSummary()
     private var verifyingAllSince: Double?
 
     // Instrumentação (testes e medições).
@@ -438,6 +460,7 @@ final class ProjectTree {
         session.onChange = { [weak self] c in self?.received(c) }
         session.onRootState = { [weak self] s in self?.rootState(s) }
         session.onRootCheckSlow = { [weak self] in self?.rootSlow() }
+        session.onRootCheckWaiting = { [weak self] in self?.rootWaiting() }
         session.onActivity = { [weak self] in self?.activity() }
         scheduleStatus(after: ProjectExplorerTiming.verifying)
     }
@@ -487,6 +510,7 @@ final class ProjectTree {
 
     private func rootState(_ s: ProjectRootState) {
         rootCheckSlow = false
+        rootCheckWaiting = false
         if case .found = s {
             // Caminho novo (raiz movida): só o rótulo muda; o resto vem pelas releituras.
             setHeader(headerForTree())
@@ -500,11 +524,22 @@ final class ProjectTree {
         if !header.treeIsStale { setHeader(.verifying) }
     }
 
+    private func rootWaiting() {
+        rootCheckWaiting = true
+        if !header.treeIsStale { setHeader(headerForTree()) }
+    }
+
     private func headerForTree() -> ProjectHeaderStatus {
         if rootCheckSlow { return .verifying }
+        if rootCheckWaiting && blocking.checkWaiting { return .waitingCheck }
         if let since = verifyingAllSince, now - since >= ProjectExplorerTiming.verifying { return .verifying }
+        if blocking.slow > 0 { return .someFoldersSlow }
         return .none
     }
+
+    /// "Atualizar" só sem listagem pendente na pasta (P8, regra A): enquanto a anterior não
+    /// volta, uma nova não faria nada além de esperar junto.
+    func canRefresh(_ node: ProjectNode) -> Bool { node.folder != nil && node.phase == nil && isOpen && !header.treeIsStale }
 
     private func setHeader(_ h: ProjectHeaderStatus) {
         guard h != header else { return }
@@ -563,7 +598,7 @@ final class ProjectTree {
 
     /// "Atualizar" (pasta possivelmente desatualizada, ou qualquer pasta listada).
     func refresh(_ node: ProjectNode) {
-        guard let folder = node.folder, !isClosed else { return }
+        guard let folder = node.folder, !isClosed, canRefresh(node) else { return }
         try? session.refresh(folder)
         node.verifyingSince = now
         scheduleStatus(after: ProjectExplorerTiming.verifying)
@@ -887,18 +922,27 @@ final class ProjectTree {
         let session = self.session
         stateQueue.async { [weak self] in
             let states = ids.map { $0.flatMap { session.stateOffMain($0) } }
+            let phases = ids.map { $0.flatMap { session.phaseOffMain($0) } }
             let verifyingAll: Bool? = all ? session.isVerifyingAllOffMain : nil
+            let summary = session.blockingSummaryOffMain(slowAfter: ProjectExplorerTiming.slowListing)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.statesArrived(nodes, ids, states, verifyingAll) }
+                MainActor.assumeIsolated { self?.statesArrived(nodes, ids, states, phases, verifyingAll, summary) }
             }
         }
     }
 
-    private func statesArrived(_ nodes: [ProjectNode], _ ids: [ProjectFolderID?], _ states: [ProjectFolderState?], _ verifyingAll: Bool?) {
+    private func statesArrived(_ nodes: [ProjectNode], _ ids: [ProjectFolderID?], _ states: [ProjectFolderState?],
+                               _ phases: [ProjectBlockingPhase?], _ verifyingAll: Bool?, _ summary: ProjectBlockingSummary) {
         stateFetchInFlight = false
         guard !isClosed else { return }
-        for (i, n) in nodes.enumerated() where n.folder == ids[i] { applyState(n, states[i]) }
-        if let verifyingAll { updateVerifyingAll(verifyingAll) }
+        let summaryChanged = summary != blocking
+        blocking = summary
+        for (i, n) in nodes.enumerated() where n.folder == ids[i] {
+            n.phase = phases[i]
+            applyState(n, states[i])
+        }
+        if let verifyingAll { updateVerifyingAll(verifyingAll) } else if summaryChanged, isOpen, !header.treeIsStale { setHeader(headerForTree()) }
+        if summary.running + summary.waiting > 0 || summary.checkWaiting { scheduleStatus(after: ProjectExplorerTiming.verifying) }
         if !pendingStates.isEmpty || pendingVerifyingAll { startStateFetch() }
     }
 
@@ -931,6 +975,7 @@ final class ProjectTree {
         guard node.isFolder, node.folder != nil, let st = node.state else { return .none }
         if let e = st.error { return .error(e) }
         let t = now
+        if case .waiting(let since)? = node.phase, t - since >= ProjectExplorerTiming.verifying { return .waitingSlot }
         if node.expanded && !node.listed {
             let since = node.expandedAt ?? t
             if t - since >= ProjectExplorerTiming.slowListing { return .slow }

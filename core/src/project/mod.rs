@@ -155,16 +155,22 @@ struct Folder {
     dirty: bool,
     requested_seq: u64,
     applied_seq: u64,
+    /// Maior número de pedido já devolvido (aplicado ou guardado): a listagem pendente é a
+    /// de `requested_seq` enquanto este for menor (regra A).
+    returned_seq: u64,
+    /// Pedidos até este número foram feitos por um caminho que não vale mais: o resultado
+    /// é descartado quando voltar, mas conta como pendente até lá (regra A).
+    stale_seq: u64,
     observation: Observation,
     refresh: bool,
 }
 
 impl Folder {
     fn new(parent: Option<FolderId>, name: Vec<u8>, file_id: u64, observation: Observation) -> Folder {
-        Folder { parent, name, file_id, entries: None, error: None, expanded: true, children: BTreeMap::new(), dirty: true, requested_seq: 0, applied_seq: 0, observation, refresh: false }
+        Folder { parent, name, file_id, entries: None, error: None, expanded: true, children: BTreeMap::new(), dirty: true, requested_seq: 0, applied_seq: 0, returned_seq: 0, stale_seq: 0, observation, refresh: false }
     }
     fn in_flight(&self) -> bool {
-        self.requested_seq > self.applied_seq
+        self.requested_seq > self.applied_seq.max(self.returned_seq)
     }
 }
 
@@ -176,6 +182,10 @@ pub struct Project {
     folders: HashMap<FolderId, Folder>,
     next_id: u32,
     loss_pending: bool,
+    /// Pastas conhecidas que sumiram da pasta pai sem destino conhecido ainda: (nó, pai
+    /// antiga, nome antigo, identificador). Ficam até aparecerem em outra pasta ou até
+    /// não haver mais releitura pendente (P8).
+    orphans: Vec<(FolderId, FolderId, Vec<u8>, u64)>,
 }
 
 impl Project {
@@ -185,7 +195,7 @@ impl Project {
         let observation = observation_for(broad, budget);
         let mut folders = HashMap::new();
         folders.insert(ROOT, Folder::new(None, Vec::new(), 0, observation));
-        Project { generation: Generation(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)), broad, closed: false, folders, next_id: 1, loss_pending: false }
+        Project { generation: Generation(NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)), broad, closed: false, folders, next_id: 1, loss_pending: false, orphans: Vec::new() }
     }
 
     pub fn generation(&self) -> Generation {
@@ -395,7 +405,10 @@ impl Project {
         if self.closed {
             return Vec::new();
         }
-        let mut ids: Vec<FolderId> = self.folders.iter().filter(|(_, f)| f.dirty).map(|(id, _)| *id).collect();
+        // No máximo uma listagem pendente por pasta (P7, regra A): uma chamada presa no
+        // sistema não pode ser interrompida, e uma tentativa nova só ficaria presa junto.
+        // A pasta continua marcada e é pedida de novo quando o resultado pendente chegar.
+        let mut ids: Vec<FolderId> = self.folders.iter().filter(|(_, f)| f.dirty && !f.in_flight()).map(|(id, _)| *id).collect();
         ids.sort_by_key(|id| (self.depth(*id), *id));
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
@@ -417,10 +430,28 @@ impl Project {
         let mut created_dirs: Vec<(FolderId, Vec<u8>, u64)> = Vec::new();
         // Das pastas mais rasas para as mais fundas: a renomeação de uma pasta é vista
         // antes do resultado (pelo caminho antigo) de uma subpasta dela.
-        let mut results = results;
+        // Regra A (P7/P8): só há uma listagem pendente por pasta; a devolução de cada pedido é
+        // registrada, e o que foi pedido por um caminho que não vale mais é descartado.
+        let mut ready: Vec<ListResult> = Vec::with_capacity(results.len());
+        for r in results {
+            let usable = !self.closed && r.generation == self.generation && self.folders.get(&r.folder).is_some_and(|f| r.seq > f.applied_seq && r.seq <= f.requested_seq);
+            if !usable {
+                ready.push(r); // descartado adiante, como sempre
+                continue;
+            }
+            let f = self.folders.get_mut(&r.folder).expect("usável");
+            f.returned_seq = f.returned_seq.max(r.seq);
+            if r.seq <= f.stale_seq {
+                changes.discarded += 1; // pelo caminho antigo: não vale mais
+                continue;
+            }
+            ready.push(r);
+        }
+        let mut results = ready;
         results.sort_by_key(|r| (self.depth(r.folder), r.folder));
         for r in results {
-            let valid = !self.closed && r.generation == self.generation && self.folders.get(&r.folder).is_some_and(|f| r.seq > f.applied_seq && r.seq <= f.requested_seq);
+            // `stale_seq`: o caminho da pasta mudou neste mesmo lote (invalidate_paths).
+            let valid = !self.closed && r.generation == self.generation && self.folders.get(&r.folder).is_some_and(|f| r.seq > f.applied_seq.max(f.stale_seq) && r.seq <= f.requested_seq);
             if !valid {
                 changes.discarded += 1;
                 continue;
@@ -501,22 +532,41 @@ impl Project {
             }
         }
         // Movimentação entre pastas conhecidas: mesmo identificador removido de uma e
-        // criado em outra, no mesmo lote.
+        // criado em outra. Com uma listagem pendente por pasta (regra A), origem e destino
+        // podem voltar em lotes diferentes; por isso a pasta conhecida que sumiu procura o
+        // destino neste lote, depois nas pastas já listadas, e, sem destino ainda, fica
+        // órfã (o mesmo nó, com a expansão) enquanto houver releitura pendente (P8).
         for (from, name, file_id) in removed_dirs {
             let Some(node) = self.child(from, &name) else { continue };
-            let dest = created_dirs.iter().position(|(to, _, fid)| *fid == file_id && *to != from && self.folders.contains_key(to) && !self.subtree(node).contains(to));
-            match dest {
+            let in_batch = created_dirs.iter().position(|(to, _, fid)| *fid == file_id && *to != from && self.folders.contains_key(to) && !self.subtree(node).contains(to));
+            let dest = match in_batch {
                 Some(i) => {
                     let (to, new_name, _) = created_dirs.remove(i);
-                    self.folders.get_mut(&from).expect("pai").children.remove(&name);
-                    self.folders.get_mut(&to).expect("destino").children.insert(new_name.clone(), node);
-                    let n = self.folders.get_mut(&node).expect("nó");
-                    n.parent = Some(to);
-                    n.name = new_name;
-                    self.invalidate_paths(node);
-                    changes.moved.push(node);
+                    Some((to, new_name))
                 }
+                None => self.listed_destination(node, from, file_id),
+            };
+            match dest {
+                Some((to, new_name)) => self.move_node(node, from, &name, to, new_name, &mut changes),
+                None if self.anything_pending() => self.orphans.push((node, from, name.clone(), file_id)),
                 None => changes.dropped.extend(self.drop_subtree(node, budget)),
+            }
+        }
+        // Pastas criadas neste lote que são órfãs de lotes anteriores: movimentação.
+        for (to, new_name, fid) in created_dirs {
+            let Some(i) = self.orphans.iter().position(|(node, _, _, f)| *f == fid && self.folders.contains_key(node) && !self.subtree(*node).contains(&to)) else { continue };
+            let (node, from, old_name, _) = self.orphans.remove(i);
+            if self.folders.contains_key(&to) && self.child(to, &new_name).is_none() {
+                self.move_node(node, from, &old_name, to, new_name, &mut changes);
+            }
+        }
+        // Sem nada pendente, a órfã não vai aparecer em outro lugar: sai do modelo.
+        self.orphans.retain(|(node, _, _, _)| self.folders.contains_key(node));
+        if !self.orphans.is_empty() && !self.anything_pending() {
+            for (node, _, _, _) in std::mem::take(&mut self.orphans) {
+                if self.folders.contains_key(&node) {
+                    changes.dropped.extend(self.drop_subtree(node, budget));
+                }
             }
         }
         if self.loss_pending && self.folders.values().all(|f| !f.dirty && !f.in_flight()) {
@@ -610,6 +660,57 @@ impl Project {
         self.invalidate_paths(node);
     }
 
+    /// Um pedido voltou sem resultado aplicável (a raiz ainda não estava conferida): deixa
+    /// de estar pendente (regra A) e a pasta continua marcada, para ser relida depois.
+    pub fn returned_unanswered(&mut self, generation: Generation, id: FolderId, seq: u64) {
+        if self.closed || generation != self.generation {
+            return;
+        }
+        if let Some(f) = self.folders.get_mut(&id)
+            && seq <= f.requested_seq
+        {
+            f.returned_seq = f.returned_seq.max(seq);
+            f.dirty = true;
+        }
+    }
+
+    /// Há pasta marcada para releitura ou com listagem pendente.
+    fn anything_pending(&self) -> bool {
+        self.folders.values().any(|f| f.dirty || f.in_flight())
+    }
+
+    /// Uma pasta já listada que tem, sem nó, uma pasta com este identificador: o destino de
+    /// uma movimentação cujo lado do destino voltou num lote anterior.
+    fn listed_destination(&self, node: FolderId, from: FolderId, file_id: u64) -> Option<(FolderId, Vec<u8>)> {
+        let inside = self.subtree(node);
+        for (id, f) in &self.folders {
+            if *id == from || inside.contains(id) {
+                continue;
+            }
+            let Some(entries) = f.entries.as_ref() else { continue };
+            for (name, e) in entries {
+                if e.kind == EntryKind::Directory && e.file_id == file_id && !f.children.contains_key(name) {
+                    return Some((*id, name.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    fn move_node(&mut self, node: FolderId, from: FolderId, name: &[u8], to: FolderId, new_name: Vec<u8>, changes: &mut Changes) {
+        if let Some(f) = self.folders.get_mut(&from)
+            && f.children.get(name) == Some(&node)
+        {
+            f.children.remove(name);
+        }
+        self.folders.get_mut(&to).expect("destino").children.insert(new_name.clone(), node);
+        let n = self.folders.get_mut(&node).expect("nó");
+        n.parent = Some(to);
+        n.name = new_name;
+        self.invalidate_paths(node);
+        changes.moved.push(node);
+    }
+
     /// O caminho da pasta mudou (renomeação ou movimentação): listagens em andamento
     /// pelo caminho antigo, dela e das subpastas, não valem mais e são relidas pelo
     /// caminho novo. Pastas cujo último resultado foi um erro também são relidas: o erro
@@ -619,11 +720,14 @@ impl Project {
     fn invalidate_paths(&mut self, id: FolderId) {
         for d in self.subtree(id) {
             if let Some(f) = self.folders.get_mut(&d) {
-                let in_flight = f.in_flight();
-                if in_flight {
-                    f.applied_seq = f.requested_seq;
+                // Pedido ainda não aplicado (em andamento, guardado ou devolvido neste lote):
+                // foi feito pelo caminho antigo. Continua contando como pendente até a chamada
+                // voltar (regra A), e o resultado é descartado.
+                let unapplied = f.requested_seq > f.applied_seq;
+                if unapplied {
+                    f.stale_seq = f.requested_seq;
                 }
-                if in_flight || f.error.is_some() {
+                if unapplied || f.error.is_some() {
                     f.dirty = true;
                 }
             }

@@ -452,13 +452,24 @@ impl ProjectRoot {
         })
     }
 
+    /// Resultado "volume indisponível" para um pedido que não chegou a rodar, porque a
+    /// montagem terminou enquanto ele esperava vaga (P8). Não toca no volume: a pasta não
+    /// fica pendente para sempre (regra A) e o erro tem estado próprio (RB6).
+    pub fn unavailable_listing(&self, request: ProjectListRequest) -> Arc<ProjectListing> {
+        let generation = Generation::from_raw(request.generation);
+        let folder = FolderId::from_raw(request.folder);
+        let e = ListError::VolumeUnavailable;
+        let result = ListResult { generation, folder, seq: request.seq, outcome: Err(e.clone()) };
+        Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some((&e).into()), result: Mutex::new(Some(result)), unanswered: Mutex::new(false) })
+    }
+
     /// Executa um pedido de listagem, numa thread de fundo de quem chama. Só a trava de
     /// leitura é usada, para copiar o descritor conferido: listagens rodam em paralelo, e
     /// nem uma chamada presa nem uma conferência presa travam as outras.
     pub fn list(&self, request: ProjectListRequest) -> Arc<ProjectListing> {
         let generation = Generation::from_raw(request.generation);
         let folder = FolderId::from_raw(request.folder);
-        let failed = |kind: ListFailureKind| Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some(kind), result: Mutex::new(None) });
+        let failed = |kind: ListFailureKind| Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some(kind), result: Mutex::new(None), unanswered: Mutex::new(true) });
         let Some(components) = pack::unnames(&request.components) else {
             return failed(ListFailureKind::Io { code: 22 });
         };
@@ -468,7 +479,7 @@ impl ProjectRoot {
         // marcada de novo).
         let as_error = |e: ListError| {
             let result = ListResult { generation, folder, seq: request.seq, outcome: Err(e.clone()) };
-            Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some((&e).into()), result: Mutex::new(Some(result)) })
+            Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure: Some((&e).into()), result: Mutex::new(Some(result)), unanswered: Mutex::new(false) })
         };
         let dir = {
             let v = self.view();
@@ -486,7 +497,7 @@ impl ProjectRoot {
         };
         let result = ListRequest { generation, folder, seq: request.seq, components }.run(&dir);
         let failure = result.outcome.as_ref().err().map(ListFailureKind::from);
-        Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure, result: Mutex::new(Some(result)) })
+        Arc::new(ProjectListing { generation: request.generation, folder: request.folder, seq: request.seq, failure, result: Mutex::new(Some(result)), unanswered: Mutex::new(false) })
     }
 }
 
@@ -498,6 +509,9 @@ pub struct ProjectListing {
     seq: u64,
     failure: Option<ListFailureKind>,
     result: Mutex<Option<ListResult>>,
+    /// Sem conferência da raiz, nada é aplicável; mas o pedido voltou, e o núcleo precisa
+    /// saber disso uma vez (regra A, P8), senão a pasta ficaria pendente para sempre.
+    unanswered: Mutex<bool>,
 }
 
 #[uniffi::export]
@@ -609,17 +623,26 @@ impl ProjectModel {
     /// Aplica um lote de resultados. Um resultado já aplicado conta como descartado.
     pub fn apply(&self, listings: Vec<Arc<ProjectListing>>) -> ProjectChanges {
         let mut already = 0u64;
+        let mut unanswered: Vec<(u64, u32, u64)> = Vec::new();
         let results: Vec<ListResult> = listings
             .iter()
             .filter_map(|l| {
                 let r = l.result.lock().unwrap_or_else(|e| e.into_inner()).take();
                 if r.is_none() {
                     already += 1;
+                    let mut u = l.unanswered.lock().unwrap_or_else(|e| e.into_inner());
+                    if *u {
+                        *u = false;
+                        unanswered.push((l.generation, l.folder, l.seq));
+                    }
                 }
                 r
             })
             .collect();
         let mut p = self.get();
+        for (generation, f, seq) in unanswered {
+            p.returned_unanswered(Generation::from_raw(generation), folder(f), seq);
+        }
         let mut changes: ProjectChanges = p.apply(results, &mut self.budget.get()).into();
         changes.discarded += already;
         changes
