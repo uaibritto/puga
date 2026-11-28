@@ -327,7 +327,7 @@ if section("G3") {
 
 // ═════ G5, T4: conferências presas (gancho) em 9 volumes ═════
 print("\n## G5, T4: nove conferências presas")
-for round in 1...(section("G5") ? repeats : 0) {
+for round in stride(from: 1, through: section("G5") ? repeats : 0, by: 1) {
     if repeats > 1 { note("rodada \(round) de \(repeats)") }
     let nine = Array(twelve.prefix(9))
     for v in nine { v.remount() }
@@ -414,6 +414,42 @@ if section("T3") {
     p.close()
     v.resume()
     _ = waitUntil(10) { registry.snapshot.operations == 0 }
+}
+
+// ═════ T7R: a raiz quando o volume morre (pasta ampla) ═════
+// O volume morre com o projeto aberto na raiz dele: a raiz é "Volume indisponível", nunca
+// "A pasta foi substituída" (o caminho passa a cair no ponto de montagem vazio, noutro
+// volume, e o aviso REVOKE pode chegar depois da conferência). Reprodução: ORKA_STUCK_ONLY=T7R.
+print("\n## T7R: raiz com o volume morto (pasta ampla)")
+var replacedRounds = 0, goneRounds = 0, roundsRun = 0
+for round in stride(from: 1, through: section("T7R") ? max(repeats, 6) : 0, by: 1) {
+    let v = v1
+    v.remount()
+    let p = Project(v.mnt)
+    spin(0.3)
+    p.roots.removeAll()
+    // Rodadas pares: como na P7, o volume para com listagens e aberturas kqueue presas antes
+    // de morrer.
+    if round % 2 == 0 {
+        v.stop()
+        p.expand(1...12)
+        spin(1.0)
+    }
+    v.killHelper()
+    _ = waitUntil(5) { p.roots.contains(where: { if case .found = $0 { false } else { true } }) }
+    spin(1.0) // conferências seguintes
+    let replaced = p.roots.contains { if case .replaced = $0 { true } else { false } }
+    let gone = p.roots.contains(.volumeGone)
+    roundsRun += 1
+    if replaced { replacedRounds += 1 }
+    if gone && !replaced { goneRounds += 1 }
+    note("rodada \(round): \(p.roots.map { "\($0)" }.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.joined(separator: " → "))")
+    p.close()
+    _ = run("/usr/bin/hdiutil", ["detach", "-quiet", "-force", v.mnt], timeout: 30)
+    v.attach()
+}
+if roundsRun > 0 {
+    check(replacedRounds == 0 && goneRounds == roundsRun, "T7R: volume morto: raiz \"Volume indisponível\" em \(goneRounds) de \(roundsRun) rodadas; \"substituída\" em \(replacedRounds)")
 }
 
 // ═════ T7, G7: o volume morre com chamadas presas; remontagem ═════
