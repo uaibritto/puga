@@ -313,7 +313,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @discardableResult
     func openFromProject(_ node: ProjectNode, in source: DocumentWindowController) -> DocumentWindowController? {
         guard let project = source.project, !node.isFolder else { return nil }
-        let url = project.tree.url(of: node)
+        return openProjectFile(url: project.tree.url(of: node), name: node.displayName, in: source)
+    }
+
+    /// Abertura rápida (ADR 0007, Q8): o arquivo do projeto pelo caminho relativo à raiz,
+    /// em bytes; abre como aba do projeto, ou traz a aba existente para a frente.
+    @discardableResult
+    func openFromProject(components: [Data], in source: DocumentWindowController) -> DocumentWindowController? {
+        guard let project = source.project, !components.isEmpty else { return nil }
+        var path = project.tree.session.rootPath
+        for c in components {
+            if path.last != UInt8(ascii: "/") { path.append(UInt8(ascii: "/")) }
+            path.append(c)
+        }
+        let url = path.withUnsafeBytes { raw -> URL in
+            let bytes = raw.bindMemory(to: Int8.self)
+            return URL(fileURLWithFileSystemRepresentation: bytes.baseAddress!, isDirectory: false, relativeTo: nil)
+        }
+        return openProjectFile(url: url, name: String(decoding: components.last!, as: UTF8.self), in: source)
+    }
+
+    private func openProjectFile(url: URL, name: String, in source: DocumentWindowController) -> DocumentWindowController? {
+        guard let project = source.project else { return nil }
         let path = Self.realPath(url)
         if let existing = controllers.first(where: { $0.filePath == path }) {
             existing.window?.makeKeyAndOrderFront(nil)
@@ -324,7 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             doc = try EditorDocument.open(url: url)
         } catch {
             let a = NSAlert()
-            a.messageText = "Não foi possível abrir “\(node.displayName)”."
+            a.messageText = "Não foi possível abrir “\(name)”."
             a.informativeText = DocumentWindowController.message(for: error)
             if let window = source.window, window.attachedSheet == nil { a.beginSheetModal(for: window) } else { presentAlert(a) }
             return nil
@@ -386,6 +407,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileMenu = NSMenu(title: "Arquivo")
         fileMenu.addItem(withTitle: "Novo", action: #selector(newDocumentWindow(_:)), keyEquivalent: "n")
         fileMenu.addItem(withTitle: "Abrir…", action: #selector(openDocumentWindow(_:)), keyEquivalent: "o")
+        // ADR 0007, Q9: abertura rápida, só numa janela de projeto.
+        let quickOpen = fileMenu.addItem(withTitle: "Abrir rapidamente…", action: #selector(DocumentWindowController.showQuickOpen(_:)), keyEquivalent: "o")
+        quickOpen.keyEquivalentModifierMask = [.command, .shift]
         let recentItem = fileMenu.addItem(withTitle: "Abrir recente", action: nil, keyEquivalent: "")
         recentMenu.delegate = self
         recentItem.submenu = recentMenu

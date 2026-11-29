@@ -842,6 +842,20 @@ pub struct IndexStatusData {
 #[derive(uniffi::Object)]
 pub struct ProjectPathIndex {
     inner: Mutex<ProjectIndex>,
+    /// Última consulta pedida (fora da trava): uma consulta mais antiga em andamento se
+    /// abandona sozinha (ADR 0007, Q8: cada tecla cancela a anterior).
+    latest_query: std::sync::atomic::AtomicU64,
+}
+
+/// Resultado de uma consulta da abertura rápida (ADR 0007, Q8).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct IndexQueryResult {
+    /// Total de arquivos e links que casam.
+    pub total: u64,
+    /// Caminhos relativos à raiz, empacotados como nomes, na ordem de exibição.
+    pub paths: Vec<u8>,
+    /// Abandonada: uma consulta mais nova chegou.
+    pub cancelled: bool,
 }
 
 impl ProjectPathIndex {
@@ -854,13 +868,13 @@ impl ProjectPathIndex {
 impl ProjectPathIndex {
     #[uniffi::constructor]
     pub fn new(broad: bool) -> Arc<Self> {
-        Arc::new(Self { inner: Mutex::new(ProjectIndex::new(broad)) })
+        Arc::new(Self { inner: Mutex::new(ProjectIndex::new(broad)), latest_query: Default::default() })
     }
 
     /// Com outro limite de entradas (testes).
     #[uniffi::constructor]
     pub fn with_limit(broad: bool, limit: u64) -> Arc<Self> {
-        Arc::new(Self { inner: Mutex::new(ProjectIndex::with_limit(broad, limit as usize)) })
+        Arc::new(Self { inner: Mutex::new(ProjectIndex::with_limit(broad, limit as usize)), latest_query: Default::default() })
     }
 
     pub fn next_request(&self) -> Option<ProjectListRequest> {
@@ -965,4 +979,39 @@ impl ProjectPathIndex {
     pub fn close(&self) {
         self.get().close();
     }
+
+    /// Começa uma consulta: devolve o número dela. Uma consulta com número mais antigo,
+    /// ainda em andamento, é abandonada. Não espera a trava.
+    pub fn begin_query(&self) -> u64 {
+        self.latest_query.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+    }
+
+    /// Consulta por nome (fora da thread principal). `forms`: a consulta em NFC e em NFD,
+    /// em UTF-8. Só arquivos e links; no máximo `limit` resultados.
+    pub fn query(&self, ticket: u64, forms: Vec<Vec<u8>>, limit: u32) -> IndexQueryResult {
+        let stale = || self.latest_query.load(std::sync::atomic::Ordering::SeqCst) != ticket;
+        if stale() {
+            return IndexQueryResult { total: 0, paths: Vec::new(), cancelled: true };
+        }
+        let refs: Vec<&[u8]> = forms.iter().map(Vec::as_slice).collect();
+        let r = self.get().query(&refs, limit as usize, &stale);
+        IndexQueryResult { total: r.total as u64, paths: pack::names(&r.paths), cancelled: r.cancelled }
+    }
+}
+
+/// Ordena uma lista pequena de caminhos (documentos abertos) com a mesma correspondência
+/// da abertura rápida (ADR 0007, Q8). `paths`: caminhos empacotados como nomes;
+/// `name_starts`: onde começa o nome em cada um (bytes). Devolve os índices dos que casam,
+/// do melhor para o pior.
+#[uniffi::export]
+pub fn quick_open_rank(forms: Vec<Vec<u8>>, paths: Vec<u8>, name_starts: Vec<u32>) -> Vec<u32> {
+    let Some(list) = pack::unnames(&paths) else { return Vec::new() };
+    let refs: Vec<&[u8]> = forms.iter().map(Vec::as_slice).collect();
+    let query = orka_core::project::quick_open::Query::new(&refs);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let path_refs: Vec<&[u8]> = list.iter().map(Vec::as_slice).collect();
+    let starts: Vec<usize> = name_starts.iter().map(|&s| s as usize).collect();
+    orka_core::project::quick_open::rank_paths(&query, &path_refs, &starts).into_iter().map(|(_, i)| i as u32).collect()
 }

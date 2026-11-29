@@ -26,6 +26,7 @@ pub mod ignore;
 pub mod index;
 pub mod listing;
 mod os;
+pub mod quick_open;
 pub mod root;
 
 use std::collections::{BTreeMap, HashMap};

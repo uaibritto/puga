@@ -289,3 +289,32 @@ fn observador_do_gitignore_nas_pastas_amplas() {
     assert_eq!(budget.in_use(), 0);
     assert_eq!(model.status(0).observation, Some(ObservationKind::NotObserved));
 }
+
+#[test]
+fn consulta_da_abertura_rapida() {
+    let t = Temp::new("consulta");
+    fs::create_dir_all(t.0.join("src")).unwrap();
+    fs::write(t.0.join("src/main.rs"), b"").unwrap();
+    fs::write(t.0.join("src/lib.rs"), b"").unwrap();
+    fs::write(t.0.join("cafe\u{301}.txt"), b"").unwrap();
+    let root = ProjectRoot::open(b(&t.0)).unwrap();
+    root.check();
+    let index = ProjectPathIndex::new(false);
+    while let Some(r) = index.next_request() {
+        index.apply(root.list(r));
+    }
+    let ticket = index.begin_query();
+    let r = index.query(ticket, vec![b"main".to_vec()], 100);
+    assert_eq!((r.total, pack::unnames(&r.paths).unwrap(), r.cancelled), (1, vec![b"src/main.rs".to_vec()], false));
+    // NFC e NFD juntas, como o Swift manda.
+    let ticket = index.begin_query();
+    let r = index.query(ticket, vec!["caf\u{e9}".as_bytes().to_vec(), "cafe\u{301}".as_bytes().to_vec()], 100);
+    assert_eq!(r.total, 1);
+    // Consulta antiga: abandonada.
+    let old = index.begin_query();
+    index.begin_query();
+    assert!(index.query(old, vec![b"rs".to_vec()], 100).cancelled);
+    // Documentos abertos.
+    let paths = pack::names(&[b"src/main.rs".to_vec(), b"/fora/main.c".to_vec(), b"x.md".to_vec()]);
+    assert_eq!(quick_open_rank(vec![b"main".to_vec()], paths, vec![4, 6, 0]), vec![0, 1]);
+}

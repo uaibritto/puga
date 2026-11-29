@@ -63,6 +63,8 @@ final class DocumentWindowController: NSWindowController, NSWindowDelegate {
     let project: ProjectController?
     /// Barra lateral do projeto (uma por janela-aba, D1).
     private(set) var sidebar: ProjectSidebarController?
+    /// Painel da abertura rápida (ADR 0007, Q9), criado na primeira vez.
+    var quickOpen: QuickOpenController?
 
     init(project: ProjectController? = nil) {
         self.project = project
@@ -573,6 +575,13 @@ extension DocumentWindowController {
         }
     }
 
+    /// "Abrir rapidamente…" (⇧⌘O, ADR 0007, Q9): painel ligado a esta janela de projeto.
+    @objc func showQuickOpen(_ sender: Any?) {
+        guard project != nil else { return }
+        if quickOpen == nil { quickOpen = QuickOpenController(owner: self) }
+        quickOpen?.show()
+    }
+
     @objc func toggleSidebar(_ sender: Any?) {
         (window?.contentViewController as? NSSplitViewController)?.toggleSidebar(sender)
     }
@@ -594,6 +603,7 @@ extension DocumentWindowController: NSMenuItemValidation {
         case #selector(showDocumentSymbols(_:)): hasDocument && textView.viewport.syntax != nil
         // Bloco 8, P5: projeto.
         case #selector(closeProject(_:)): project != nil
+        case #selector(showQuickOpen(_:)): project?.tree.isOpen == true
         case #selector(toggleHiddenItems(_:)), #selector(refreshProjectFolder(_:)):
             sidebar?.validateMenuItem(item) ?? false
         case #selector(toggleSidebar(_:)): sidebar != nil

@@ -1403,6 +1403,17 @@ final class ProjectSession {
     nonisolated func indexStatusOffMain() -> (status: IndexStatusData, presented: IndexStateKind)? { engine.indexPresentation() }
     /// "Tentar de novo" do índice.
     func retryIndex() { engine.retryIndex() }
+    /// Começa uma consulta da abertura rápida (ADR 0007, Q8): a anterior, se ainda estiver
+    /// rodando, é abandonada. Não espera nada. nil: sem índice.
+    nonisolated func beginIndexQuery() -> UInt64? { engine.index?.beginQuery() }
+    /// Consulta por nome (fora da thread principal): a consulta vai em NFC e em NFD; o núcleo
+    /// casa com qualquer das duas. Caminhos relativos à raiz, em bytes.
+    nonisolated func queryIndexOffMain(ticket: UInt64, text: String) -> (total: Int, paths: [Data], cancelled: Bool)? {
+        guard let index = engine.index else { return nil }
+        let forms = [Data(text.precomposedStringWithCanonicalMapping.utf8), Data(text.decomposedStringWithCanonicalMapping.utf8)]
+        let r = index.query(ticket: ticket, forms: forms, limit: UInt32(ProjectQuickOpenLimits.maxResults))
+        return (Int(r.total), ProjectPacking.names(r.paths), r.cancelled)
+    }
     /// Caminhos mantidos pelo índice (testes; a consulta é da E4).
     nonisolated func indexPathsForTests() -> [Data] { engine.index.map { ProjectPacking.names($0.entryPaths()) } ?? [] }
     var indexListings: Int { engine.indexCounters.listings }

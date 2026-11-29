@@ -23,7 +23,13 @@ use std::sync::atomic::Ordering;
 
 use super::ignore::{self, CaseSensitivity, Fold, IgnoreRules, IncompleteReason as RulesReason, ReadOutcome, RuleProblem, VolumeCases};
 use super::listing::{Entry, EntryKind, ListError};
+use super::quick_open::{self, Candidate, Query};
 use super::{FolderId, Generation, ListRequest, ListResult, NEXT_GENERATION, ROOT, relative_components};
+
+/// Partes em que a pontuação de uma consulta é dividida, no máximo (threads só durante a
+/// consulta), e o tamanho mínimo de cada parte.
+const QUERY_THREADS: usize = 4;
+const QUERY_CHUNK_MIN: usize = 8192;
 
 /// Entradas mantidas pelo índice, no máximo (provisório, ADR 0007, seção 10): pastas,
 /// arquivos e links.
@@ -153,6 +159,33 @@ pub struct ProjectIndex {
     suspended: bool,
     kept_total: usize,
     files_total: usize,
+    /// Versão do conteúdo: muda a cada listagem aplicada (a tabela da consulta é refeita).
+    version: u64,
+    /// Tabela da consulta (E4): caminhos de arquivos e links, com o texto derivado, refeita
+    /// quando o conteúdo muda. Só na memória.
+    table: Option<QueryTable>,
+}
+
+/// Arquivos e links do índice, prontos para a consulta.
+struct QueryTable {
+    version: u64,
+    paths: Vec<Vec<u8>>,
+    texts: Vec<String>,
+    name_starts: Vec<usize>,
+    /// Máscara das letras e algarismos de cada caminho e se ele é ASCII (caminho rápido).
+    masks: Vec<u64>,
+    ascii: Vec<bool>,
+}
+
+/// Resultado de uma consulta (ADR 0007, Q8).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryResult {
+    /// Total de arquivos e links que casam (os mostrados são no máximo `limit`).
+    pub total: usize,
+    /// Caminhos relativos à raiz, em bytes, na ordem de exibição.
+    pub paths: Vec<Vec<u8>>,
+    /// A consulta foi abandonada porque uma mais nova chegou.
+    pub cancelled: bool,
 }
 
 impl ProjectIndex {
@@ -183,6 +216,8 @@ impl ProjectIndex {
             suspended: false,
             kept_total: 0,
             files_total: 0,
+            version: 0,
+            table: None,
         }
     }
 
@@ -233,6 +268,7 @@ impl ProjectIndex {
             return false;
         }
         let id = r.folder;
+        self.version += 1;
         {
             let f = self.folders.get_mut(&id).expect("usável");
             f.applied_seq = r.seq;
@@ -417,6 +453,7 @@ impl ProjectIndex {
     /// Encerra (T5): resultados atrasados são descartados; o índice é liberado.
     pub fn close(&mut self) {
         self.closed = true;
+        self.table = None;
         self.folders.clear();
         self.kept_total = 0;
         self.files_total = 0;
@@ -509,12 +546,91 @@ impl ProjectIndex {
         out
     }
 
+    /// Consulta por nome (ADR 0007, Q8): arquivos e links (pastas ficam fora dos
+    /// resultados), os `limit` melhores na ordem de exibição, e o total. `cancelled` é
+    /// consultado de tempos em tempos: uma consulta mais nova abandona esta. Sem consulta,
+    /// ou num índice indisponível, nada.
+    pub fn query(&mut self, forms: &[&[u8]], limit: usize, cancelled: &(dyn Fn() -> bool + Sync)) -> QueryResult {
+        let empty = QueryResult { total: 0, paths: Vec::new(), cancelled: false };
+        if Query::new(forms).is_empty() || self.closed || self.broad || self.root_unavailable {
+            return empty;
+        }
+        if self.table.as_ref().is_none_or(|t| t.version != self.version) {
+            self.table = Some(self.build_table());
+        }
+        let t = self.table.as_ref().expect("feita");
+        // A pontuação é dividida em até `QUERY_THREADS` partes, só durante a consulta (fora
+        // da thread principal; nenhuma chamada ao sistema de arquivos). Cada parte confere o
+        // cancelamento.
+        let n = t.paths.len();
+        let parts = QUERY_THREADS.min(n.div_ceil(QUERY_CHUNK_MIN)).max(1);
+        let chunk = n.div_ceil(parts);
+        let score_range = |lo: usize, hi: usize| -> Option<Vec<(i64, usize)>> {
+            let q = Query::new(forms);
+            let mut out = Vec::new();
+            for i in lo..hi {
+                if (i - lo).is_multiple_of(2048) && cancelled() {
+                    return None;
+                }
+                if let Some(s) = q.score_table(&Candidate { text: &t.texts[i], name_start: t.name_starts[i] }, t.masks[i], t.ascii[i]) {
+                    out.push((s, i));
+                }
+            }
+            Some(out)
+        };
+        let results: Vec<Option<Vec<(i64, usize)>>> = if parts == 1 {
+            vec![score_range(0, n)]
+        } else {
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..parts).map(|k| {
+                    let (lo, hi) = (k * chunk, ((k + 1) * chunk).min(n));
+                    let f = &score_range;
+                    scope.spawn(move || f(lo, hi))
+                }).collect();
+                handles.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+            })
+        };
+        let mut scored: Vec<(i64, usize)> = Vec::new();
+        for r in results {
+            match r {
+                Some(v) => scored.extend(v),
+                None => return QueryResult { cancelled: true, ..empty },
+            }
+        }
+        let refs: Vec<&[u8]> = t.paths.iter().map(Vec::as_slice).collect();
+        let (total, best) = quick_open::top(scored, &refs, limit);
+        QueryResult { total, paths: best.into_iter().map(|(_, i)| t.paths[i].clone()).collect(), cancelled: false }
+    }
+
+    fn build_table(&self) -> QueryTable {
+        let mut paths = Vec::with_capacity(self.files_total);
+        let mut texts = Vec::with_capacity(self.files_total);
+        let mut name_starts = Vec::with_capacity(self.files_total);
+        let mut masks = Vec::with_capacity(self.files_total);
+        let mut ascii = Vec::with_capacity(self.files_total);
+        for (path, kind) in self.entries() {
+            if kind == EntryKind::Directory {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&path).into_owned();
+            let ns = quick_open::char_boundary(&text, text.rfind('/').map_or(0, |i| i + 1));
+            masks.push(quick_open::ascii_mask(text.as_bytes()));
+            ascii.push(text.is_ascii());
+            paths.push(path);
+            texts.push(text);
+            name_starts.push(ns);
+        }
+        QueryTable { version: self.version, paths, texts, name_starts, masks, ascii }
+    }
+
     /// Bytes aproximados que o índice ocupa (nomes, entradas e pastas), para a medição da
     /// E3.
     pub fn approximate_bytes(&self) -> usize {
         let entry = std::mem::size_of::<Entry>() + 3 * std::mem::size_of::<usize>();
         let folder = std::mem::size_of::<IFolder>() + 4 * std::mem::size_of::<usize>();
-        self.folders.values().map(|f| folder + f.name.len() + f.entries.as_ref().map_or(0, |e| e.values().map(|x| entry + 2 * x.name.len()).sum::<usize>())).sum()
+        let tree: usize = self.folders.values().map(|f| folder + f.name.len() + f.entries.as_ref().map_or(0, |e| e.values().map(|x| entry + 2 * x.name.len()).sum::<usize>())).sum();
+        let table = self.table.as_ref().map_or(0, |t| t.paths.iter().zip(&t.texts).map(|(p, s)| p.len() + s.len() + 2 * std::mem::size_of::<Vec<u8>>() + std::mem::size_of::<usize>()).sum());
+        tree + table
     }
 
     // --- interno -------------------------------------------------------------------
